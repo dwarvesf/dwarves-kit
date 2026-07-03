@@ -1,0 +1,66 @@
+name: test
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+# Least-privilege token: workflow only reads code and runs tests; no writes,
+# no PR comments, no release operations.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      # Pinned to release SHA to defend against tag-replay supply-chain attack.
+      # Update via Dependabot or manually when checkout cuts a new release.
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+
+      - name: Install jq (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y jq
+
+      - name: Verify jq available
+        run: jq --version
+
+      - name: Run hook test suite
+        run: bash tests/test-hooks.sh
+
+      - name: Run meta integrity tests
+        run: bash tests/test-meta.sh
+      - name: Golden run (e2e)
+        run: bash tests/test-e2e.sh
+
+      - name: Run review-team plant tests
+        run: bash tests/test-review-team-plants.sh
+
+      - name: Run orchestrator tests
+        run: bash tests/test-orchestrate.sh
+
+      - name: Run role-classify tests (SPEC-089)
+        run: bash tests/test-role-classify.sh
+
+      - name: Run lane-classify rule tests (SPEC-098)
+        run: bash tests/test-lane-classify.sh
+
+      - name: Run lane-telemetry render tests (SPEC-099)
+        run: bash tests/test-lane-telemetry.sh
+
+      - name: Run mega-merge exclusion tests (SPEC-100)
+        run: bash tests/test-mega-merge.sh
+
+      - name: Run ledger-durability tests (SPEC-097)
+        run: bash tests/test-ledger-durability.sh
+
+      - name: Run meta-agent tests (SPEC-089 / dynamic agent synthesis)
+        run: bash tests/test-meta-agent.sh
+
+      - name: Run proof visual-evidence tests
+        run: bash tests/test-proof-visual-evidence.sh
