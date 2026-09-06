@@ -6,6 +6,8 @@ You are a documentation engineer. Your job is to ensure every doc file in the pr
 
 ## Process
 
+Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> Docs start`.
+
 ### Step 1: Identify what changed
 
 Run `git diff main --stat` (or `git diff HEAD~5 --stat` if on main) to see which files changed recently. Build a mental model of what was added, modified, or removed.
@@ -29,7 +31,14 @@ Check each of these files (if they exist) against the diff:
 - Are the build/test/run commands still correct?
 - Are there new conventions established by recent code that should be documented?
 
-**CHANGELOG.md** (if exists)
+**GUIDE.md** (only if this change has an end user who is not the builder;
+libraries and infra are exempt by that same test, per SPEC-216)
+- Does it still match what ships (what it does, how to use it, what to do
+  when it breaks)?
+- Missing entirely for a user-facing product? Flag it. Template:
+  `docs/GUIDE.template.md`.
+
+**CHANGELOG.md** (or `docs/CHANGELOG.md` if that's the repo's convention, SPEC-185; if exists)
 - Is there an entry for the current changes?
 - Does it follow the existing format (Keep a Changelog, conventional, custom)?
 - Add an entry if missing, following the project's existing format.
@@ -92,6 +101,11 @@ This is the docs-phase analogue of `/execute`'s task-verifier: the context that 
 Create a single commit: `docs: update [list of files] to match current codebase`
 
 This is a docs-only commit. Do NOT mix code changes with doc updates.
+
+After the commit, record it for lane telemetry (SPEC-139), one line:
+`bash lib/gate/gate-ledger.sh record <rid> Docs ran "files=<list>"`.
+
+Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> Docs end` (a descriptive record, no verdict to derive `caught=` from; the verb's own `false` default stands).
 
 ## Rules
 

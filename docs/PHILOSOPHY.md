@@ -10,6 +10,24 @@
 
 Each principle resolves a real tradeoff. If it can't be violated, it's not a real principle.
 
+### "Toolbox, not appliance"
+
+We believe the kit is a set of independently useful modules a consumer installs a-la-carte, not a single feature-flagged product they switch on wholesale. "Bash over binaries" and "shallow and wide beats deep and narrow" are not just craft preferences here, they are STATED CHOICES in service of this composability: a small, legible surface that installs piece by piece is only possible if each piece stays simple (bash, readable in 30 seconds) and no piece tries to do everything (breadth over depth per phase). The essential SPINE, safety-gate, ship-gate, spec-drift-guard, secrets-guard, commit-format, anti-rationalization, is always wired, because it guards irreversible boundaries (push, merge, secrets, commit hygiene) no consumer should be able to accidentally skip. Everything else is opt-in: board/session/advisor/cosmetic (hook-bearing modules) and queue/stats/quiz_gate/weekend_batch/bridge (hookless modules, commands/skills/lib entries with no hook to gate) install only when named via `install.sh --with <a,b,c>`, recorded in the consumer's own `kit.toml [modules]`, a per-consumer install RECORD, never a runtime feature-registry a hook reads back (a standing CI lint keeps it that way). Git is the only shared medium: a module writes to the append-only ledger, the spec store, or the backlog file on disk, never to private in-memory or database state another module depends on.
+
+**Decision this already made:** the spine/optional split (Decision B, kit-modularity SG-04); the `kit.toml`-is-not-a-registry CI lint; the standalone `<subsystem> <verb>` entries (`board`, `stats`, `gate`, `classify`, `spec`, `goal`, `session`, kit-modularity SG-03) each self-documenting via their own `--help`, with the `kit` uber-dispatcher evaluated and SKIPPED for the same reason, a central binary or registry is exactly the coupling seam the toolbox model exists to avoid.
+
+**Decision this would reject:** "add a `kit init` wizard that turns modules on interactively," or "a central `kit list` registry the hooks consult to decide what's active." Both re-create the single point of coupling that turns a-la-carte pieces back into one appliance.
+
+**The anti-goal, stated plainly: the kit must never feel like one big product.** If installing it ever requires understanding the whole system before using any one part of it, the modularity has failed regardless of what the code looks like underneath.
+
+### Multi-agent future (a stated boundary)
+
+The standalone `<subsystem> <verb>` SHELL surface (`board`, `stats`, `gate`, `classify`, `spec`, `goal`, `session`) is runtime-agnostic: any shell-capable agent, pi, opencode, Claude Code, or a human at a terminal, can run `bash lib/gate/gate.sh ledger rid` directly, because it is bash reading and writing files git already tracks, nothing Claude-Code-specific. The agent-AUTHORING surface (`agents/`, `commands/`, `skills/`) is not: it is Claude Code's loader format specifically, frontmatter YAML, `/kit:<name>` namespacing, the Task-tool dispatch contract, and porting the kit to another runtime would mean that runtime growing its own loader for the same underlying scripts, not a rewrite of the scripts. This is a boundary the kit states honestly rather than papers over: the shell layer already is multi-agent-ready; the authoring layer is not, by construction, until a second loader exists to read it.
+
+### Team mode: parked, not absent
+
+`[modules] team_mode` exists as a named, reserved slot in `install.sh` (requesting it errors "reserved, not-yet-installable module", it does not silently accept the value), a deliberate act of naming a known future need without building it prematurely (Decision C). The tripwire for building it is concrete, not aspirational: a second named human user actively operating against the same kit install. Until that fires, the single-operator assumptions already baked into the goal registry (ADR-0022, the cross-session disjointness gate) and the board/mirror conflict rule (git wins, always, per SPEC-147/149) would need real design work, not a flag flip. Parked and honestly labeled beats quietly absent.
+
 ### "Guardrails over guidance"
 
 We believe enforcement beats advice. A rule in CLAUDE.md is followed ~70% of the time. A hook with exit code 2 is followed 100% of the time. Therefore we build hooks for anything safety-critical, and use commands/CLAUDE.md only for things where human judgment matters.
@@ -78,7 +96,7 @@ We believe every task output should be verified by a dedicated agent before the 
 
 **Decision this would reject:** "Let the worker self-verify before reporting done." Self-verification is the fox guarding the henhouse. The worker's context is biased toward its own implementation. A fresh context window with only the spec and the diff catches things the worker's context normalized away.
 
-**Bend (execution-backed verify).** "Verify" means the check was *actually run* and the run is *recorded as a re-runnable artifact*, not asserted in prose. The verifiers ran the suite but the result evaporated into a "Tests: passing" line nobody could re-run. (This is the *recording* dimension of the verify arm; it is distinct from ID-020's removal-class absence check, which `task-verifier` Section 1b already covers. The two are thematic neighbors, not the same gap.) Now `task-verifier` reports a `Verification record` (the exact command + captured exit code + output excerpt), `/kit:execute` and `/kit:verify` append it to `docs/verification/<spec-slug>.md`, and a task with no runnable check records an explicit `[NO EXECUTABLE CHECK: <reason>]` instead of a silent pass. A later reader re-runs the recorded `Command:` line to regression-check the verdict. This is the lab-notebook discipline (a run is only verified once it is logged and reproducible), the same by-product-of-the-flow shape the implementation-notes log (SPEC-041) already established. It extends ADR-0005 (verify-then-trust); it does not add a new principle. Kept as command/agent text + a convention doc pinned by `tests/test-meta.sh`, not a new hook: the record is produced structurally by the verify flow, so it does not depend on the LLM remembering. A ship-gate that *blocks* on a missing verification entry was the deferred enforcement escalation; it is now **built** (ADR-0025): `lib/proof-ledger.sh`, wired into `hooks/ship-gate.sh`, refuses the ship/push boundary for a load-bearing change with no matching, fresh proof-of-done entry. It keys off the branch diff (not a spec), so it fires on freeform `/goal` work too, is opt-in per repo (only where `docs/verification/README.md` exists), and bypasses only via an explicit logged override. This is the deliberate "guardrails over guidance" escalation: advice became a wall, but only at the one irreversible boundary, mirroring ADR-0024's lane gate.
+**Bend (execution-backed verify).** "Verify" means the check was *actually run* and the run is *recorded as a re-runnable artifact*, not asserted in prose. The verifiers ran the suite but the result evaporated into a "Tests: passing" line nobody could re-run. (This is the *recording* dimension of the verify arm; it is distinct from ID-020's removal-class absence check, which `task-verifier` Section 1b already covers. The two are thematic neighbors, not the same gap.) Now `task-verifier` reports a `Verification record` (the exact command + captured exit code + output excerpt), `/kit:execute` and `/kit:verify` append it to `docs/verification/<spec-slug>.md`, and a task with no runnable check records an explicit `[NO EXECUTABLE CHECK: <reason>]` instead of a silent pass. A later reader re-runs the recorded `Command:` line to regression-check the verdict. This is the lab-notebook discipline (a run is only verified once it is logged and reproducible), the same by-product-of-the-flow shape the implementation-notes log (SPEC-041) already established. It extends ADR-0005 (verify-then-trust); it does not add a new principle. Kept as command/agent text + a convention doc pinned by `tests/test-meta.sh`, not a new hook: the record is produced structurally by the verify flow, so it does not depend on the LLM remembering. A ship-gate that *blocks* on a missing verification entry was the deferred enforcement escalation; it is now **built** (ADR-0025): `lib/gate/proof-ledger.sh`, wired into `hooks/ship-gate.sh`, refuses the ship/push boundary for a load-bearing change with no matching, fresh proof-of-done entry. It keys off the branch diff (not a spec), so it fires on freeform `/goal` work too, is opt-in per repo (only where `docs/verification/README.md` exists), and bypasses only via an explicit logged override. This is the deliberate "guardrails over guidance" escalation: advice became a wall, but only at the one irreversible boundary, mirroring ADR-0024's lane gate.
 
 ### "Bash over binaries"
 
@@ -97,6 +115,16 @@ We believe the kit should detect the user's current state and suggest the right 
 **Decision this already made:** context-readiness hook (v1.2) reads the active spec's status, counts completed tasks, checks whether the spec carries a `## Review` section, and injects a one-line "next:" suggestion into Claude's context at session start. The /start command provides the same detection as an explicit entry point. Both detect and suggest; neither blocks.
 
 **Decision this would reject:** "Add a phase-locking system that blocks /execute unless /spec-validate has been run." Rigid *mid-flight* phase gates annoy experienced coders who know when to skip a step. Detect and suggest, never block progression mid-flight. **The exception is irreversible-cost actions, which DO block:** safety hooks (rm-rf, push-to-main, force-push) and, per ADR-0024, the ship/push boundary, which refuses when a lane's required (measure-twice) gate has no `ran`/`override` entry in the run ledger. This is the same logic as push-to-main (ship is irreversible), not a new kind of gate: the block lives only at ship, never at a mid-flight phase, and a logged override always exists, so the mechanism records what was skipped rather than forcing every gate. See ADR-0024 (the ID-036 hooks-also-enforce-at-ship layering bend).
+
+### "Disclose gaps, don't hide them"
+
+We believe a doc describing an alternate or degraded path should state exactly what it cannot do, in short bullets, right where that path is offered. A silent gap surfaces later as a confused bug report; a disclosed gap lets the user route around it up front.
+
+**Decision this already made:** `/kit:onboard` section E states the plugin-path gaps (no statusLine HUD, a frozen SHA vs `git pull`, project hook wiring that points at the bash path, the `KIT_FORCE_FULL=1` escape) as four short bullets, at the exact moment the plugin path is offered, not buried in a troubleshooting doc.
+
+**Decision this would reject:** "Just skip mentioning the gap; most people will not hit it." Every doc offering a path with a known limit generalizes this convention, README included.
+
+**Corollary (distribution honesty):** a shipped surface (script, agent frontmatter, spec) names a Tier-1 default first, external tools any adopter has (docker, git, the `claude` CLI); a personal or platform-specific tool (a maintainer's own vault ref, ops-toolkit CLI, container runtime) appears only as a clearly-marked example the adopter substitutes. An adopter should never hit a dependency they do not have on the default path.
 
 ### "Verify, then trust"
 
@@ -277,13 +305,15 @@ If a component has been unused for 30 days (no contractor reports using it, no s
 
 ### AutoResearch optimization
 
-From the SDD handoff: the Karpathy loop can optimize kit components with a measurable metric. This applies to:
+Corrected citation (2026-07-31): the real source is [github.com/karpathy/autoresearch](https://github.com/karpathy/autoresearch). It tunes ONE numeric metric (`val_bpb`, a training loss) with a serial hill-climb: mutate the current best, `git commit` on improvement, `git reset` on failure, loop forever until a human interrupts it. It has no LLM-as-judge step anywhere. The three-file contract and the LLM-judged scoring below are this kit's own extension, not something the Karpathy repo demonstrates. Full comparison and adoption verdict: `docs/research/2026-07-31-karpathy-autoresearch-loop.md`.
 
-- **Command prompts**: The three-file contract (program.md = kit philosophy frozen, skill.md = command prompt modifiable, eval.py = LLM-as-judge scoring). Run 50 iterations overnight, keep the highest-scoring prompt variant. Applicable to /review, /spec-validate, /think.
-- **Hook patterns**: Anti-rationalization patterns can be optimized by running against a corpus of Claude outputs and measuring false positive / false negative rates.
-- **Verifier accuracy**: task-verifier's prompt can be optimized once a corpus of verified tasks exists. Score = % of real bugs caught (false negative rate) vs % of correct code wrongly flagged (false positive rate). Target: <5% false positive, <20% false negative. Requires 30+ real verified tasks to build the corpus.
+This kit's own extension applies the same "search variants, keep the best" idea to targets that have no cheap numeric metric, so it swaps in an LLM-as-judge score, and it never runs unbounded (see "Loop boundaries" above, an unbounded outer loop is declined territory here regardless of source):
 
-The bar for AutoResearch: only run it when manual iteration has plateaued AND you have 10+ real session transcripts to evaluate against. Before that, manual iteration is faster. For the task-verifier specifically: collect 30+ real verification transcripts before attempting optimization.
+- **Command prompts**: a three-file contract (program.md = kit philosophy frozen, skill.md = command prompt modifiable, eval.py = LLM-as-judge scoring). Run N bounded iterations, keep the highest-scoring prompt variant. Applies to /review, /spec-validate, /think.
+- **Hook patterns**: run anti-rationalization patterns against a corpus of Claude outputs and measure false positive and false negative rates.
+- **Verifier accuracy**: optimize task-verifier's prompt once a corpus of verified tasks exists. Score equals the percent of real bugs caught (false negative rate) against the percent of correct code wrongly flagged (false positive rate). Target: under 5% false positive, under 20% false negative. Needs 30+ real verified tasks to build the corpus.
+
+The bar for this: run it only when manual iteration has plateaued AND 10+ real session transcripts exist to evaluate against. Before that, manual iteration is faster. For the task-verifier specifically: collect 30+ real verification transcripts first. As of 2026-07-31, `docs/runs/` holds none, so this bar is not yet met.
 
 ### Version strategy
 
@@ -296,13 +326,36 @@ No timeline commitment. Version bumps happen when real usage exposes the limits 
 
 ---
 
-## 6. North-star criteria (2026-06)
+## 6. North-star criteria (2026-06, amended 2026-07-25)
 
-Direction, not an implementation commitment. Set by the maintainer 2026-06-10 after the SPEC-016 /
-proof-colocation arc exposed the pattern: the kit is excellent at routing CODE work and silent about
-everything else. Every proposal that touches intake, loops, the backlog, or quality MUST state which
-criterion it serves; a proposal that serves none of them and none of §1's principles is a NO-list
-candidate by default.
+Direction, not an implementation commitment. N1-N3 set by the maintainer 2026-06-10 after the
+SPEC-016 / proof-colocation arc exposed the pattern: the kit is excellent at routing CODE work and
+silent about everything else. N4-N7 set by the maintainer 2026-07-25 (the workflow-assessment arc):
+the standing DIRECTIONS every future feature, absorb, or solution must align with. Every proposal
+that touches intake, loops, the backlog, quality, packaging, orchestration, or team surfaces MUST
+state which criterion it serves; a proposal that serves none of them and none of §1's principles is
+a NO-list candidate by default. When a proposal CONFLICTS with a criterion, that conflict is
+surfaced to the maintainer, never silently absorbed.
+
+**Maintainer meta-principles** (observed across the 2026-06/07 arcs; the recurring judgments behind
+the criteria, use them to break ties):
+
+- **Attention at two points.** The human spends attention defining "done" and judging the artifact;
+  never watching the middle. (Feeds N5; the slop economics: shrink cost-of-discard, not mid-flight
+  supervision.)
+- **Evidence before claims.** Nothing is done on assertion; a check ran or it did not. (§1 "Verify
+  before proceeding"; the verifier chain; proof-of-done.)
+- **Plain files, plain words.** State lives in git-trackable files anyone can `cat`; names use
+  vocabulary a new teammate already knows (glossary, ID-307/ID-391). A capability locked inside a
+  runtime or a jargon term is a coupling seam.
+- **Risk buys ceremony.** Process depth tracks blast radius, never uniformity; a heavy process on a
+  small diff is a defect (lanes, ship-time de-escalation).
+- **Propose, never dispose.** Machines propose with citations; a human promotes. No automated leg
+  writes directly to a board or rewrites the framework.
+- **Defer, don't own.** When the host runtime or an external tool does something well, the kit
+  integrates rather than re-implements (agent-os v3 lesson; "Synthesize, don't originate").
+- **Queue-and-route with receipts.** Nothing is handled inline into oblivion: every input lands in a
+  queue with a routing rule, drains to a named durable home, and leaves a receipt.
 
 ### N1 — Every work type earns a right-sized loop
 
@@ -313,7 +366,7 @@ the kit engages when a task is being executed. Each loop names its executing age
 preassigned (a named subagent or owning skill) or selected dynamically (a persona/profile chosen at
 dispatch).
 
-**What exists today:** `lib/task-type-classify.sh` classifies twelve work types (six when this
+**What exists today:** `lib/classify/task-type-classify.sh` classifies twelve work types (six when this
 criterion was set 2026-06-10; expanded the same day by SPEC-054/057) and maps each to a proof
 artifact + owning skill + executor in `docs/verification/task-types.md`. Lanes give spec-feature
 work five right-sized paths; the other eleven types carry their own loops (WORKFLOW `## Type loops`).
@@ -335,7 +388,7 @@ status, and an agent can PULL the next queued item without the maintainer sittin
 typing "go". Operator-driven chat keeps working; pull is an additional trigger, not a replacement.
 
 **What exists today:** `_meta/BACKLOG.md` is the proto-kanban (ID-NNN rows, hand-noted statuses);
-`/kit:assign` turns a named item into a routed goal; `lib/goal-registry.sh` already guards
+`/kit:assign` turns a named item into a routed goal; `lib/goal/goal-registry.sh` already guards
 cross-session claims.
 
 **The gap:** rows have no status state machine, there is no board view, and nothing can take "the
@@ -369,10 +422,96 @@ default-suggested where a behavioral/stateful proof is owed, advisory, never a h
 don't dictate"). **It would reject:** a second test standard; a blocking test-first gate (the
 ship-gate already owns blocking).
 
-### How the three compound
+### N4, Modularity: every part stands alone, composes, and is swappable
 
-They are one system, not three features: the board rows (N2) carry the work's type, the type picks
-the loop and its agent (N1), and the loop's first phase designs the type-shaped tests whose runs
-become the proofs (N3). A proposal advancing one criterion should say what it assumes about the
-other two; a proposal that advances one by breaking another (e.g. a pull mechanism (N2) that
-dispatches work with no test design (N3)) is not conforming.
+We believe each capability is a standalone tool a developer or contributor can adopt, improve, and
+replace with ZERO kit present, and that co-installed tools compose INTO the framework through the
+manifest. Because the technologies and techniques keep evolving, every module must be individually
+contributable and individually replaceable without surgery on the rest; the framework is what the
+modules become together, not a container they live inside.
+
+**What exists today:** the kit-modularity arc (ID-277): standalone `<subsystem> <verb>` commands,
+layered install, `kit.toml [modules]` as an install record, plain-file artifacts (ledger, board,
+specs); §1 "Toolbox, not appliance" states the internal half of this belief.
+
+**The gap:** modules are separable INSIDE the kit but not yet extractable OUTSIDE it, the
+delete-the-kit test fails; no generated per-host adapters; visual proof and test-design live as
+external or embedded capability rather than standalone tools (ID-395/ID-396).
+
+**A conforming proposal looks like:** plain-files-first core + one script that works with the kit
+deleted + ONE generated per-host adapter + a manifest entry declaring what it EXPOSES
+(`docs/research/2026-07-25-packaging-prior-art-refresh.md`). Acceptance test: delete the kit, every
+tool still works; delete a tool, the kit is missing one capability, never broken. **It would
+reject:** a capability that only exists inside the plugin; a module whose file format only makes
+sense with the orchestrator running (the BMAD-pack shape); hand-maintained per-harness copies.
+
+### N5, Autonomy: long-running multi-agent orchestration, hands-off in the middle
+
+We believe the kit's first operating mode is the maintainer running multiple agents and subagents
+over long horizons, mostly hands-off: attention spent defining "done" up front and judging artifacts
+at the end, with the middle unattended. Human involvement mid-run is an exception triggered by
+decision TYPE (architecture, risk, privacy), never a per-stage checkpoint.
+
+**What exists today:** the /goal loop, the mega wavefront (ADR-0030), the overnight queue launcher,
+worker -> verifier -> fix-agent with bounded retries, grounded completion, the watchdog, ship-only
+enforcement (ADR-0024).
+
+**The gap:** no fan-in/fan-out ordering graph yet (ID-394); failure semantics for mid-graph nodes
+unnamed (prune-descendants is undocumented industry-wide, the kit can be first); runs still
+occasionally end on questions the loop could have answered.
+
+**A conforming proposal looks like:** it extends the ready-queue/verifier machinery, keeps every
+mid-run gate advisory-and-recorded, and names its failure policy explicitly. **It would reject:** a
+feature that requires the operator mid-run (per-stage approval gates); an unbounded loop with no
+telemetry or termination contract.
+
+### N6, Self-improvement: the kit learns from its own runs
+
+We believe the kit improves itself through its own stage loop (Shape -> Build -> Watch -> Check ->
+Learn): every run emits measurable signals across its surfaces and artifacts, the Learn stage turns
+them into cited proposals, and "propose, never dispose" keeps a human at the promote step. The
+mid-term goal: the framework gets better because it ran, not because someone remembered to improve
+it.
+
+**What exists today:** gate-ledger + lane-telemetry + stats projections; `learn propose` -> staging
+-> `board promote`; `caught=bool` + override-rate per gate; delivery-ratio; kit-health;
+learn-propose precision tracking (ID-294/ID-305).
+
+**The gap:** the learning loop has one precision data point (calibrating, not yet trusted);
+review-economics unmeasured (ID-392); context freshness is pull-based with no owner (ID-100).
+
+**A conforming proposal looks like:** it adds or consumes a measurable signal, feeds the Learn
+stage's staging file, and is itself measured (the meta-loop). **It would reject:** self-rewriting
+automation that bypasses staging; an unmeasured "smart" feature (the ruflo trap: capability claims
+with no observable signal).
+
+### N7, Serve the team: carry the cognitive load for humans + agents together
+
+We believe the kit's end purpose is cognitive off-load for a TEAM: the maintainer plus multiple
+humans plus agents coordinating on shared surfaces, nobody needing to hold the process, the state,
+or the judgment scaffolding in their head. A solo power tool is the starting point, not the goal;
+every feature should be weighed for how it lands when a second and fifth person arrive.
+
+**What exists today:** team-mode as a named parked slot (§1) with a concrete tripwire; the board
+sync spokes + the Multica pilot (board delegation to agent teammates); the plain-words glossary
+(ID-293) and rename queue (ID-307); the human onboarding + card-template work (dfoundation
+DF-151/152).
+
+**The gap:** single-operator assumptions in the goal registry and conflict rules (ADR-0022,
+git-wins); pickup cost rated the weakest team dimension (2/5, 2026-07-24 assessment); no
+review-economics data to know whether delegation actually holds at team scale.
+
+**A conforming proposal looks like:** it lowers pickup cost (plain words, a 2-page front door),
+works unchanged for a second named user, and keeps human judgment as the last gate. **It would
+reject:** a surface only the maintainer can operate; jargon-first naming; a feature that scales
+agent output without scaling review capacity (the unbudgeted-reviewer trap).
+
+### How the criteria compound
+
+N1-N3 are one system: board rows (N2) carry the type, the type picks the loop (N1), the loop's
+first phase designs the tests whose runs become proofs (N3). N4-N7 are the direction that system
+grows toward: N4 makes every part contributable and swappable, N5 runs the parts unattended at
+scale, N6 makes the running improve the parts, and N7 is why any of it exists, a team thinking
+together with less cognitive load. A proposal advancing one criterion should say what it assumes
+about the others; a proposal that advances one by breaking another (e.g. a pull mechanism (N2)
+that dispatches work with no test design (N3)) is not conforming.

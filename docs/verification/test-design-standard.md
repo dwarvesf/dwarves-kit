@@ -71,7 +71,7 @@ If a report restates what a run already says, delete the restatement and link th
 ## 5b. Dialects: one spine, six bodies (per work type)
 
 The six rules above are the spine for EVERY profile. How a test is DESIGNED differs by the
-work's type (`lib/task-type-classify.sh`); design in the dialect that fits, not one-size BDD:
+work's type (`lib/classify/task-type-classify.sh`); design in the dialect that fits, not one-size BDD:
 
 | Type | Test-design dialect |
 |---|---|
@@ -93,6 +93,15 @@ traceability of §1, the falsifiability of §3, and the recorded immutable runs 
 `/kit:test-plan` picks the dialect from the task's type; the registry
 (`docs/verification/task-types.md`) maps type -> artifact -> owning skill.
 
+**AI-in-the-loop tiering is orthogonal to the type-keyed dialect above.** When the work under
+test is AI-in-the-loop (an agent, a bot, an LLM feature), `/kit:test-plan` Step 1c adds a cost
+`Tier` (`mechanical` / `smoke` / `behavioral`) to the matrix regardless of which dialect row
+above applies, most commonly `spec-feature`'s BDD matrix. It never replaces the dialect's
+category matrix or artifact shape; it augments it with a column plus the floor rule ("config
+asserts lie; a behavior claim keeps a real-model probe") and the two hard don'ts (never
+downgrade a behavior/security claim below `behavioral`; never let a `smoke` run gate a ship).
+See `commands/test-plan.md` Step 1c and `docs/briefs/DECISION-BRIEF-behavioral-test-tiering.md`.
+
 ## 6. Sign-off checklist (the gate before you call it done)
 
 A work-item's tests are done only when every line is true:
@@ -106,6 +115,57 @@ A work-item's tests are done only when every line is true:
 - [ ] No fact is duplicated across docs; the report (if any) is an index, not a copy.
 - [ ] Completeness sweep done: no AC without a test, no path unexercised, no claim unfalsified,
       no environment silently uncovered.
+
+## 7. Surface classes (which test type fits which part of a harness)
+
+When the work under test is the harness itself (this kit, or anything shaped
+like it: bash tooling + hooks + prompt files + model-in-the-loop flows), pick
+the test type by the surface's nature, not by habit. Most of a harness's value
+is text a model consumes, and prose cannot be unit-tested; test what each
+class can actually prove:
+
+| Surface class | Nature | Right test type | Example |
+|---|---|---|---|
+| Bash libs + CLIs (`lib/`, `bin/`) | Deterministic, exit codes | Classic unit + integration: fixture in, assert output/exit | `tests/test-lane-classify.sh` |
+| Hooks (`hooks/`) | Deterministic; semantics are block/allow | Per rule, one blocked shape + one allowed shape | `tests/test-hooks.sh` |
+| Prompt surfaces (`commands/*.md`, `agents/*.md`) | Text, not executable | Contract/meta-tests: structure, frontmatter, cross-refs, required strings, emission sweeps | `tests/test-kit-contract.sh`, `tests/test-command-emit-sweep.sh` |
+| Model-in-the-loop flows | Stochastic, costly | Behavioral tests in cost tiers (§5's tiering) + negative controls | `tests/test-grill-conditioning.sh` |
+
+Decision rule for any new change: bash logic gets a unit test + negative
+control; a hook gets a blocked/allowed pair; a `.md` surface gets a
+structural meta-test plus, when it claims new model behavior, one behavioral
+probe; a multi-step flow gets an integration run on a fixture repo plus one
+recorded live run; a "the model can do X" claim keeps a real-model probe
+(the §5 floor rule). The highest tier is dogfood: the harness runs its own
+gates on its own repo, and the proof they work is that they block an
+evidence-free change (the release-hygiene guard self-firing on its own
+release is the canonical example).
+
+## 8. Scenario-harness discipline: two-tier real-dependency mocking
+
+When the SUT reads an external SaaS API (Notion, Airwallex, any third-party service with
+real-world state), a single mock-or-live choice is wrong either way: an all-mock suite drifts
+from the real API's actual semantics, and an all-live suite is slow, flaky, and racks up a
+cleanup debt no one owns. Pattern proven in foundation-workers (SPEC-006, first consumer):
+split the fixture source into two tiers behind one shared **scenario-builder module**, so
+both tiers stay in sync and no test hand-writes a payload.
+
+- **Tier A, seeded in-memory mock.** Default; runs in CI. Fast, deterministic, covers the
+  logic under test.
+- **Tier B, ephemeral live sandbox against the real API.** Opt-in only, and reserved for
+  semantics a mock cannot fake, a rollup field that only resolves against real relations, a
+  formula whose output depends on the API's own timezone handling. If Tier A can prove it,
+  Tier B does not run it.
+- **Spin-up** creates a dated parent record plus seeded children, so a run's fixtures are
+  identifiable and never collide with production data.
+- **Tear-down** archives the parent, sweeps any leftover children the run orphaned, and
+  refuses to touch anything carrying a production id. A tear-down that cannot prove an id is
+  test-owned skips it rather than deleting it.
+
+This is a dialect refinement of §5b's spec-feature and data-tool matrices: when the SUT
+reads an external SaaS API, the test-design names the shared builder, the spin-up/tear-down
+shape, and which Tier B semantics justify the live leg, as one matrix, not two unrelated
+suites.
 
 ## Failure modes this prevents
 

@@ -15,9 +15,15 @@ If no spec exists, say so, list the specs under `docs/specs/`, and stop. Do not 
 
 ## Process
 
+Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> verify start`.
+
 ### Step 1: Resolve the active spec
 
 If `$ARGUMENTS` names a `SPEC-NNN`, use that spec. Otherwise use the highest-numbered non-SHIPPED spec in `docs/specs/`. If none resolves, stop per Prerequisites.
+
+Then read the spec's optional bare `Model:` header (`grep -m1 '^Model:' <spec>`). It sets the verifier tier for Steps 3-6.
+
+**Verifier tier parity (SPEC-244): a verifier is never dumber than its worker.** When the spec carries `Model: opus`, dispatch with an explicit model override matching the spec tier for every verifier below (task, integration, acceptance, system). Absent a `Model:` header, each verifier keeps its frontmatter default. If the override is unavailable in the dispatch surface, omit it and note that in the report header.
 
 ### Step 2: Compute the diff base (for integration-verifier)
 
@@ -30,19 +36,37 @@ This is the base `integration-verifier` diffs the branch against.
 
 ### Step 3: Dispatch the unit/task level (read-only)
 
-For each task marked done (`- [x]`) in the spec's `## Task Breakdown`, dispatch the **task-verifier** subagent (read-only) against that task's acceptance criteria plus the project test suite. Collect each verdict (PASS / FAIL:fixable / FAIL:escalate). If there are no done tasks, note "no completed tasks to unit-verify" and continue.
+For each task marked done (`- [x]`) in the spec's `## Task Breakdown`, dispatch the **task-verifier** subagent (read-only, at the spec tier per Step 1) against that task's acceptance criteria plus the project test suite. Collect each verdict (PASS / FAIL:fixable / FAIL:escalate). If there are no done tasks, note "no completed tasks to unit-verify" and continue.
 
 ### Step 4: Dispatch the integration level (read-only, multi-task only)
 
-If the spec's `## Task Breakdown` had more than one task, dispatch the **integration-verifier** subagent (read-only), passing the base ref from Step 2, to check cross-task wiring (every new component reaches its activation point; the spec's end-to-end chains hold). Single-task specs skip this step.
+If the spec's `## Task Breakdown` had more than one task, dispatch the **integration-verifier** subagent (read-only, at the spec tier per Step 1), passing the base ref from Step 2, to check cross-task wiring (every new component reaches its activation point; the spec's end-to-end chains hold). Single-task specs skip this step.
 
 ### Step 5: Dispatch the acceptance level (read-only)
 
-Dispatch the **acceptance-verifier** subagent (read-only) against the spec's own `## Verification` section and its `## Acceptance criteria`. It re-runs each command the spec itself designates as the acceptance gate and maps every AC to a passing check, independent of any task-level or integration-level PASS already collected in Steps 3-4 -- a prior verifier's PASS is not evidence here. If the spec has no `## Verification` section, or no command in it is runnable in this environment, note "no executable acceptance check for this spec" and continue; do not invent a substitute check.
+Dispatch the **acceptance-verifier** subagent (read-only, at the spec tier per Step 1) against the spec's own `## Verification` section and its `## Acceptance criteria`. It re-runs each command the spec itself designates as the acceptance gate and maps every AC to a passing check, independent of any task-level or integration-level PASS already collected in Steps 3-4 -- a prior verifier's PASS is not evidence here. If the spec has no `## Verification` section, or no command in it is runnable in this environment, note "no executable acceptance check for this spec" and continue; do not invent a substitute check.
 
 ### Step 6: Dispatch the system level (read-only)
 
-Dispatch the **system-verifier** subagent (read-only) to run the whole project's test/build suite, UNSCOPED -- not filtered to this spec's files -- as the dynamic mirror of the design phase. If the project defines no suite runnable in this environment, note "no executable project suite" and continue; do not invent a substitute check.
+Dispatch the **system-verifier** subagent (read-only, at the spec tier per Step 1) to run the whole project's test/build suite, UNSCOPED -- not filtered to this spec's files -- as the dynamic mirror of the design phase. If the project defines no suite runnable in this environment, note "no executable project suite" and continue; do not invent a substitute check.
+
+### Step 6b: Advisory mutation smoke (warn-only, never a verdict downgrade)
+
+Run the ADVISORY mutation smoke (SPEC-131) as the HONESTLY-PROVEN check the verifier stack
+structurally cannot be: `task-verifier` / `system-verifier` trust a green suite, but a green suite
+that stays green on mutated code is a FALSE proof. The smoke mutates a line in the CHANGED code and
+re-runs the suite: a biting suite (the mutation is caught) is quiet; a non-biting suite (the mutation
+survives) is FLAGGED.
+
+```
+bash lib/gate/mutation-smoke.sh run                 # bounded: a small operator set on changed hunks only
+```
+
+It is ADVISORY (gate-zero): it warns to stderr, records a `| MUTATION |` ledger marker, and **always
+exits 0**. A `[MUTATION-SMOKE] WARN:` line is surfaced as an advisory note in the report; it NEVER
+downgrades the PASS/FAIL verdict and NEVER blocks. A `SKIP` (no runner, no mutable changed code, or a
+red baseline) is normal and not a finding. It restores the working tree byte-for-byte after the run.
+This is off the push blocker; treat a flag as a prompt to strengthen the suite, not a gate.
 
 ### Step 7: Report (do NOT fix)
 
@@ -72,6 +96,9 @@ Base ref: <sha> (<how it was resolved>)
 ## System level (system-verifier)
 - PASS | FAIL -- [suite/regression, or NO EXECUTABLE CHECK]
 
+## Mutation smoke (advisory, SPEC-131)
+- QUIET | FLAG | SKIP -- [file:line the mutation survived, or the skip reason] (never changes the verdict)
+
 ## Verdict: PASS / FAIL / INCONCLUSIVE
 ```
 
@@ -86,11 +113,18 @@ means design a better measurement, not ship.
 Append one entry to `docs/verification/<spec-slug>.md` (create the file if missing),
 shape per `docs/verification/README.md`: the captured `Command:` the verifiers ran, its
 `Exit:` code, an `Output (excerpt):`, and the `Verdict:`. If nothing runnable existed,
-record `[NO EXECUTABLE CHECK: <reason>]` rather than a fake pass. This append is the only
-thing `/kit:verify` writes; it never touches the code under test. The recorded
-`Command:` line is what a later reader re-runs to regression-check this verdict.
+record `[NO EXECUTABLE CHECK: <reason>]` rather than a fake pass. This append (plus the
+lane-telemetry ledger line below) is the only thing `/kit:verify` writes; it never touches
+the code under test. The recorded `Command:` line is what a later reader re-runs to
+regression-check this verdict.
 
-Gate what the proof needs by the spec's **proof class** (`lib/proof-gate.sh class
+Also record the verdict for lane telemetry (SPEC-139), one line (`verify` carries no matrix
+row of its own -- this is RUN_REPORT observability, never a new required gate):
+`bash lib/gate/gate-ledger.sh record <rid> verify ran "<PASS|FAIL|INCONCLUSIVE>"`.
+
+Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> verify end caught=<true if the verdict is FAIL or INCONCLUSIVE, else false>`.
+
+Gate what the proof needs by the spec's **proof class** (`lib/gate/proof-gate.sh class
 "<spec title or task>"`):
 - **inert** (docs / comments / cosmetic): record `[PROOF OF DONE: exempt -- <reason>]`
   and stop; no run can meaningfully fail.

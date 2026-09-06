@@ -54,7 +54,54 @@ Beyond the table, see [`docs/PHILOSOPHY.md`](docs/PHILOSOPHY.md) "What we explic
 2. Branch from `master`. The kit uses `master`, not `main`. The `safety-gate` hook blocks accidental pushes to `master`; use a feature branch.
 3. Run `bash tests/test-hooks.sh` locally. CI runs it on push. If your change touches hook behavior, add an assertion.
 4. Use conventional commits: `feat(scope): ...`, `fix(scope): ...`, `docs: ...`. One logical change per commit. Keep spec/task IDs OUT of the subject line (no `TASK-3`, no trailing `(SPEC-002 ...)` tags); that context belongs in the body or PR description.
-5. Update `CHANGELOG.md` under an `[Unreleased]` section if your PR is non-trivial. The maintainer moves it to a versioned section at release time.
+5. Update `docs/CHANGELOG.md` under an `[Unreleased]` section if your PR is non-trivial (the root `CHANGELOG.md` is a thin pointer stub, SPEC-185). The maintainer moves it to a versioned section at release time.
+
+## Introducing a component (skill, command, agent)
+
+A new component never lands as a bare file drop; it registers everywhere the kit
+already tracks its kind, in the same PR:
+
+1. **Name**: kebab-case, and the plain-words rule below applies to the name
+   itself (`memory-tidy`, `skill-review`, `get-api-docs`, a non-engineer PM
+   should parse it cold). Config keys derived from it use snake_case
+   (`memory_tidy`).
+2. **Description discipline (skills)**: frontmatter `description` starts with
+   "Use when ..." and lists ONLY triggering conditions, never a summary of the
+   workflow (an agent will follow a summarized description instead of reading
+   the body).
+3. **Register it**: add the README roster row for its kind (Skill / Command /
+   Agent table). If it has a consumer-side toggle or an unattended cadence, add
+   a `[consumer]`-tagged key to `kit.toml` `[features]`, the harness config is
+   the single control surface; skills and commands themselves always install
+   (no `[modules]` gate).
+4. **Evidence (skills)**: the PR body carries writing-skills RED/GREEN
+   evidence (baseline failure without the skill, compliance with it).
+5. **Changelog**: step 5 above applies, a new component is always non-trivial.
+
+## Plain words rule (2026-07-16)
+
+Everything operator-facing speaks the simplest everyday word that fits, so a
+new user never has to learn a coined concept. Standing tests before you name
+anything (a command, a config key, a doc heading, a term in help text):
+
+1. Would a non-engineer PM understand it with zero explanation? If not, find
+   the everyday word ("app", not "spoke"; "profile", not "edge"; "stage",
+   not "leg").
+2. Is it an industry word the user already knows (git, PR, kanban, backlog,
+   retro, triage, cron, worktree)? Those earn their keep, use them.
+3. Renaming an existing term: keep the old name as a working legacy alias
+   for one release, sweep docs + config keys, and add the row to
+   docs/research/2026-07-16-plain-words-inventory.md (the ranked inventory
+   this rule was born from).
+
+Precedent renames: edge -> profile, surface/spoke/sources -> app,
+hub -> board (2026-07-16, sync module), leg -> stage / Specify-Execute-Observe-Govern -> Shape-Build-Watch-Check
+(2026-07-18, ADR-0034 amendment; Learn kept).
+
+The still-coined terms that are too semantic-everywhere to rename yet (gate,
+lane, ledger, mega, harness) have their plain-word equivalents in
+[docs/glossary.md](docs/glossary.md), so a reader always has the everyday word
+even before the rename migration (ID-293) runs.
 
 ## Source
 

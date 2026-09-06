@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # test-orchestrate.sh
-# Pins lib/orchestrate.sh (SPEC-087 phase 1): the non-LLM driver finds the next unchecked
+# Pins lib/queue/orchestrate.sh (SPEC-087 phase 1): the non-LLM driver finds the next unchecked
 # sub-goal, runs the auto chain via a MOCK `claude` (CLAUDE_CMD), injects the previous
 # HANDOFF, stops at the first gate, and advances only when a sub-goal flips its ROADMAP box.
 # Negative control: a session that does NOT flip its box halts the loop (no self-claim).
 set -uo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ORCH="$KIT/lib/orchestrate.sh"
+# The kit-root config layer is $HOME/.claude/dwarves-kit by default, which CI does not have and
+# a dev machine has as an installed copy of THIS checkout. Pin it to the checkout so the
+# no-Model: expectations below (read from $KIT/kit.toml) hold in both places.
+export KIT_CONFIG_ROOT="${KIT_CONFIG_ROOT:-$KIT}"
+export KIT_PROJECT_ROOT="${KIT_PROJECT_ROOT:-$(mktemp -d)}"
+# The expectation comes from the resolver itself, never a re-implementation of its toml parse.
+kit_default_model() { ( cd "$KIT" && bash -c 'source lib/config/kit-config.sh; kit_config_get mega.default_model' ); }
+ORCH="$KIT/lib/queue/orchestrate.sh"
+# The kit-root kit.toml ships `[mega].default_model`; a sub-goal with no Model: field
+# dispatches it (SPEC-087 chain). Read the shipped value rather than pin either outcome.
+DEF_MODEL=$(kit_default_model)
 fails=0
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; fails=$((fails + 1)); }
@@ -39,7 +49,7 @@ prompt=$(cat)
 id=$(printf '%s' "$prompt" | grep -oE 'SG-[0-9]+' | head -1)
 awk -v id="$id" '{ if ($0 ~ ("^- \\[ \\] " id " ")) sub(/\[ \]/, "[x]"); print }' \
   "$MOCK_ROADMAP" > "$MOCK_ROADMAP.tmp" && mv "$MOCK_ROADMAP.tmp" "$MOCK_ROADMAP"
-printf 'Next: continue. Files already located: lib/orchestrate.sh\n' > "$MOCK_DIR/HANDOFF.md"
+printf 'Next: continue. Files already located: lib/queue/orchestrate.sh\n' > "$MOCK_DIR/HANDOFF.md"
 EOF
   chmod +x "$TMP/claude-good"
 }
@@ -70,7 +80,10 @@ grep -q '^- \[ \] SG-01' "$D/ROADMAP.md" && [ ! -f "$D/HANDOFF.md" ] \
 # ============================ TEST 3: real run via good mock ============================
 D2="$TMP/mg2"; mk_megagoal "$D2"; mk_mock_good
 export MOCK_ROADMAP="$D2/ROADMAP.md" MOCK_DIR="$D2"
-CLAUDE_CMD="$TMP/claude-good" bash "$ORCH" run "$D2" > "$TMP/run.out" 2>&1
+# MEGA_GATE_DISPATCH=0 pins the LEGACY stop-BEFORE-running posture this test was written for; the
+# default (dispatch the gate sub-goal, then hold for the human merge) is covered by
+# tests/test-orchestrate-gate-dispatch.sh.
+MEGA_GATE_DISPATCH=0 CLAUDE_CMD="$TMP/claude-good" bash "$ORCH" run "$D2" > "$TMP/run.out" 2>&1
 rc=$?
 [ "$rc" = 0 ] && pass "run exited 0" || { fail "run exited $rc"; cat "$TMP/run.out"; }
 grep -q '^- \[x\] SG-01' "$D2/ROADMAP.md" && grep -q '^- \[x\] SG-02' "$D2/ROADMAP.md" \
@@ -202,8 +215,8 @@ DR="$TMP/mgr"; mk_routed "$DR"
 out=$(bash "$ORCH" run "$DR" --dry-run)
 echo "$out" | grep -qE 'SG-01 \(auto\).*model: sonnet, effort: low' \
   && pass "dry-run shows SG-01 routed model/effort" || { fail "dry-run SG-01 tier wrong"; echo "$out"; }
-echo "$out" | grep -qE 'SG-02 \(auto\).*model: inherit, effort: inherit' \
-  && pass "dry-run shows SG-02 inherit (no hints)" || { fail "dry-run SG-02 inherit wrong"; echo "$out"; }
+echo "$out" | grep -qE "SG-02 \(auto\).*model: ${DEF_MODEL:-inherit}, effort: inherit" \
+  && pass "dry-run shows SG-02 ${DEF_MODEL:-inherit} (no hints)" || { fail "dry-run SG-02 inherit wrong"; echo "$out"; }
 
 # TEST 8: real run passes --model/--effort for the hinted sub-goal, none for the inherit one.
 # Prompt arrives on STDIN now, so the mock logs "<id>|<flags>" from "$@" (flags only, no prompt arg).
@@ -221,8 +234,23 @@ ROUTE_LOG="$TMP/route.log" ROUTE_RM="$DR2/ROADMAP.md" CLAUDE_FLAGS="" \
   CLAUDE_CMD="$TMP/claude-route" bash "$ORCH" run "$DR2" >/dev/null 2>&1
 grep -q '^SG-01|.*--model sonnet --effort low' "$TMP/route.log" \
   && pass "run passes --model/--effort for hinted SG-01" || { fail "SG-01 routing flags missing"; cat "$TMP/route.log"; }
-{ grep '^SG-02|' "$TMP/route.log" | grep -qv -- '--model'; } \
-  && pass "run passes no --model for inherit SG-02" || { fail "SG-02 got an unexpected --model"; cat "$TMP/route.log"; }
+# The inherit fallback (SPEC-087, "no config -> no flag") stays asserted: with BOTH config
+# layers pointed at empty dirs, SG-02 must dispatch with no --model at all.
+EMPTY_ROOT="$(mktemp -d)"
+DR3="$TMP/mgr3"; mk_routed "$DR3"; : > "$TMP/route3.log"
+KIT_CONFIG_ROOT="$EMPTY_ROOT" KIT_PROJECT_ROOT="$EMPTY_ROOT" ROUTE_LOG="$TMP/route3.log" ROUTE_RM="$DR3/ROADMAP.md" CLAUDE_FLAGS="" \
+  CLAUDE_CMD="$TMP/claude-route" bash "$ORCH" run "$DR3" >/dev/null 2>&1
+{ grep '^SG-02|' "$TMP/route3.log" | grep -qv -- '--model'; } \
+  && pass "no config layer at all -> SG-02 inherits (no --model)" || { fail "inherit fallback lost: SG-02 got a --model with no config"; cat "$TMP/route3.log"; }
+
+# SG-02 carries no Model: field: see DEF_MODEL at the top.
+if [ -n "$DEF_MODEL" ]; then
+  grep -q "^SG-02|.*--model $DEF_MODEL" "$TMP/route.log" \
+    && pass "run passes the kit-root default --model $DEF_MODEL for inherit SG-02" || { fail "SG-02 did not get the default --model $DEF_MODEL"; cat "$TMP/route.log"; }
+else
+  { grep '^SG-02|' "$TMP/route.log" | grep -qv -- '--model'; } \
+    && pass "run passes no --model for inherit SG-02" || { fail "SG-02 got an unexpected --model"; cat "$TMP/route.log"; }
+fi
 
 # ============================ TEST 9: --step run-modes (SG-01) ============================
 # 9a: --step --dry-run annotates the plan with pause points (no claude invoked).
@@ -236,7 +264,7 @@ grep -q '^- \[ \] SG-01' "$DS/ROADMAP.md" && pass "--step --dry-run did not exec
 # 9b: --step real run, operator resumes (Enter) -> chain completes, stops at gate.
 D9="$TMP/mg9"; mk_megagoal "$D9"; mk_mock_good
 export MOCK_ROADMAP="$D9/ROADMAP.md" MOCK_DIR="$D9"
-printf '\n\n' | CLAUDE_CMD="$TMP/claude-good" bash "$ORCH" run "$D9" --step > "$TMP/step.out" 2>&1
+printf '\n\n' | MEGA_GATE_DISPATCH=0 CLAUDE_CMD="$TMP/claude-good" bash "$ORCH" run "$D9" --step > "$TMP/step.out" 2>&1
 { grep -q '^- \[x\] SG-01' "$D9/ROADMAP.md" && grep -q '^- \[x\] SG-02' "$D9/ROADMAP.md" \
   && grep -q '^- \[ \] SG-03' "$D9/ROADMAP.md"; } \
   && pass "--step resume: SG-01+SG-02 ran, gate SG-03 untouched" || { fail "--step resume wrong"; cat "$TMP/step.out"; }
@@ -401,7 +429,7 @@ CLAUDE_CMD="$TMP/claude-good" bash "$ORCH" run "$DO" --board=roadmap > "$TMP/wo.
   && pass "watchdog off by default: no bg path, chain runs unchanged" || { fail "default watchdog-off changed"; cat "$TMP/wo.out"; }
 
 # ============================ TEST 13: deterministic handoff (v3 SG-02) ====================
-HGEN="$KIT/lib/handoff-gen"
+HGEN="$KIT/lib/goal/handoff-gen"
 SEED="$KIT/tests/fixtures/handoff-det/seed.jsonl"
 ANCHORS="$KIT/tests/fixtures/handoff-det/anchors.json"
 
@@ -442,7 +470,7 @@ else fail "handoff fidelity/negative-control failed"; fi
   && pass "hot HANDOFF carries next-sub-goal + grounded read-pointers" || { fail "hot handoff fields wrong"; cat "$H1/HANDOFF.md"; }
 
 # 13e: no-LLM contract -- the generator + ported extractor import no network/model libs.
-! grep -REq '\b(import|from)\b.*\b(anthropic|openai|requests|httpx|urllib|socket)\b' "$KIT/lib/handoff/" \
+! grep -REq '\b(import|from)\b.*\b(anthropic|openai|requests|httpx|urllib|socket)\b' "$KIT/lib/goal/handoff/" \
   && pass "deterministic handoff: no LLM/network imports (no-LLM contract)" || fail "handoff code imports a network/model lib"
 
 # 13f: orchestrator integration -- DETERMINISTIC_HANDOFF=1 regenerates the handoff from the
@@ -541,12 +569,12 @@ DWARVES_KIT_LOG_DIR="$LOGDIRD" bash "$ORCH" run "$SWD" --dry-run >/dev/null 2>&1
 
 # ============ SPEC-110: token accounting (capture-gated) ============
 # sum-usage sums ASSISTANT-only usage from the seed transcript (6 assistant entries).
-SU="$(python3 "$KIT/lib/handoff/handoff_gen.py" sum-usage "$SEED")"
+SU="$(python3 "$KIT/lib/goal/handoff/handoff_gen.py" sum-usage "$SEED")"
 [ "$SU" = "in=7200 out=480 cache_read=24000 cache_create=0" ] \
   && pass "SPEC-110 sum-usage: seed transcript sums assistant usage" \
   || fail "SPEC-110 sum-usage wrong: $SU"
 # NC: a final type:result event carries CUMULATIVE usage and must NOT be double-summed.
-SUR="$(python3 "$KIT/lib/handoff/handoff_gen.py" sum-usage "$KIT/tests/fixtures/handoff-det/usage-with-result.jsonl")"
+SUR="$(python3 "$KIT/lib/goal/handoff/handoff_gen.py" sum-usage "$KIT/tests/fixtures/handoff-det/usage-with-result.jsonl")"
 [ "$SUR" = "in=100 out=10 cache_read=50 cache_create=0" ] \
   && pass "SPEC-110 sum-usage NC: type:result cumulative line not double-counted" \
   || fail "SPEC-110 sum-usage result-line double-count: $SUR"

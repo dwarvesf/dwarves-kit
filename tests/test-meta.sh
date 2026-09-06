@@ -71,7 +71,7 @@ echo "=== Invocation namespace guard (SPEC-029, SPEC-030) ==="
 # automatically. tests/ is NOT scanned: this file names /user: to describe the
 # guard. Enforces /user: ABSENCE only (DEC-005); bare-/cmd is not auto-checked.
 USER_NS_HITS=$(cd "$KIT_DIR" && { git ls-files '*.md' \
-      | grep -vE '^(docs/specs/|docs/retro/|docs/decisions/|docs/handoff/|docs/research/|_meta/|CHANGELOG\.md)'; \
+      | grep -vE '^(docs/specs/|docs/retro/|docs/decisions/|docs/handoff/|docs/research/|docs/verification/|_meta/|CHANGELOG\.md|docs/CHANGELOG\.md)'; \
     git ls-files 'install.sh' 'hooks/*.sh'; } \
   | xargs grep -l '/user:' 2>/dev/null)
 if [ -n "$USER_NS_HITS" ]; then
@@ -159,8 +159,8 @@ if HOME="$TMP_HOME" bash "$KIT_DIR/install.sh" >/dev/null 2>&1; then
   # SPEC-045: install must materialize lib/ so the gates resolve from the stable
   # install path in consumer repos (else the proof-of-done gate fails open everywhere
   # but dwarves-kit). -e follows the dir symlink to the real file.
-  [ -e "$TMP_HOME/.claude/dwarves-kit/lib/proof-ledger.sh" ]
-  assert_true "install.sh materializes lib/proof-ledger.sh (SPEC-045)" $?
+  [ -e "$TMP_HOME/.claude/dwarves-kit/lib/gate/proof-ledger.sh" ]
+  assert_true "install.sh materializes lib/gate/proof-ledger.sh (SPEC-045)" $?
   # SPEC-049: install must materialize the operate-contract too, so adopt (needs a source
   # AGENTS.md) + gate-ledger (reads WORKFLOW.md) work from the install, not only the dev
   # checkout. Asserts the REAL install run, not test-install-contract.sh's simulated layout.
@@ -168,10 +168,19 @@ if HOME="$TMP_HOME" bash "$KIT_DIR/install.sh" >/dev/null 2>&1; then
   assert_true "install.sh materializes AGENTS.md (SPEC-049)" $?
   [ -e "$TMP_HOME/.claude/dwarves-kit/WORKFLOW.md" ]
   assert_true "install.sh materializes WORKFLOW.md (SPEC-049)" $?
+  # SPEC-185: WORKFLOW.md's bulk moved to docs/WORKFLOW.md (root is a thin stub); gate-ledger
+  # reads $KIT_ROOT/docs/WORKFLOW.md at runtime, so install.sh must ALSO materialize that file
+  # or every installed consumer's gate machinery 404s against an uncopied docs/ path.
+  [ -e "$TMP_HOME/.claude/dwarves-kit/docs/WORKFLOW.md" ]
+  assert_true "install.sh materializes docs/WORKFLOW.md bulk (SPEC-185)" $?
+  N_INSTALLED=$(CLAUDE_PLUGIN_ROOT="$TMP_HOME/.claude/dwarves-kit" bash "$TMP_HOME/.claude/dwarves-kit/lib/gate/gate-ledger.sh" required full 2>/dev/null | wc -l | tr -d ' ')
+  assert_true "installed stub's pointer resolves: gate-ledger reads the lane matrix from the install ($N_INSTALLED gates, SPEC-185)" "$([ "${N_INSTALLED:-0}" -ge 5 ]; echo $?)"
   # SPEC-049: uninstall removes the two contract symlinks (the new uninstall code path).
   HOME="$TMP_HOME" bash "$KIT_DIR/install.sh" --uninstall >/dev/null 2>&1
   { [ ! -L "$TMP_HOME/.claude/dwarves-kit/AGENTS.md" ] && [ ! -L "$TMP_HOME/.claude/dwarves-kit/WORKFLOW.md" ]; }
   assert_true "uninstall removes the AGENTS.md + WORKFLOW.md symlinks (SPEC-049)" $?
+  [ ! -L "$TMP_HOME/.claude/dwarves-kit/docs/WORKFLOW.md" ]
+  assert_true "uninstall removes the docs/WORKFLOW.md symlink (SPEC-185)" $?
 else
   assert_eq "install.sh runs cleanly into an isolated HOME" "ok" "failed"
 fi
@@ -311,7 +320,8 @@ fi
 # WORKFLOW.md and CLAUDE.md must point, not carry a numbered "1. AGENTS.md /
 # 2. CLAUDE.md ..." restatement. A reappearance is drift; fail loudly. Scoped to
 # these two CC-layer docs; AGENTS.md itself legitimately carries the list.
-for DOC in WORKFLOW.md CLAUDE.md; do
+# SPEC-185: WORKFLOW.md's bulk lives at docs/WORKFLOW.md; check both the root stub and the bulk.
+for DOC in WORKFLOW.md docs/WORKFLOW.md CLAUDE.md; do
   RESTATE=$(grep -cE '^[0-9]+\.[[:space:]]+(AGENTS|CLAUDE)\.md' "$KIT_DIR/$DOC" 2>/dev/null || true)
   assert_eq "$DOC does not restate the AGENTS.md read-order list (no drift)" "0" "$RESTATE"
 done
@@ -452,9 +462,11 @@ for AGENT_FILE in "$KIT_DIR/agents/"*.md; do
 done
 
 # MANUAL.md agent table cross-refs match agents/ files.
-# Canonical agent inventory is in MANUAL.md "Agents" section (table rows).
+# Canonical agent inventory is in MANUAL.md "Agents" section (table rows), whose bulk now
+# lives at docs/MANUAL.md (root MANUAL.md is a thin stub, SPEC-185).
 # CLAUDE.md no longer mirrors the inventory; see docs/architecture.md for component fit.
-SUBAGENT_NAMES=$(grep '^| `' "$KIT_DIR/MANUAL.md" | sed 's/^| `\([^`]*\)`.*/\1/' | sort -u)
+MANUAL_BULK="$KIT_DIR/docs/MANUAL.md"
+SUBAGENT_NAMES=$(grep '^| `' "$MANUAL_BULK" | sed 's/^| `\([^`]*\)`.*/\1/' | sort -u)
 for NAME in $SUBAGENT_NAMES; do
   if [ -f "$KIT_DIR/agents/$NAME.md" ]; then
     TOTAL=$((TOTAL + 1))
@@ -467,7 +479,7 @@ done
 for AGENT_FILE in "$KIT_DIR/agents/"*.md; do
   AGENT=$(basename "$AGENT_FILE" .md)
   TOTAL=$((TOTAL + 1))
-  if grep -q "^| \`$AGENT\` " "$KIT_DIR/MANUAL.md"; then
+  if grep -q "^| \`$AGENT\` " "$MANUAL_BULK"; then
     echo -e "  ${GREEN}PASS${NC} agent $AGENT listed in MANUAL.md"
     PASS=$((PASS + 1))
   else
@@ -570,9 +582,10 @@ for FILE in "$DEBUG_CMD" "$RAT_HOOK"; do
   fi
 done
 
-# WORKFLOW.md must carry the bug lane that routes to /debug.
+# WORKFLOW.md must carry the bug lane that routes to /debug. Bulk lives at
+# docs/WORKFLOW.md (root is a thin stub, SPEC-185).
 TOTAL=$((TOTAL + 1))
-if grep -qE '^\| bug ' "$KIT_DIR/WORKFLOW.md" 2>/dev/null; then
+if grep -qE '^\| bug ' "$KIT_DIR/docs/WORKFLOW.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} WORKFLOW.md has the bug lane"
   PASS=$((PASS + 1))
 else
@@ -695,6 +708,188 @@ if grep -qF '[[QL-VERDICT' "$TPRT_CMD" 2>/dev/null && grep -qF 'test-design-stan
   PASS=$((PASS + 1))
 else
   echo -e "  ${RED}FAIL${NC} test-plan-review-team.md lost the QL-VERDICT loop or the standard reference"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF '[[QL-VERDICT' "$KIT_DIR/commands/gauntlet.md" 2>/dev/null && grep -qF 'round=N clean=' "$KIT_DIR/commands/gauntlet.md" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} gauntlet.md emits the QL-VERDICT round marker, preset-invariant (SPEC-235)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} gauntlet.md lost the QL-VERDICT round marker"
+  FAIL=$((FAIL + 1))
+fi
+
+# SPEC-201: AI-in-the-loop cost-tier taxonomy in /kit:test-plan (Step 1c) + the
+# test-plan-review-team's 6th lens (Tiering & floor). DECISION-BRIEF-behavioral-test-tiering.md
+# SG-1/SG-2. Pin the 5 doctrine facts test-plan.md must carry (positive), the 6th-lens wiring
+# in test-plan-review-team.md, and a negative control: the exact old "5 lenses" framing that
+# would silently drop lens 6 must not linger anywhere the lens count is stated.
+TP_TIER_CMD="$KIT_DIR/commands/test-plan.md"
+TOTAL=$((TOTAL + 1))
+if grep -qF 'Step 1c' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF '`mechanical`' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF '`smoke`' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF '`behavioral`' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md Step 1c names all three cost tiers (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md missing Step 1c or one of the three tier names"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF 'config asserts lie; a behavior claim keeps a real-model probe' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md states the floor rule verbatim (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md lost the verbatim floor rule"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF 'Never delete or downgrade a behavior/security claim below the `behavioral` tier to cut cost' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF 'Never let a `smoke`-tier run gate a ship' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md states both hard don'ts verbatim (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md lost one or both verbatim hard don'ts"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF 'smoke-eligible' "$TP_TIER_CMD" 2>/dev/null && grep -qF 'retry-eligible' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF 'allowlist' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md states the smoke/retry doctrine (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md lost the smoke/retry doctrine"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF 'Tier | Smoke-eligible | Retry-eligible' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF 'AI-in-the-loop doctrine' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md Step 3 template carries the tier columns + doctrine block (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md Step 3 template dropped the tier columns or doctrine block"
+  FAIL=$((FAIL + 1))
+fi
+# AC1(a) (review finding): the detection-signal sentence itself, not just the tier names it
+# leads into, must survive a regression.
+TOTAL=$((TOTAL + 1))
+if grep -qF '### Step 1c: AI-in-the-loop tiering' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF 'operative test' "$TP_TIER_CMD" 2>/dev/null \
+   && grep -qF 'observing a live model' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md Step 1c states the AI-in-the-loop detection signal + operative test (SPEC-201 AC1a)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md lost the AI-in-the-loop detection-signal wording"
+  FAIL=$((FAIL + 1))
+fi
+# Review finding: a security/side-effect case must never be smoke-eligible (the brief's exit
+# criterion says "never-retry, never-smoke", not just never-retry).
+TOTAL=$((TOTAL + 1))
+if grep -qF 'security or side-effect case is NEVER smoke-eligible' "$TP_TIER_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan.md states security/side-effect cases are never smoke-eligible (SPEC-201, brief exit criterion c)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan.md lost the never-smoke-eligible rule for security/side-effect cases"
+  FAIL=$((FAIL + 1))
+fi
+
+TOTAL=$((TOTAL + 1))
+if grep -qF 'Tiering & floor' "$TPRT_CMD" 2>/dev/null \
+   && grep -qF 'not an AI-in-the-loop plan' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan-review-team.md carries the Tiering & floor lens, N/A-safe (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan-review-team.md missing the Tiering & floor lens"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF '6 lenses' "$TPRT_CMD" 2>/dev/null && grep -qF 'Dispatch 6 lenses' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan-review-team.md lens count is 6 in the title and Step 2 heading (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan-review-team.md lens count not updated to 6 everywhere"
+  FAIL=$((FAIL + 1))
+fi
+# AC3 (review finding): the frontmatter `description:` line is a distinct location from the
+# Step 2 heading checked above (a regression could flip one and miss the other). Scope the
+# check to the description line itself so it is not vacuously satisfied by Step 2's own text.
+TOTAL=$((TOTAL + 1))
+TPRT_DESC_LINE=$(grep -m1 '^description:' "$TPRT_CMD" 2>/dev/null || true)
+if printf '%s' "$TPRT_DESC_LINE" | grep -qF '6 test-design lenses'; then
+  echo -e "  ${GREEN}PASS${NC} test-plan-review-team.md frontmatter description says '6 test-design lenses' (SPEC-201 AC3)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan-review-team.md frontmatter description lost '6 test-design lenses'"
+  FAIL=$((FAIL + 1))
+fi
+# Negative control: the stale "5 subagents"/"5 angles"/"5 test-design lenses" framing
+# (pre-SPEC-201) would silently cap the dispatch at 5 and drop lens 6. Must NOT appear anymore.
+TOTAL=$((TOTAL + 1))
+if grep -qE '5 (subagents|angles|test-design lenses)' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${RED}FAIL${NC} [NC] test-plan-review-team.md still says '5 subagents'/'5 angles'/'5 test-design lenses' (lens 6 would be silently dropped)"
+  FAIL=$((FAIL + 1))
+else
+  echo -e "  ${GREEN}PASS${NC} [NC] test-plan-review-team.md dropped the stale 5-lens framing (SPEC-201)"
+  PASS=$((PASS + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if grep -qF 'Tiering & floor: [X]/10, or N/A' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan-review-team.md scores template includes the 6th (N/A-able) score line (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan-review-team.md scores template missing the 6th score line"
+  FAIL=$((FAIL + 1))
+fi
+# The pre-registered negative control from the brief: a plan that puts a boundary claim in
+# the config (mechanical) tier must be a pattern the lens explicitly names as CRITICAL.
+TOTAL=$((TOTAL + 1))
+if grep -qF 'config tier' "$TPRT_CMD" 2>/dev/null && grep -qE 'boundary.{0,40}mechanical|mechanical.{0,40}boundary' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} [NC] test-plan-review-team.md lens 6 names the boundary-claim-in-config-tier negative control (SPEC-201, brief exit criterion)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} [NC] test-plan-review-team.md lens 6 does not name the boundary-in-config-tier negative control"
+  FAIL=$((FAIL + 1))
+fi
+# Review finding: "each lens returns 2-5 findings" contradicted lens 6's N/A (0 findings,
+# no score) path -- a subagent told a hard floor of 2 would hallucinate on a clean/N/A plan.
+TOTAL=$((TOTAL + 1))
+if grep -qF '0-5 findings' "$TPRT_CMD" 2>/dev/null && ! grep -qF '2-5 findings' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} [NC] test-plan-review-team.md findings range allows 0, stale '2-5' gone (no forced-finding hallucination risk on N/A/clean, SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} [NC] test-plan-review-team.md still forces a 2-5 finding floor, contradicting lens 6's N/A path"
+  FAIL=$((FAIL + 1))
+fi
+# Review finding: lens 4's ladder "smoke" stage and lens 6's `smoke` cost tier are different
+# concepts sharing a word in the same dispatch prompt; the disambiguation must be present.
+TOTAL=$((TOTAL + 1))
+if grep -qF 'ladder-smoke stage' "$TPRT_CMD" 2>/dev/null || grep -qF 'ladder smoke stage' "$TPRT_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} test-plan-review-team.md disambiguates lens 6's smoke tier from lens 4's ladder smoke stage (SPEC-201)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-plan-review-team.md missing the smoke-tier vs ladder-smoke-stage disambiguation"
+  FAIL=$((FAIL + 1))
+fi
+
+# SPEC-201 AC4: the §5b dialect table (SPEC-056/057) stays byte-identical -- same 12 types,
+# same row count -- and gains a cross-reference paragraph AFTER the table, not inside it.
+TDS_CMD="$KIT_DIR/docs/verification/test-design-standard.md"
+TOTAL=$((TOTAL + 1))
+DIALECT_ROWS_201=$(awk '/^## 5b/,/^## 6/' "$TDS_CMD" | grep -cE '^\| (incident|learning|planning|operate|eval|research|review|reconcile|doc|migration|data-tool|spec-feature) \|')
+if [ "$DIALECT_ROWS_201" = "12" ]; then
+  echo -e "  ${GREEN}PASS${NC} test-design-standard.md §5b dialect table still has all 12 rows, untouched (SPEC-201 AC4)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-design-standard.md §5b dialect table row count changed (got $DIALECT_ROWS_201, want 12)"
+  FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if awk '/^## 5b/,/^## 6/' "$TDS_CMD" | grep -qF 'Step 1c'; then
+  echo -e "  ${GREEN}PASS${NC} test-design-standard.md §5b cross-references Step 1c (SPEC-201 AC4)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} test-design-standard.md §5b missing the Step 1c cross-reference"
   FAIL=$((FAIL + 1))
 fi
 
@@ -863,7 +1058,8 @@ STRAY_PLANNING_AGENTS=$(grep -rn '\.planning' "$KIT_DIR/agents/" 2>/dev/null | w
 assert_eq "no .planning/ refs in agents/ (fallback removed)" "0" "$STRAY_PLANNING_AGENTS"
 
 # SPEC-006: the orchestration spine is documented + /kit:assign exists.
-WF_SPINE="$KIT_DIR/WORKFLOW.md"
+# Bulk lives at docs/WORKFLOW.md (root WORKFLOW.md is a thin stub, SPEC-185).
+WF_SPINE="$KIT_DIR/docs/WORKFLOW.md"
 for HEADING in "## The spine" "#### Doc-impact map"; do
   TOTAL=$((TOTAL + 1))
   if grep -qF "$HEADING" "$WF_SPINE" 2>/dev/null; then
@@ -976,20 +1172,29 @@ else
 fi
 
 TOTAL=$((TOTAL + 1))
-if grep -qF "## The 5 reviewers" "$VALIDATE_CMD" 2>/dev/null; then
-  echo -e "  ${GREEN}PASS${NC} spec-validate.md header says 5 reviewers"
+if grep -qF "## The 6 reviewers" "$VALIDATE_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} spec-validate.md header says 6 reviewers"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} spec-validate.md header not updated to 5 reviewers"
+  echo -e "  ${RED}FAIL${NC} spec-validate.md header not updated to 6 reviewers"
   FAIL=$((FAIL + 1))
 fi
 
-# Count-drift guard: no live "4 reviewer(s)" reference may remain in the command
-# (the heading, frontmatter, and output-format intro must all agree). Historical
-# "4 reviewers run <date>" lines live in docs/specs/, not here, so this file is safe
-# to assert clean. Caught a real regression in the SPEC-008 review.
-STALE_COUNT=$(grep "4 reviewer" "$VALIDATE_CMD" 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "spec-validate.md has no stale '4 reviewer' references" "0" "$STALE_COUNT"
+TOTAL=$((TOTAL + 1))
+if grep -qE "^### Reviewer 6:" "$VALIDATE_CMD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} spec-validate.md has Reviewer 6 (design record, ADR-0031 §1, blocking)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} spec-validate.md missing Reviewer 6"
+  FAIL=$((FAIL + 1))
+fi
+
+# Count-drift guard: no live "4 reviewer(s)" / "5 reviewer(s)" reference may remain in the
+# command (the heading, frontmatter, and output-format intro must all agree). Historical
+# "N reviewers run <date>" lines live in docs/specs/, not here, so this file is safe
+# to assert clean. Caught a real regression in the SPEC-008 review; SPEC-122 bumps 5 -> 6.
+STALE_COUNT=$(grep -E "4 reviewer|5 reviewer" "$VALIDATE_CMD" 2>/dev/null | wc -l | tr -d ' ')
+assert_eq "spec-validate.md has no stale '4 reviewer' / '5 reviewer' references" "0" "$STALE_COUNT"
 
 # ============================================================
 echo ""
@@ -1107,7 +1312,8 @@ echo ""
 echo "=== WORKFLOW.md contract ==="
 # ============================================================
 
-WF_ROOT="$KIT_DIR/WORKFLOW.md"
+# Bulk lives at docs/WORKFLOW.md (root WORKFLOW.md is a thin stub, SPEC-185).
+WF_ROOT="$KIT_DIR/docs/WORKFLOW.md"
 WF_DEMO="$KIT_DIR/examples/hello-spec/WORKFLOW.md"
 
 # Kit-root WORKFLOW.md carries the four pinned sections (matched on ASCII prefixes
@@ -1165,7 +1371,7 @@ fi
 
 # (b) WORKFLOW.md is the canonical home: it must carry the "Mid-flight amend" rule.
 TOTAL=$((TOTAL + 1))
-if grep -qF 'Mid-flight amend' "$KIT_DIR/WORKFLOW.md" 2>/dev/null; then
+if grep -qF 'Mid-flight amend' "$KIT_DIR/docs/WORKFLOW.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} WORKFLOW.md documents the Mid-flight amend rule (SPEC-027, canonical)"
   PASS=$((PASS + 1))
 else
@@ -1236,15 +1442,21 @@ echo "=== V-model lens, convergence, and inventory parity (SPEC-031) ==="
 
 # (a) No "8 (workflow|lifecycle )?phases" string in operating surfaces.
 # Scope: docs/, commands/, WORKFLOW.md, README.md, MANUAL.md, AGENTS.md --
-# EXCLUDING docs/specs/, docs/decisions/, docs/research/, docs/retro/, docs/handoff/
-# (AMEND-001: archive dirs are point-in-time and may reference old counts -- a retro
-# that documents the fix must be free to quote the forbidden string; only live
-# surfaces are checked).
-PHASES_8_HITS=$(cd "$KIT_DIR" && grep -rIn \
-  --exclude-dir=research --exclude-dir=specs --exclude-dir=decisions \
-  --exclude-dir=retro --exclude-dir=handoff \
-  -E "8 (workflow|lifecycle )?phases" \
-  docs/ commands/ WORKFLOW.md README.md MANUAL.md AGENTS.md 2>/dev/null | head -1)
+# EXCLUDING docs/specs/, docs/decisions/, docs/research/, docs/retro/, docs/handoff/,
+# docs/CHANGELOG.md (AMEND-001: archive dirs / the changelog are point-in-time and may
+# reference old counts -- a retro or a changelog entry that documents the fix must be
+# free to quote the forbidden string; only live surfaces are checked).
+# git ls-files, never a filesystem walk (SPEC-029's dead-prefix scan already
+# does this): a raw `grep -r` sweeps UNTRACKED gauntlet room copies under
+# docs/verification/gauntlet/*/ , which each carry their own test-meta.sh and
+# trip on the string this test names to describe itself (ID-640).
+# docs/verification/ is also excluded below: a proof-of-done record is a
+# point-in-time artifact that legitimately quotes the very string it fixed
+# (like retro/handoff), so it is not a live operating surface.
+PHASES_8_HITS=$(cd "$KIT_DIR" && git ls-files \
+      'docs/*' 'commands/*' 'WORKFLOW.md' 'README.md' 'MANUAL.md' 'AGENTS.md' \
+    | grep -vE '^(docs/specs/|docs/decisions/|docs/research/|docs/retro/|docs/handoff/|docs/verification/|docs/CHANGELOG\.md)' \
+    | xargs grep -In -E "8 (workflow|lifecycle )?phases" 2>/dev/null | head -1)
 TOTAL=$((TOTAL + 1))
 if [ -z "$PHASES_8_HITS" ]; then
   echo -e "  ${GREEN}PASS${NC} no '8 (workflow|lifecycle )?phases' string in operating surfaces (SPEC-031, AMEND-001)"
@@ -1267,7 +1479,7 @@ fi
 # - We assert BOTH section headings PLUS each phase name within the lens block,
 #   not merely heading existence, so the test is not silently weakened.
 TOTAL=$((TOTAL + 1))
-if grep -q "^## The V-model lens" "$KIT_DIR/WORKFLOW.md" 2>/dev/null; then
+if grep -q "^## The V-model lens" "$KIT_DIR/docs/WORKFLOW.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} WORKFLOW.md has '## The V-model lens' section (SPEC-031)"
   PASS=$((PASS + 1))
 else
@@ -1276,7 +1488,7 @@ else
 fi
 
 TOTAL=$((TOTAL + 1))
-if grep -q "^## Lead-owned convergence" "$KIT_DIR/WORKFLOW.md" 2>/dev/null; then
+if grep -q "^## Lead-owned convergence" "$KIT_DIR/docs/WORKFLOW.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} WORKFLOW.md has '## Lead-owned convergence' section (SPEC-031)"
   PASS=$((PASS + 1))
 else
@@ -1286,8 +1498,8 @@ fi
 
 # Extract phase names from the cycle table (column 1, skipping header and separator).
 # Then check each (after stripping ", downstream" qualifier) appears in the lens section.
-LENS_SECTION=$(sed -n '/^## The V-model lens/,/^## /p' "$KIT_DIR/WORKFLOW.md")
-CYCLE_PHASES=$(sed -n '/^## The cycle/,/^## The V-model lens/p' "$KIT_DIR/WORKFLOW.md" \
+LENS_SECTION=$(sed -n '/^## The V-model lens/,/^## /p' "$KIT_DIR/docs/WORKFLOW.md")
+CYCLE_PHASES=$(sed -n '/^## The cycle/,/^## The V-model lens/p' "$KIT_DIR/docs/WORKFLOW.md" \
   | grep "^| " | grep -v "^| Phase\|^|---" \
   | sed 's/^| \([^|]*\)|.*/\1/' | sed 's/[[:space:]]*$//')
 TOTAL=$((TOTAL + 1))
@@ -1322,8 +1534,8 @@ done <<< "$CYCLE_PHASES"
 # DOC_IMPACT_BLOCK intentionally spans the map + version-surfaces note (the range
 # ends at the next ## heading, which includes both the map table and the note below
 # it); matching against the full block is correct per DEC-005 (looser match is deliberate).
-DOC_IMPACT_BLOCK=$(sed -n '/^#### Doc-impact map/,/^## Lead-owned convergence/p' "$KIT_DIR/WORKFLOW.md")
-HANDS_OFF_ENTRIES=$(sed -n '/^### Hands-off shared-surface list/,/^###/p' "$KIT_DIR/WORKFLOW.md" \
+DOC_IMPACT_BLOCK=$(sed -n '/^#### Doc-impact map/,/^## Lead-owned convergence/p' "$KIT_DIR/docs/WORKFLOW.md")
+HANDS_OFF_ENTRIES=$(sed -n '/^### Hands-off shared-surface list/,/^###/p' "$KIT_DIR/docs/WORKFLOW.md" \
   | grep "^-" \
   | sed "s/^- \`\([^\`]*\)\`.*/\1/" | sed "s/^- //")
 TOTAL=$((TOTAL + 1))
@@ -1362,13 +1574,58 @@ LIVE_COUNT=$((CMD_COUNT + AGT_COUNT))
 assert_eq "architecture.md inventory table rows == live file count ($ARCH_TABLE_ROWS == $LIVE_COUNT)" \
   "$LIVE_COUNT" "$ARCH_TABLE_ROWS"
 
-# SPEC-113: the README directory-layout counts stay pinned to the LIVE file counts (the 11-vs-live
-# agents drift class , "died untested once, never again" , dies like the architecture pin above).
-README_AGT=$(grep -oE 'agents/ *\([0-9]+ files\)' "$KIT_DIR/README.md" | grep -oE '[0-9]+' | head -1)
-README_HOOK=$(grep -oE 'hooks/ *\([0-9]+ ' "$KIT_DIR/README.md" | grep -oE '[0-9]+' | head -1)
+# No-counts policy (2026-08-10): the docs carry NO literal roster numbers (they churned on
+# every addition and cost more to maintain than they informed; the operator retired them).
+# Completeness is still pinned below by the ROW checks, live tree vs table rows, both sides
+# computed, no hand-maintained number anywhere.
 HOOK_COUNT=$(ls "$KIT_DIR/hooks/"*.sh 2>/dev/null | wc -l | tr -d ' ')
-assert_eq "README agents/ layout count == live agents ($README_AGT == $AGT_COUNT)" "$AGT_COUNT" "$README_AGT"
-assert_eq "README hooks/ layout count == live hooks ($README_HOOK == $HOOK_COUNT)" "$HOOK_COUNT" "$README_HOOK"
+
+# SG-10 (harness-loop): the README inventory TABLES (not just the layout comment) stay
+# pinned to live counts , the agents table sat at 11 rows against 25 files because only
+# the layout number was pinned. Both the <summary> header number and the table row count
+# are computed and compared; a new agent/command/skill without a README row fails here.
+SKILL_COUNT=$(ls "$KIT_DIR/skills/"*/SKILL.md 2>/dev/null | wc -l | tr -d ' ')
+# No-counts policy: header/layout numbers retired; a stray survivor fails here so one can
+# never quietly come back and start drifting again.
+assert_eq "README carries no literal roster counts (headers/layout)" "0" \
+  "$(grep -cE '<b>(Agents|Commands|Skills|Hooks)</b> \([0-9]+|(agents|commands|hooks)/ *\([0-9]+' "$KIT_DIR/README.md" | tr -d ' ')"
+
+# Table row counts (data rows only: exclude the header row and |--- separator).
+AGT_DETAILS=$(sed -n '/<summary><b>Agents<\/b>/,/<\/details>/p' "$KIT_DIR/README.md")
+README_AGT_ROWS=$(echo "$AGT_DETAILS" | sed -n '/^| Agent |/,/^$/p' | grep '^|' | grep -cv '^| Agent\|^|---' | tr -d ' ')
+README_SKILL_ROWS=$(echo "$AGT_DETAILS" | sed -n '/^| Skill |/,/^$/p' | grep '^|' | grep -cv '^| Skill\|^|---' | tr -d ' ')
+README_CMD_ROWS=$(sed -n '/<summary><b>Commands<\/b>/,/<\/details>/p' "$KIT_DIR/README.md" \
+  | grep '^|' | grep -cv '^| Command\|^|---' | tr -d ' ')
+README_HOOK_ROWS=$(sed -n '/<summary><b>Hooks<\/b>/,/<\/details>/p' "$KIT_DIR/README.md" \
+  | grep '^|' | grep -cv '^| Hook\|^|---' | tr -d ' ')
+assert_eq "README agents table rows == live agents ($README_AGT_ROWS == $AGT_COUNT)" "$AGT_COUNT" "$README_AGT_ROWS"
+assert_eq "README skills table rows == live skills ($README_SKILL_ROWS == $SKILL_COUNT)" "$SKILL_COUNT" "$README_SKILL_ROWS"
+assert_eq "README commands table rows == live commands ($README_CMD_ROWS == $CMD_COUNT)" "$CMD_COUNT" "$README_CMD_ROWS"
+assert_eq "README hooks table rows == live hooks ($README_HOOK_ROWS == $HOOK_COUNT)" "$HOOK_COUNT" "$README_HOOK_ROWS"
+
+# No-counts policy: the architecture.md headline tally is retired the same way.
+assert_eq "architecture.md carries no headline roster tally" "0" \
+  "$(grep -cE '^Total: [0-9]+ commands' "$KIT_DIR/docs/architecture.md" | tr -d ' ')"
+
+# The README five-stage table covers every module the registry assigns a stage (ADR-0034
+# decision 3 rendered without omissions; the two tables share one truth). "leg" renamed to
+# "stage" by the 2026-07-18 amendment (ID-292).
+FIVE_LEG_BLOCK=$(sed -n '/^## The five stages/,/^## /p' "$KIT_DIR/README.md")
+REGISTRY_MODULES=$(sed -n '/^## Module stages/,/^## /p' "$KIT_DIR/lib/config/module-registry.md" \
+  | grep '^| ' | grep -v '^| Module\|^|---' | awk -F'|' '{gsub(/ /,"",$2); print $2}')
+TOTAL=$((TOTAL + 1))
+MISSING_LEG_MODULES=""
+while IFS= read -r m; do
+  [ -n "$m" ] || continue
+  echo "$FIVE_LEG_BLOCK" | grep -q "\`$m\`" || MISSING_LEG_MODULES="$MISSING_LEG_MODULES $m"
+done <<< "$REGISTRY_MODULES"
+if [ -z "$MISSING_LEG_MODULES" ]; then
+  echo -e "  ${GREEN}PASS${NC} README five-stage table covers every module-registry stage row"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} README five-stage table missing module(s):$MISSING_LEG_MODULES"
+  FAIL=$((FAIL + 1))
+fi
 
 # ============================================================
 echo ""
@@ -1424,16 +1681,16 @@ fi
 
 # ============================================================
 echo ""
-echo "=== Dispatch moat: ## Touches + lib/dispatch-gate.sh (SPEC-032) ==="
+echo "=== Dispatch moat: ## Touches + lib/gate/dispatch-gate.sh (SPEC-032) ==="
 # ============================================================
 
 # (a) The gate/guard helper exists and is executable (pure-bash moat).
 TOTAL=$((TOTAL + 1))
-if [ -f "$KIT_DIR/lib/dispatch-gate.sh" ] && [ -x "$KIT_DIR/lib/dispatch-gate.sh" ]; then
-  echo -e "  ${GREEN}PASS${NC} lib/dispatch-gate.sh exists and is executable (SPEC-032)"
+if [ -f "$KIT_DIR/lib/gate/dispatch-gate.sh" ] && [ -x "$KIT_DIR/lib/gate/dispatch-gate.sh" ]; then
+  echo -e "  ${GREEN}PASS${NC} lib/gate/dispatch-gate.sh exists and is executable (SPEC-032)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} lib/dispatch-gate.sh missing or not executable"
+  echo -e "  ${RED}FAIL${NC} lib/gate/dispatch-gate.sh missing or not executable"
   FAIL=$((FAIL + 1))
 fi
 
@@ -1450,7 +1707,7 @@ fi
 
 # (c) The new lib/ dir is registered in the WORKFLOW doc-impact map (new-top-level-dir rule).
 TOTAL=$((TOTAL + 1))
-if grep -q '`lib/\*`' "$KIT_DIR/WORKFLOW.md" 2>/dev/null; then
+if grep -q '`lib/\*`' "$KIT_DIR/docs/WORKFLOW.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} lib/* row present in the WORKFLOW doc-impact map (SPEC-032)"
   PASS=$((PASS + 1))
 else
@@ -1476,14 +1733,14 @@ if grep -q 'dispatch-gate.sh' "$KIT_DIR/commands/dispatch.md" 2>/dev/null \
   echo -e "  ${GREEN}PASS${NC} dispatch.md wires the gate + lead-owned convergence, no auto-merge (SPEC-032)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} dispatch.md must use lib/dispatch-gate.sh, converge via /kit:ship, and refuse auto-merge"
+  echo -e "  ${RED}FAIL${NC} dispatch.md must use lib/gate/dispatch-gate.sh, converge via /kit:ship, and refuse auto-merge"
   FAIL=$((FAIL + 1))
 fi
 
 # (f) dispatch.md is registered in the human-facing inventories (README + MANUAL).
 TOTAL=$((TOTAL + 1))
 if grep -q 'kit:dispatch' "$KIT_DIR/README.md" 2>/dev/null \
-   && grep -q 'kit:dispatch' "$KIT_DIR/MANUAL.md" 2>/dev/null; then
+   && grep -q 'kit:dispatch' "$KIT_DIR/docs/MANUAL.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} /kit:dispatch registered in README + MANUAL command inventories (SPEC-032)"
   PASS=$((PASS + 1))
 else
@@ -1493,11 +1750,11 @@ fi
 
 # (g) The lane classifier exists, is executable, and is wired into the intake/dispatch path.
 TOTAL=$((TOTAL + 1))
-if [ -f "$KIT_DIR/lib/lane-classify.sh" ] && [ -x "$KIT_DIR/lib/lane-classify.sh" ]; then
-  echo -e "  ${GREEN}PASS${NC} lib/lane-classify.sh exists and is executable (lane auto-classification)"
+if [ -f "$KIT_DIR/lib/classify/lane-classify.sh" ] && [ -x "$KIT_DIR/lib/classify/lane-classify.sh" ]; then
+  echo -e "  ${GREEN}PASS${NC} lib/classify/lane-classify.sh exists and is executable (lane auto-classification)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} lib/lane-classify.sh missing or not executable"
+  echo -e "  ${RED}FAIL${NC} lib/classify/lane-classify.sh missing or not executable"
   FAIL=$((FAIL + 1))
 fi
 
@@ -1514,7 +1771,7 @@ fi
 # SPEC-053: the advisory lane floor-check must exist in the classifier AND be wired
 # into /kit:assign Step 5. A drop on either side makes the under-size guard a phantom.
 TOTAL=$((TOTAL + 1))
-if grep -qE '^[[:space:]]*check\)' "$KIT_DIR/lib/lane-classify.sh" 2>/dev/null; then
+if grep -qE '^[[:space:]]*check\)' "$KIT_DIR/lib/classify/lane-classify.sh" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} lane-classify.sh exposes a 'check' subcommand (SPEC-053 floor guard)"
   PASS=$((PASS + 1))
 else
@@ -1547,8 +1804,8 @@ else
 fi
 
 TOTAL=$((TOTAL + 1))
-LOOP_ROWS=$(awk '/^## Type loops/,/^## [^T]/' "$KIT_DIR/WORKFLOW.md" | grep -cE '^\| (incident|learning|planning|operate|eval|research|review|reconcile|doc|migration|data-tool|spec-feature) \|')
-if [ "$(grep -c '^## Type loops' "$KIT_DIR/WORKFLOW.md")" -eq 1 ] && [ "$LOOP_ROWS" -eq 12 ]; then
+LOOP_ROWS=$(awk '/^## Type loops/,/^## [^T]/' "$KIT_DIR/docs/WORKFLOW.md" | grep -cE '^\| (incident|learning|planning|operate|eval|research|review|reconcile|doc|migration|data-tool|spec-feature) \|')
+if [ "$(grep -c '^## Type loops' "$KIT_DIR/docs/WORKFLOW.md")" -eq 1 ] && [ "$LOOP_ROWS" -eq 12 ]; then
   echo -e "  ${GREEN}PASS${NC} WORKFLOW.md Type-loops table covers all 11 types (SPEC-054/057)"
   PASS=$((PASS + 1))
 else
@@ -1568,12 +1825,61 @@ fi
 # SPEC-055: the backlog kanban. The helper exists, assign documents pull mode, the
 # vocabulary carries the claimed state. A drop on any leg makes pull a phantom.
 TOTAL=$((TOTAL + 1))
-if [ -x "$KIT_DIR/lib/backlog.sh" ] && grep -qF -- '--next' "$KIT_DIR/commands/assign.md" \
+if [ -x "$KIT_DIR/lib/board/backlog.sh" ] && grep -qF -- '--next' "$KIT_DIR/commands/assign.md" \
    && grep -qF '`claimed`' "$KIT_DIR/_meta/BACKLOG.md"; then
-  echo -e "  ${GREEN}PASS${NC} backlog kanban wired: lib/backlog.sh + assign --next + claimed state (SPEC-055)"
+  echo -e "  ${GREEN}PASS${NC} backlog kanban wired: lib/board/backlog.sh + assign --next + claimed state (SPEC-055)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} backlog kanban incomplete: need lib/backlog.sh executable + assign --next + claimed vocab (SPEC-055)"
+  echo -e "  ${RED}FAIL${NC} backlog kanban incomplete: need lib/board/backlog.sh executable + assign --next + claimed vocab (SPEC-055)"
+  FAIL=$((FAIL + 1))
+fi
+
+# SPEC-146: the cockpit board command. board.sh + parse-board.sh exist and are executable,
+# board.sh actually delegates base render to backlog.sh (never reimplements it), and the
+# doc-impact map (README + architecture.md) mentions both new lib files. A drop on any leg
+# means the render-migration contract this depends on is silently unwired.
+TOTAL=$((TOTAL + 1))
+if [ -x "$KIT_DIR/lib/board/board.sh" ] && [ -x "$KIT_DIR/lib/board/parse-board.sh" ] \
+   && grep -qF 'backlog.sh' "$KIT_DIR/lib/board/board.sh" \
+   && grep -qF 'lib/board/board.sh' "$KIT_DIR/README.md" \
+   && grep -qF 'lib/board/parse-board.sh' "$KIT_DIR/README.md" \
+   && grep -qF 'board.sh' "$KIT_DIR/docs/architecture.md"; then
+  echo -e "  ${GREEN}PASS${NC} cockpit board wired: lib/board/board.sh + lib/board/parse-board.sh executable, delegates to backlog.sh, doc-impact map updated (SPEC-146)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} cockpit board incomplete: need lib/board/board.sh + lib/board/parse-board.sh executable, backlog.sh delegation, README + architecture.md mentions (SPEC-146)"
+  FAIL=$((FAIL + 1))
+fi
+
+# SPEC-147: the board-bridge mirror. board-mirror.sh exists and is executable, board.sh wires
+# both mirror and status dispatch cases to it, and the doc-impact map (README + architecture.md)
+# mentions the new lib file. A drop on any leg means the bridge is silently unwired.
+TOTAL=$((TOTAL + 1))
+if [ -x "$KIT_DIR/lib/board/board-mirror.sh" ] \
+   && grep -qF 'mirror) shift; cmd_mirror "$@" ;;' "$KIT_DIR/lib/board/board.sh" \
+   && grep -qF 'status) shift; cmd_status "$@" ;;' "$KIT_DIR/lib/board/board.sh" \
+   && grep -qF 'lib/board/board-mirror.sh' "$KIT_DIR/README.md" \
+   && grep -qF 'board-mirror.sh' "$KIT_DIR/docs/architecture.md"; then
+  echo -e "  ${GREEN}PASS${NC} board-bridge mirror wired: lib/board/board-mirror.sh executable, board.sh dispatches mirror+status, doc-impact map updated (SPEC-147)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} board-bridge mirror incomplete: need lib/board/board-mirror.sh executable, board.sh mirror/status dispatch, README + architecture.md mentions (SPEC-147)"
+  FAIL=$((FAIL + 1))
+fi
+
+# SPEC-149: the board-bridge writeback (the reverse leg). board-writeback.sh exists and is
+# executable, board.sh wires the writeback dispatch case to it, and the doc-impact map
+# (README + architecture.md) mentions the new lib file. A drop on any leg means the writeback
+# leg is silently unwired.
+TOTAL=$((TOTAL + 1))
+if [ -x "$KIT_DIR/lib/board/board-writeback.sh" ] \
+   && grep -qF 'writeback) shift; cmd_writeback "$@" ;;' "$KIT_DIR/lib/board/board.sh" \
+   && grep -qF 'lib/board/board-writeback.sh' "$KIT_DIR/README.md" \
+   && grep -qF 'board-writeback.sh' "$KIT_DIR/docs/architecture.md"; then
+  echo -e "  ${GREEN}PASS${NC} board-bridge writeback wired: lib/board/board-writeback.sh executable, board.sh dispatches writeback, doc-impact map updated (SPEC-149)"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} board-bridge writeback incomplete: need lib/board/board-writeback.sh executable, board.sh writeback dispatch, README + architecture.md mentions (SPEC-149)"
   FAIL=$((FAIL + 1))
 fi
 
@@ -1582,7 +1888,7 @@ fi
 TOTAL=$((TOTAL + 1))
 DIALECT_ROWS=$(awk '/^## 5b/,/^## 6/' "$KIT_DIR/docs/verification/test-design-standard.md" | grep -cE '^\| (incident|learning|planning|operate|eval|research|review|reconcile|doc|migration|data-tool|spec-feature) \|')
 if [ "$DIALECT_ROWS" -eq 12 ] && grep -qF 'task-type-classify' "$KIT_DIR/commands/test-plan.md" \
-   && grep -qF 'Test plan (default' "$KIT_DIR/WORKFLOW.md"; then
+   && grep -qF 'Test plan (default' "$KIT_DIR/docs/WORKFLOW.md"; then
   echo -e "  ${GREEN}PASS${NC} test dialects wired: 11-type table + type-aware test-plan + default flip (SPEC-056/057)"
   PASS=$((PASS + 1))
 else
@@ -1596,7 +1902,7 @@ TOTAL=$((TOTAL + 1))
 REG_N=$(awk -F'|' '/^\|/ {f2=$2; gsub(/^[ \t]+|[ \t]+$/, "", f2); if (f2 == "task-type" || f2 ~ /^-+$/) next; print f2}' "$KIT_DIR/docs/verification/task-types.md" | sort)
 PARITY_OK=yes
 while IFS= read -r ty; do
-  grep -qE "^\| ${ty} \|" <(awk '/^## Type loops/,/^## [^T]/' "$KIT_DIR/WORKFLOW.md") || PARITY_OK="no-loop:$ty"
+  grep -qE "^\| ${ty} \|" <(awk '/^## Type loops/,/^## [^T]/' "$KIT_DIR/docs/WORKFLOW.md") || PARITY_OK="no-loop:$ty"
   grep -qE "^\| ${ty} \|" <(awk '/^## 5b/,/^## 6/' "$KIT_DIR/docs/verification/test-design-standard.md") || PARITY_OK="no-dialect:$ty"
 done <<< "$REG_N"
 if [ "$PARITY_OK" = "yes" ] && [ "$(echo "$REG_N" | grep -c .)" -eq 12 ]; then
@@ -1611,8 +1917,8 @@ fi
 # intake story: board pull, type-first classification, done-first phase 0. Losing any leg
 # strands consumer repos on the old code-only contract.
 TOTAL=$((TOTAL + 1))
-if grep -qF 'backlog.sh next' "$KIT_DIR/AGENTS.md" && grep -qF 'task-type-classify.sh classify' "$KIT_DIR/AGENTS.md" \
-   && grep -qF 'Done =' "$KIT_DIR/AGENTS.md" && grep -qF 'Where work comes from' "$KIT_DIR/WORKFLOW.md"; then
+if grep -qE 'backlog\.sh"? next' "$KIT_DIR/AGENTS.md" && grep -qE 'task-type-classify\.sh"? classify' "$KIT_DIR/AGENTS.md" \
+   && grep -qF 'Done =' "$KIT_DIR/AGENTS.md" && grep -qF 'Where work comes from' "$KIT_DIR/docs/WORKFLOW.md"; then
   echo -e "  ${GREEN}PASS${NC} operating layer carries the intake story: board + type-first + done-first (SPEC-057)"
   PASS=$((PASS + 1))
 else
@@ -1625,7 +1931,7 @@ fi
 TOTAL=$((TOTAL + 1))
 GRILL_BANKS=$(grep -cE '^### (incident|reconcile|operate|planning|learning|eval|research|doc|migration|data-tool|spec-feature)$' "$KIT_DIR/commands/grill.md" 2>/dev/null || echo 0)
 if [ "$GRILL_BANKS" -eq 11 ] && grep -qF 'kit:grill' "$KIT_DIR/AGENTS.md" \
-   && grep -qF 'kit:grill' "$KIT_DIR/commands/assign.md" && grep -qF 'grill' "$KIT_DIR/WORKFLOW.md"; then
+   && grep -qF 'kit:grill' "$KIT_DIR/commands/assign.md" && grep -qF 'grill' "$KIT_DIR/docs/WORKFLOW.md"; then
   echo -e "  ${GREEN}PASS${NC} grill intake wired: 11 type banks + AGENTS/assign/WORKFLOW legs (SPEC-058)"
   PASS=$((PASS + 1))
 else
@@ -1670,8 +1976,8 @@ fi
 # aggregator exists with both subcommands; (c) retro carries the disposition contract;
 # (d) WORKFLOW names the judging criteria.
 TOTAL=$((TOTAL + 1))
-if grep -qF 'start)    start "$@" ;;' "$KIT_DIR/lib/gate-ledger.sh" \
-   && grep -qF 'usage: $uprefix <rid> <chosen-lane> <classified-lane> <chosen-type> [classified-type] [repo]' "$KIT_DIR/lib/gate-ledger.sh"; then
+if grep -qF 'start)    start "$@" ;;' "$KIT_DIR/lib/gate/gate-ledger.sh" \
+   && grep -qF 'usage: $uprefix <rid> <chosen-lane> <classified-lane> <chosen-type> [classified-type] [repo]' "$KIT_DIR/lib/gate/gate-ledger.sh"; then
   echo -e "  ${GREEN}PASS${NC} gate-ledger has the START routing verb (SPEC-061)"
   PASS=$((PASS + 1))
 else
@@ -1680,8 +1986,8 @@ else
 fi
 
 TOTAL=$((TOTAL + 1))
-if [ -x "$KIT_DIR/lib/lane-telemetry.sh" ] && grep -qF 'report)' "$KIT_DIR/lib/lane-telemetry.sh" \
-   && grep -qF 'misfires)' "$KIT_DIR/lib/lane-telemetry.sh"; then
+if [ -x "$KIT_DIR/lib/telemetry/lane-telemetry.sh" ] && grep -qF 'report)' "$KIT_DIR/lib/telemetry/lane-telemetry.sh" \
+   && grep -qF 'misfires)' "$KIT_DIR/lib/telemetry/lane-telemetry.sh"; then
   echo -e "  ${GREEN}PASS${NC} lane-telemetry.sh exists with report+misfires (SPEC-061)"
   PASS=$((PASS + 1))
 else
@@ -1692,7 +1998,7 @@ fi
 TOTAL=$((TOTAL + 1))
 if grep -qF 'Lane telemetry sweep (SPEC-061)' "$KIT_DIR/commands/retro.md" \
    && grep -qF 'Disposition contract' "$KIT_DIR/commands/retro.md" \
-   && grep -qF 'How lanes are judged' "$KIT_DIR/WORKFLOW.md" \
+   && grep -qF 'How lanes are judged' "$KIT_DIR/docs/WORKFLOW.md" \
    && grep -qF 'gate-ledger.sh start' "$KIT_DIR/commands/assign.md"; then
   echo -e "  ${GREEN}PASS${NC} telemetry wired: retro Step 1d + WORKFLOW criteria + assign START (SPEC-061)"
   PASS=$((PASS + 1))
@@ -1704,11 +2010,11 @@ fi
 # SPEC-062: telemetry closure. The operator scenarios live in WORKFLOW; debug carries the
 # escaped-from marker; test-plan commands record their outcome.
 TOTAL=$((TOTAL + 1))
-if grep -qF 'What the operator sees, and when (SPEC-062)' "$KIT_DIR/WORKFLOW.md" \
+if grep -qF 'What the operator sees, and when (SPEC-062)' "$KIT_DIR/docs/WORKFLOW.md" \
    && grep -qF 'escaped-from=' "$KIT_DIR/commands/debug.md" \
    && grep -qF 'gate-ledger.sh record <rid> test-plan ran' "$KIT_DIR/commands/test-plan.md" \
    && grep -qF 'gate-ledger.sh record <rid> test-plan ran' "$KIT_DIR/commands/test-plan-review-team.md" \
-   && grep -qF 'classified-type' "$KIT_DIR/lib/gate-ledger.sh"; then
+   && grep -qF 'classified-type' "$KIT_DIR/lib/gate/gate-ledger.sh"; then
   echo -e "  ${GREEN}PASS${NC} telemetry closure wired: scenarios + escaped-from + test-plan records + ctype (SPEC-062)"
   PASS=$((PASS + 1))
 else
@@ -1719,9 +2025,9 @@ fi
 # SPEC-063: run legibility. plan/progress/trace exist; AGENTS carries the show-the-road
 # rule + grill disposition recording; assign prints the plan; grill records itself.
 TOTAL=$((TOTAL + 1))
-if grep -qF 'plan)     plan "$@" ;;' "$KIT_DIR/lib/gate-ledger.sh" \
-   && grep -qF 'progress) progress "$@" ;;' "$KIT_DIR/lib/gate-ledger.sh" \
-   && grep -qF 'trace)    trace "$@" ;;' "$KIT_DIR/lib/lane-telemetry.sh" \
+if grep -qF 'plan)     plan "$@" ;;' "$KIT_DIR/lib/gate/gate-ledger.sh" \
+   && grep -qF 'progress) progress "$@" ;;' "$KIT_DIR/lib/gate/gate-ledger.sh" \
+   && grep -qF 'trace)    trace "$@" ;;' "$KIT_DIR/lib/telemetry/lane-telemetry.sh" \
    && grep -qF 'Show the road, then your position on it (SPEC-063)' "$KIT_DIR/AGENTS.md" \
    && grep -qF 'record <rid> grill' "$KIT_DIR/AGENTS.md" \
    && grep -qF 'gate-ledger.sh plan' "$KIT_DIR/commands/assign.md" \
@@ -1735,8 +2041,8 @@ fi
 
 # SPEC-065: stack-merge exists with both verbs + dry-run; ship.md points at it.
 TOTAL=$((TOTAL + 1))
-if [ -x "$KIT_DIR/lib/stack-merge.sh" ] && grep -qF 'next_link' "$KIT_DIR/lib/stack-merge.sh" \
-   && grep -qF 'dry-run' "$KIT_DIR/lib/stack-merge.sh" \
+if [ -x "$KIT_DIR/lib/goal/stack-merge.sh" ] && grep -qF 'next_link' "$KIT_DIR/lib/goal/stack-merge.sh" \
+   && grep -qF 'dry-run' "$KIT_DIR/lib/goal/stack-merge.sh" \
    && grep -qF 'stack-merge.sh chain' "$KIT_DIR/commands/ship.md"; then
   echo -e "  ${GREEN}PASS${NC} stack-merge codified + wired into ship (SPEC-065)"
   PASS=$((PASS + 1))
@@ -1782,12 +2088,12 @@ fi
 
 # SPEC-069: retro follow-ups wired (escalation rule, advisory, grill line, color gate).
 TOTAL=$((TOTAL + 1))
-if grep -qF 'Review escalation (SPEC-069)' "$KIT_DIR/WORKFLOW.md" \
+if grep -qF 'Review escalation (SPEC-069)' "$KIT_DIR/docs/WORKFLOW.md" \
    && grep -qF 'review-team' "$KIT_DIR/AGENTS.md" \
    && grep -qF 'codebase-memory' "$KIT_DIR/commands/grill.md" \
    && grep -qF 'appears nowhere in _meta/BACKLOG.md' "$KIT_DIR/hooks/ship-gate.sh" \
-   && grep -qF 'NO_COLOR' "$KIT_DIR/lib/gate-ledger.sh" \
-   && grep -qF '_boardless' "$KIT_DIR/lib/lane-telemetry.sh"; then
+   && grep -qF 'NO_COLOR' "$KIT_DIR/lib/gate/gate-ledger.sh" \
+   && grep -qF '_boardless' "$KIT_DIR/lib/telemetry/lane-telemetry.sh"; then
   echo -e "  ${GREEN}PASS${NC} retro follow-ups wired: escalation + advisory + grill + colors + detectors (SPEC-069)"
   PASS=$((PASS + 1))
 else
@@ -1802,18 +2108,18 @@ echo "=== Multi-session: goal-registry + ADR-0022 (SPEC-036) ==="
 
 # (a) The cross-session registry helper exists and is executable (pure-bash substrate).
 TOTAL=$((TOTAL + 1))
-if [ -f "$KIT_DIR/lib/goal-registry.sh" ] && [ -x "$KIT_DIR/lib/goal-registry.sh" ]; then
-  echo -e "  ${GREEN}PASS${NC} lib/goal-registry.sh exists and is executable (SPEC-036)"
+if [ -f "$KIT_DIR/lib/goal/goal-registry.sh" ] && [ -x "$KIT_DIR/lib/goal/goal-registry.sh" ]; then
+  echo -e "  ${GREEN}PASS${NC} lib/goal/goal-registry.sh exists and is executable (SPEC-036)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} lib/goal-registry.sh missing or not executable"
+  echo -e "  ${RED}FAIL${NC} lib/goal/goal-registry.sh missing or not executable"
   FAIL=$((FAIL + 1))
 fi
 
 # (b) goal-registry reuses the dispatch-gate disjointness rule (no second moat).
 TOTAL=$((TOTAL + 1))
-if grep -q 'dispatch-gate.sh' "$KIT_DIR/lib/goal-registry.sh" 2>/dev/null \
-   && ! grep -q '^prefix_overlap()' "$KIT_DIR/lib/goal-registry.sh" 2>/dev/null; then
+if grep -q 'dispatch-gate.sh' "$KIT_DIR/lib/goal/goal-registry.sh" 2>/dev/null \
+   && ! grep -q '^prefix_overlap()' "$KIT_DIR/lib/goal/goal-registry.sh" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} goal-registry.sh sources dispatch-gate.sh, does not re-implement the gate (SPEC-036 DEC-002)"
   PASS=$((PASS + 1))
 else
@@ -1881,19 +2187,19 @@ echo ""
 echo "=== Goal-draft lifecycle: goal-drafts.sh + ADR-0023 (SPEC-037) ==="
 # ============================================================
 
-# (a) lib/goal-drafts.sh exists and is executable.
+# (a) lib/goal/goal-drafts.sh exists and is executable.
 TOTAL=$((TOTAL + 1))
-if [ -f "$KIT_DIR/lib/goal-drafts.sh" ] && [ -x "$KIT_DIR/lib/goal-drafts.sh" ]; then
-  echo -e "  ${GREEN}PASS${NC} lib/goal-drafts.sh exists and is executable (SPEC-037)"
+if [ -f "$KIT_DIR/lib/goal/goal-drafts.sh" ] && [ -x "$KIT_DIR/lib/goal/goal-drafts.sh" ]; then
+  echo -e "  ${GREEN}PASS${NC} lib/goal/goal-drafts.sh exists and is executable (SPEC-037)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} lib/goal-drafts.sh missing or not executable"
+  echo -e "  ${RED}FAIL${NC} lib/goal/goal-drafts.sh missing or not executable"
   FAIL=$((FAIL + 1))
 fi
 
 # (b) The LIVE goal-draft contract carries no INDEX.md (the phantom is gone; only the
 #     annotated historical record in ADR-0011/ADR-0023/SPEC-005 keeps the word).
-LIVE_INDEX=$(grep -l 'INDEX\.md' "$KIT_DIR/commands/assign.md" "$KIT_DIR/commands/start.md" "$KIT_DIR/commands/next.md" "$KIT_DIR/WORKFLOW.md" "$KIT_DIR/docs/architecture.md" 2>/dev/null | wc -l | tr -d ' ')
+LIVE_INDEX=$(grep -l 'INDEX\.md' "$KIT_DIR/commands/assign.md" "$KIT_DIR/commands/start.md" "$KIT_DIR/commands/next.md" "$KIT_DIR/docs/WORKFLOW.md" "$KIT_DIR/docs/architecture.md" 2>/dev/null | wc -l | tr -d ' ')
 assert_eq "no INDEX.md in the live goal-draft contract (SPEC-037 / ADR-0023)" "0" "$LIVE_INDEX"
 
 # (c) ADR-0023 exists and ADR-0011 records the supersession (supersede, not rewrite).
@@ -1924,7 +2230,7 @@ if grep -q 'goal-drafts.sh' "$KIT_DIR/commands/ship.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} goal-drafts.sh archive wired into /kit:ship (SPEC-037)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} /kit:ship must run lib/goal-drafts.sh archive"
+  echo -e "  ${RED}FAIL${NC} /kit:ship must run lib/goal/goal-drafts.sh archive"
   FAIL=$((FAIL + 1))
 fi
 
@@ -1971,7 +2277,7 @@ fi
 echo ""
 echo "=== Gate ledger + ship enforcement (ADR-0024) ==="
 
-assert_true "lib/gate-ledger.sh exists and is executable" "$([ -x "$KIT_DIR/lib/gate-ledger.sh" ] && echo 0 || echo 1)"
+assert_true "lib/gate/gate-ledger.sh exists and is executable" "$([ -x "$KIT_DIR/lib/gate/gate-ledger.sh" ] && echo 0 || echo 1)"
 assert_true "hooks/ship-gate.sh exists and is executable" "$([ -x "$KIT_DIR/hooks/ship-gate.sh" ] && echo 0 || echo 1)"
 assert_true "ADR-0024 (gate ledger + ship enforcement) exists" "$([ -f "$KIT_DIR/docs/decisions/0024-gate-ledger-and-ship-enforcement.md" ] && echo 0 || echo 1)"
 assert_true "ship-gate registered in hooks.json (plugin path)" "$(grep -q 'hooks/ship-gate.sh' "$KIT_DIR/hooks/hooks.json" && echo 0 || echo 1)"
@@ -1992,12 +2298,12 @@ GL_BADCELLS=$(awk '
       if (v!="" && v!="measure-twice" && v!="run-lite" && v!="skip") bad++ }
   }
   END{print bad+0}
-' "$KIT_DIR/WORKFLOW.md")
+' "$KIT_DIR/docs/WORKFLOW.md")
 assert_eq "lane×phase matrix cells are all measure-twice|run-lite|skip" "0" "$GL_BADCELLS"
 
-GL_REQ="$(bash "$KIT_DIR/lib/gate-ledger.sh" required normal 2>/dev/null | tr '\n' ' ')"
+GL_REQ="$(bash "$KIT_DIR/lib/gate/gate-ledger.sh" required normal 2>/dev/null | tr '\n' ' ')"
 assert_true "gate-ledger required(normal) derives spec+build+ship from the matrix" "$(echo "$GL_REQ" | grep -q 'spec' && echo "$GL_REQ" | grep -q 'build' && echo "$GL_REQ" | grep -q 'ship' && echo 0 || echo 1)"
-assert_true "WORKFLOW documents the gate-ledger + ship-enforcement convention" "$(grep -q 'Gate ledger and ship enforcement' "$KIT_DIR/WORKFLOW.md" && echo 0 || echo 1)"
+assert_true "WORKFLOW documents the gate-ledger + ship-enforcement convention" "$(grep -q 'Gate ledger and ship enforcement' "$KIT_DIR/docs/WORKFLOW.md" && echo 0 || echo 1)"
 assert_true "ship.md records the Ship gate + names the override path" "$(grep -q 'gate-ledger.sh' "$KIT_DIR/commands/ship.md" && echo 0 || echo 1)"
 assert_true "AGENTS operate-contract points at the gate-ledger convention" "$(grep -q 'gate-ledger' "$KIT_DIR/AGENTS.md" && echo 0 || echo 1)"
 
@@ -2086,11 +2392,11 @@ assert_true "verify.md produces a negative control for load-bearing specs" \
 
 # ---- risk-gated proof of done: the class gate (stateful | behavioral | inert) ----
 
-assert_true "lib/proof-gate.sh exists and is executable" \
-  "$([ -x "$KIT_DIR/lib/proof-gate.sh" ] && echo 0 || echo 1)"
+assert_true "lib/gate/proof-gate.sh exists and is executable" \
+  "$([ -x "$KIT_DIR/lib/gate/proof-gate.sh" ] && echo 0 || echo 1)"
 
 assert_true "proof-gate names the three proof classes (stateful, behavioral, inert)" \
-  "$(out=$(bash "$KIT_DIR/lib/proof-gate.sh" classes 2>/dev/null); echo "$out" | grep -q stateful && echo "$out" | grep -q behavioral && echo "$out" | grep -q inert && echo 0 || echo 1)"
+  "$(out=$(bash "$KIT_DIR/lib/gate/proof-gate.sh" classes 2>/dev/null); echo "$out" | grep -q stateful && echo "$out" | grep -q behavioral && echo "$out" | grep -q inert && echo 0 || echo 1)"
 
 assert_true "convention defines the risk-class gate (stateful/behavioral/inert + proof-gate)" \
   "$(grep -qi 'proof class' "$KIT_DIR/docs/verification/README.md" && grep -q 'proof-gate.sh' "$KIT_DIR/docs/verification/README.md" && echo 0 || echo 1)"
@@ -2109,8 +2415,8 @@ assert_true "task-verifier reads proof class (inert exempt ok; stateful needs ro
 
 # ---- proof-of-done ENFORCEMENT: the ship/merge gate (advice -> wall) ----
 
-assert_true "lib/proof-ledger.sh exists and is executable" \
-  "$([ -x "$KIT_DIR/lib/proof-ledger.sh" ] && echo 0 || echo 1)"
+assert_true "lib/gate/proof-ledger.sh exists and is executable" \
+  "$([ -x "$KIT_DIR/lib/gate/proof-ledger.sh" ] && echo 0 || echo 1)"
 
 assert_true "ship-gate wires the diff-keyed proof-of-done gate" \
   "$(grep -q 'proof-ledger.sh' "$KIT_DIR/hooks/ship-gate.sh" && echo 0 || echo 1)"
@@ -2119,7 +2425,7 @@ assert_true "proof gate is opt-in (engages only where docs/verification/README.m
   "$(grep -q 'docs/verification/README.md' "$KIT_DIR/hooks/ship-gate.sh" && echo 0 || echo 1)"
 
 assert_true "proof-ledger provides a logged override (no silent bypass)" \
-  "$(grep -q 'override' "$KIT_DIR/lib/proof-ledger.sh" && grep -qi 'OVERRIDE' "$KIT_DIR/lib/proof-ledger.sh" && echo 0 || echo 1)"
+  "$(grep -q 'override' "$KIT_DIR/lib/gate/proof-ledger.sh" && grep -qi 'OVERRIDE' "$KIT_DIR/lib/gate/proof-ledger.sh" && echo 0 || echo 1)"
 
 assert_true "ADR records the proof-of-done ship gate" \
   "$([ -f "$KIT_DIR/docs/decisions/0025-proof-of-done-ship-gate.md" ] && echo 0 || echo 1)"
@@ -2132,8 +2438,22 @@ assert_true "PHILOSOPHY records the deferred enforcement hook is now built" \
 
 # ---- single-source numbers: borrowed from the experiment sibling (no hand-typed drift) ----
 
-assert_true "lib/verif-counts.sh exists and is executable" \
-  "$([ -x "$KIT_DIR/lib/verif-counts.sh" ] && echo 0 || echo 1)"
+assert_true "lib/gate/verify-counts.sh exists and is executable" \
+  "$([ -x "$KIT_DIR/lib/gate/verify-counts.sh" ] && echo 0 || echo 1)"
+
+# ID-291: the gate dispatcher routes BOTH `verify-counts` and its legacy `verif-counts`
+# alias to verify-counts.sh. The real target regenerates COUNTS.md by running every
+# suite, so stub it and prove routing cheaply -- a future edit that drops the alias arm
+# (or misroutes the verb) is then caught in CI, not by eyeballing the case statement.
+_gate_route_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dk-gate-route.XXXXXX")"
+cp "$KIT_DIR/lib/gate/gate.sh" "$_gate_route_tmp/gate.sh"
+printf '#!/usr/bin/env bash\necho "ROUTED $*"\n' > "$_gate_route_tmp/verify-counts.sh"
+chmod +x "$_gate_route_tmp/verify-counts.sh"
+assert_true "gate dispatch routes 'verify-counts' to verify-counts.sh" \
+  "$(bash "$_gate_route_tmp/gate.sh" verify-counts probe 2>/dev/null | grep -q '^ROUTED probe' && echo 0 || echo 1)"
+assert_true "gate dispatch routes legacy 'verif-counts' alias to verify-counts.sh" \
+  "$(bash "$_gate_route_tmp/gate.sh" verif-counts probe 2>/dev/null | grep -q '^ROUTED probe' && echo 0 || echo 1)"
+rm -rf "$_gate_route_tmp"
 
 assert_true "COUNTS.md carries the generated single-source block" \
   "$(grep -q 'BEGIN GEN:counts' "$KIT_DIR/docs/verification/COUNTS.md" 2>/dev/null && echo 0 || echo 1)"
@@ -2163,10 +2483,10 @@ echo "=== Task-type contracts (SPEC-044) ==="
 # composed with the proof CLASS. Pins the classifier, the registry, and the
 # proof-gate `contract` compose. These go RED if SPEC-044 is reverted (negative control).
 
-TTC="$KIT_DIR/lib/task-type-classify.sh"
+TTC="$KIT_DIR/lib/classify/task-type-classify.sh"
 TTREG="$KIT_DIR/docs/verification/task-types.md"
 
-assert_true "lib/task-type-classify.sh exists and is executable" \
+assert_true "lib/classify/task-type-classify.sh exists and is executable" \
   "$([ -x "$TTC" ] && echo 0 || echo 1)"
 
 assert_eq "classify -> eval" "eval" "$(bash "$TTC" classify 'benchmark X vs Y for retrieval' 2>/dev/null)"
@@ -2185,13 +2505,13 @@ for T in eval research doc migration data-tool spec-feature; do
     "$(grep -qE "^\| *$T *\|" "$TTREG" && echo 0 || echo 1)"
 done
 
-CONTRACT_OUT="$(bash "$KIT_DIR/lib/proof-gate.sh" contract 'build a CLI to pull data from the API' 2>/dev/null)"
+CONTRACT_OUT="$(bash "$KIT_DIR/lib/gate/proof-gate.sh" contract 'build a CLI to pull data from the API' 2>/dev/null)"
 assert_true "proof-gate contract names the data-tool type" \
   "$(printf '%s' "$CONTRACT_OUT" | grep -q 'type=data-tool' && echo 0 || echo 1)"
 assert_true "proof-gate contract names the recorded-run artifact + owning skill" \
   "$(printf '%s' "$CONTRACT_OUT" | grep -qi 'recorded live run' && printf '%s' "$CONTRACT_OUT" | grep -qi 'ops-tool-shape' && echo 0 || echo 1)"
 assert_true "proof-gate contract upgrades a migration to stateful (class wins on rigor)" \
-  "$(bash "$KIT_DIR/lib/proof-gate.sh" contract 'migrate the database schema' 2>/dev/null | grep -q 'class=stateful' && echo 0 || echo 1)"
+  "$(bash "$KIT_DIR/lib/gate/proof-gate.sh" contract 'migrate the database schema' 2>/dev/null | grep -q 'class=stateful' && echo 0 || echo 1)"
 
 # ============================================================
 
@@ -2203,14 +2523,14 @@ echo "=== SPEC-070: rid standardization pins ==="
 # exact #*/ strip transform; if either drops it, the contract is broken.
 RC=0; grep -qF '#*/' "$KIT_DIR/hooks/ship-gate.sh" || RC=1
 assert_eq "agreement pin: ship-gate carries the #*/ transform" 0 $RC
-RC=0; grep -qF '#*/' "$KIT_DIR/lib/gate-ledger.sh" || RC=1
+RC=0; grep -qF '#*/' "$KIT_DIR/lib/gate/gate-ledger.sh" || RC=1
 assert_eq "agreement pin: gate-ledger rid carries the #*/ transform" 0 $RC
-RC=0; grep -q '^  rid)' "$KIT_DIR/lib/gate-ledger.sh" || RC=1
+RC=0; grep -q '^  rid)' "$KIT_DIR/lib/gate/gate-ledger.sh" || RC=1
 assert_eq "gate-ledger dispatches the rid verb" 0 $RC
 
 # Sweep pin (AC5): no gate-ledger call site still uses <spec-slug> as a rid
 # (debug.md's escaped-from spec REFERENCE is exempt; doc-path uses are not calls).
-RESIDUAL=$(grep -rn 'spec-slug\|record <slug>' "$KIT_DIR/commands/" "$KIT_DIR/AGENTS.md" "$KIT_DIR/WORKFLOW.md" 2>/dev/null | grep 'gate-ledger' | grep -v 'escaped-from' | wc -l | tr -d ' ')
+RESIDUAL=$(grep -rn 'spec-slug\|record <slug>' "$KIT_DIR/commands/" "$KIT_DIR/AGENTS.md" "$KIT_DIR/docs/WORKFLOW.md" 2>/dev/null | grep 'gate-ledger' | grep -v 'escaped-from' | wc -l | tr -d ' ')
 assert_eq "sweep pin: zero gate-ledger rid call sites say spec-slug" "0" "$RESIDUAL"
 
 # Entry-point wiring: assign derives the rid; AGENTS documents the contract once.
@@ -2224,9 +2544,9 @@ assert_eq "AGENTS.md carries the one-rid-per-run contract" 0 $RC
 echo ""
 echo "=== SPEC-073 + ID-060: doc-loop second entry + eval design parked ==="
 # ============================================================
-RC=0; grep -qF 'standalone revision, content brief' "$KIT_DIR/WORKFLOW.md" || RC=1
+RC=0; grep -qF 'standalone revision, content brief' "$KIT_DIR/docs/WORKFLOW.md" || RC=1
 assert_eq "doc loop carries the standalone-revision entry path (ID-060)" 0 $RC
-RC=0; grep -qF 'doc-verifier confirming docs match code' "$KIT_DIR/WORKFLOW.md" || RC=1
+RC=0; grep -qF 'doc-verifier confirming docs match code' "$KIT_DIR/docs/WORKFLOW.md" || RC=1
 assert_eq "doc loop both entries share the doc-verifier exit" 0 $RC
 RC=0; grep -qF 'EXECUTION PARKED until 3-5 days' "$KIT_DIR/docs/specs/SPEC-073-telemetry-eval-design.md" || RC=1
 assert_eq "telemetry eval design exists and is parked-until-data (ID-067)" 0 $RC
@@ -2238,20 +2558,20 @@ assert_eq "eval design pins its data window honestly" 0 $RC
 echo ""
 echo "=== SPEC-074: composition section + 3-surface parity (ID-066) ==="
 # ============================================================
-RC=0; grep -qF 'Lane x type composition (SPEC-074 / ID-066)' "$KIT_DIR/WORKFLOW.md" || RC=1
+RC=0; grep -qF 'Lane x type composition (SPEC-074 / ID-066)' "$KIT_DIR/docs/WORKFLOW.md" || RC=1
 assert_eq "WORKFLOW carries the lane x type composition rule" 0 $RC
-RC=0; grep -qF 'recorded `skipped "<loop-step note>"`' "$KIT_DIR/WORKFLOW.md" || RC=1
+RC=0; grep -qF 'recorded `skipped "<loop-step note>"`' "$KIT_DIR/docs/WORKFLOW.md" || RC=1
 assert_eq "composition names the skip-with-loop-note mapping" 0 $RC
 # 3-surface parity: every type in the loops table has a registry row and vice versa
-LOOPT=$(awk '/## Type loops/,/### Lane x type composition/' "$KIT_DIR/WORKFLOW.md" | grep '^| ' | cut -d'|' -f2 | tr -d ' ' | grep -v '^Type$' | grep -v '^-*$' | sort)
+LOOPT=$(awk '/## Type loops/,/### Lane x type composition/' "$KIT_DIR/docs/WORKFLOW.md" | grep '^| ' | cut -d'|' -f2 | tr -d ' ' | grep -v '^Type$' | grep -v '^-*$' | sort)
 REGT=$(grep '^|' "$KIT_DIR/docs/verification/task-types.md" | cut -d'|' -f2 | tr -d ' ' | grep -v '^task-type$' | grep -v '^-*$' | sort)
 assert_eq "type loops table and registry agree on the 12 types" "$LOOPT" "$REGT"
 
 
 # SPEC-076: descent contract wired
-RC=0; grep -qF 'The V-model descent contract (SPEC-076 / ID-068)' "$KIT_DIR/WORKFLOW.md" || RC=1
+RC=0; grep -qF 'The V-model descent contract (SPEC-076 / ID-068)' "$KIT_DIR/docs/WORKFLOW.md" || RC=1
 assert_eq "WORKFLOW carries the descent contract" 0 $RC
-RC=0; grep -q '^  descent)' "$KIT_DIR/lib/gate-ledger.sh" || RC=1
+RC=0; grep -q '^  descent)' "$KIT_DIR/lib/gate/gate-ledger.sh" || RC=1
 assert_eq "gate-ledger dispatches the descent verb" 0 $RC
 RC=0; grep -qF 'descent violation' "$KIT_DIR/hooks/ship-gate.sh" || RC=1
 assert_eq "ship-gate carries the descent advisory" 0 $RC
@@ -2259,9 +2579,9 @@ assert_eq "ship-gate carries the descent advisory" 0 $RC
 
 # SPEC-077: per-link self-reconcile wired (the unit fixtures cover the helper; this
 # pins the call site that gh-dependent flow tests cannot reach)
-RC=0; grep -qF 'ensure_reconciled "$head" "$base"' "$KIT_DIR/lib/stack-merge.sh" || RC=1
+RC=0; grep -qF 'ensure_reconciled "$head" "$base"' "$KIT_DIR/lib/goal/stack-merge.sh" || RC=1
 assert_eq "stack-merge next_link self-reconciles every link" 0 $RC
-RC=0; grep -qF 'start --amend' "$KIT_DIR/lib/gate-ledger.sh" || RC=1
+RC=0; grep -qF 'start --amend' "$KIT_DIR/lib/gate/gate-ledger.sh" || RC=1
 assert_eq "gate-ledger documents the amend path" 0 $RC
 
 
@@ -2296,7 +2616,7 @@ RC=0; grep -qF 'Baseline:' "$KIT_DIR/docs/verification/README.md" || RC=1
 assert_eq "verification README carries the comparative-evidence line" 0 $RC
 RC=0; grep -qF '1k lines' "$RT80" && grep -qiF 'spaghetti' "$RT80" || RC=1
 assert_eq "Reviewer 2 carries both tripwires (ID-080)" 0 $RC
-RC=0; grep -qiE "Verdict:.*INCONCLUSIVE" "$KIT_DIR/lib/proof-ledger.sh" || RC=1
+RC=0; grep -qiE "Verdict:.*INCONCLUSIVE" "$KIT_DIR/lib/gate/proof-ledger.sh" || RC=1
 assert_eq "proof-ledger REJECTS an INCONCLUSIVE verdict (SPEC-080 guard present)" 0 $RC
 
 
@@ -2366,15 +2686,15 @@ echo "=== SPEC-083: session-start board wire (ID-033) ==="
 CR83="$KIT_DIR/hooks/context-readiness.sh"
 RC=0; grep -qF 'board:${BOARD_Q}q' "$CR83" || RC=1
 assert_eq "hook emits the board state token" 0 $RC
-RC=0; grep -qF 'Twin of lib/backlog.sh _rows' "$CR83" || RC=1
+RC=0; grep -qF 'Twin of lib/board/backlog.sh _rows' "$CR83" || RC=1
 assert_eq "hook documents the parser-twin coupling" 0 $RC
 RC=0; grep -qF 'state the task, or /kit:assign --next' "$CR83" || RC=1
 assert_eq "queue suggestion is intent-first + assign --next" 0 $RC
 RC=0; [ "$(grep -cF "say '" "$CR83")" -ge 4 ] || RC=1
 assert_eq "cycle suggestions speak intent-first (4+ say-branches)" 0 $RC
-RC=0; grep -qF '`_meta/BACKLOG.md` queue)' "$KIT_DIR/MANUAL.md" || RC=1
+RC=0; grep -qF '`_meta/BACKLOG.md` queue)' "$KIT_DIR/docs/MANUAL.md" || RC=1
 assert_eq "MANUAL /kit:start Reads mentions the board" 0 $RC
-RC=0; grep -qF 'board:Nq' "$KIT_DIR/MANUAL.md" || RC=1
+RC=0; grep -qF 'board:Nq' "$KIT_DIR/docs/MANUAL.md" || RC=1
 assert_eq "MANUAL hook row carries the board token" 0 $RC
 
 
@@ -2414,17 +2734,12 @@ echo ""
 echo "=== SPEC-085: operator doc sync (ID-070) ==="
 # ============================================================
 RM85="$KIT_DIR/README.md"
-# parity: hooks , summary number == file count == row count (all computed)
+# parity: ROW counts only (summary-header numbers retired by the no-counts policy 2026-08-10)
 HF=$(ls "$KIT_DIR"/hooks/*.sh | wc -l | tr -d ' ')
-HSUM=$(grep -oE '<summary><b>Hooks</b> \(([0-9]+)' "$RM85" | grep -oE '[0-9]+' || echo 0)
 HROWS=$(awk '/<summary><b>Hooks<\/b>/,/<\/details>/' "$RM85" | grep -cE '^\| [a-z]' || true)
-assert_eq "README hooks summary == hook files ($HF)" "$HF" "$HSUM"
 assert_eq "README hooks rows == hook files ($HF)" "$HF" "$HROWS"
-# parity: commands
 CF=$(ls "$KIT_DIR"/commands/*.md | wc -l | tr -d ' ')
-CSUM=$(grep -oE '<summary><b>Commands</b> \(([0-9]+)' "$RM85" | grep -oE '[0-9]+' || echo 0)
 CROWS=$(awk '/<summary><b>Commands<\/b>/,/<\/details>/' "$RM85" | grep -cE '^\| /kit:' || true)
-assert_eq "README commands summary == command files ($CF)" "$CF" "$CSUM"
 assert_eq "README commands rows == command files ($CF)" "$CF" "$CROWS"
 # content: the hard hook is in the public table; the two missing commands exist
 RC=0; awk '/<summary><b>Hooks<\/b>/,/<\/details>/' "$RM85" | grep -q '^| ship-gate' || RC=1
@@ -2473,40 +2788,103 @@ is_on_review_axis() {
   esac
 }
 
-# (a) GLOBAL BAN: no agent file's frontmatter `name:` may use a retired suffix.
-# This is what makes a future off-axis review name FAIL CLOSED -- a new
-# `foo-checker.md` or `foo-auditor.md` (or a re-introduced bare `reviewer`)
-# breaks this loop the moment it is added, without anyone updating this test.
+# (a) GLOBAL BAN, roster-scanning: no agent, command, or skill name may use a
+# retired suffix. The roster is DERIVED from the live dirs (same derivation
+# style as the SPEC-219 registry-freshness pin), so a new commands/foo-checker.md
+# or skills/foo-validate/ fails here the moment it lands, without anyone
+# updating this test. Grandfathered names predate this widening and are pinned
+# pending the operator decisions recorded in
+# docs/research/2026-08-01-naming-reconciliation.md (visible debt, not license):
+#   spec-validate -- finding 3 / proposal "/kit:spec-validate -> /kit:spec-team"
+#                    (a dedicated migration PR with a legacy alias window).
+RETIRED_GRANDFATHERED="spec-validate"
+ALL_NAMES=""
 for AGENT_FILE in "$KIT_DIR/agents/"*.md; do
-  AGENT_NAME=$(awk -F': ' '/^name:/{print $2; exit}' "$AGENT_FILE" | tr -d '[:space:]')
+  ALL_NAMES="$ALL_NAMES agents/$(awk -F': ' '/^name:/{print $2; exit}' "$AGENT_FILE" | tr -d '[:space:]')"
+done
+for CMD_FILE in "$KIT_DIR/commands/"*.md; do
+  ALL_NAMES="$ALL_NAMES commands/$(basename "$CMD_FILE" .md)"
+done
+for SKILL_DIR in "$KIT_DIR/skills/"*/; do
+  ALL_NAMES="$ALL_NAMES skills/$(basename "$SKILL_DIR")"
+done
+for ENTRY in $ALL_NAMES; do
+  NAME="${ENTRY#*/}"
   TOTAL=$((TOTAL + 1))
-  if is_retired_suffix "$AGENT_NAME"; then
-    echo -e "  ${RED}FAIL${NC} agents/$(basename "$AGENT_FILE") uses a retired suffix (name: $AGENT_NAME)"
-    FAIL=$((FAIL + 1))
-  else
-    echo -e "  ${GREEN}PASS${NC} agents/$(basename "$AGENT_FILE") name '$AGENT_NAME' is not a retired suffix"
+  if ! is_retired_suffix "$NAME"; then
+    echo -e "  ${GREEN}PASS${NC} $ENTRY is not a retired suffix"
     PASS=$((PASS + 1))
+  else
+    case " $RETIRED_GRANDFATHERED " in
+      *" $NAME "*)
+        echo -e "  ${GREEN}PASS${NC} $ENTRY uses a retired suffix but is GRANDFATHERED (naming-reconciliation report, pending operator decision)"
+        PASS=$((PASS + 1))
+        ;;
+      *)
+        echo -e "  ${RED}FAIL${NC} $ENTRY uses a retired suffix"
+        FAIL=$((FAIL + 1))
+        ;;
+    esac
   fi
 done
 
-# (b) POSITIVE AXIS: every current V-model review agent must be on-axis, i.e.
-# end in -reviewer/-verifier/-team, OR be one of the two allowed named-noun
-# validators. `advisor` is the ADR-0028 cross-cutting generic lens (not
-# per-artifact, so it earns its own noun). `agent-effectiveness` (SPEC-088,
-# SG-01) is intentionally on this list too: it reviews an AGENT DEFINITION,
-# not a V-model work artifact, so like `advisor` it is a named-noun validator,
-# NOT a naming violation -- do not "fix" its name to *-reviewer.
-REVIEW_AGENTS="task-verifier doc-verifier integration-verifier code-reviewer security-reviewer agent-effectiveness advisor brief-reviewer acceptance-verifier system-verifier recheck-verifier"
+# (b) POSITIVE AXIS, roster-scanning: every current V-model review agent must
+# be on-axis, i.e. end in -reviewer/-verifier/-team, OR be one of the two
+# allowed named-noun validators. `advisor` is the ADR-0028 cross-cutting
+# generic lens (not per-artifact, so it earns its own noun).
+# `agent-effectiveness` (SPEC-088, SG-01) is intentionally allowed too: it
+# reviews an AGENT DEFINITION, not a V-model work artifact, so like `advisor`
+# it is a named-noun validator, NOT a naming violation -- do not "fix" its
+# name to *-reviewer.
+# The review-agent roster is DERIVED from the live agents/ dir instead of a
+# frozen name list (the pre-widening hardcoded 11 names missed every agent
+# added after the list froze; naming-reconciliation finding 6): a review agent
+# is any agent whose tools roster is read-only (no Write/Edit), minus the
+# ADR-0029:89 out-of-scope names (the research-* prefix family and
+# responding-to-review; finding 7). Grandfathered off-axis names are pinned
+# pending the operator decisions in the same report:
+#   audit-scanner -- finding 4 / proposal: amend ADR-0029 to sanction -scanner
+#                    as the evidence-gathering class, or rename audit-reviewer.
+# (claim-verifier passes this suffix scan but wears the wrong CLASS of suffix,
+#  finding 2 / proposal claim-reviewer or a -team shape; a suffix scan cannot
+#  police semantics, so that stays a report proposal, not a test.)
+# devops-triage -- shipped read-only with no axis suffix (SPEC-239 era);
+#                  proposal: triage-reviewer, or sanction -triage as an
+#                  incident class. Pending operator decision (ID-639).
+AXIS_GRANDFATHERED="audit-scanner devops-triage"
+REVIEW_AGENTS=""
+for AGENT_FILE in "$KIT_DIR/agents/"*.md; do
+  AGENT_NAME=$(awk -F': ' '/^name:/{print $2; exit}' "$AGENT_FILE" | tr -d '[:space:]')
+  case "$AGENT_NAME" in research-*|responding-to-review) continue ;; esac
+  WRITECAP=$(awk '/^---$/{c++; next} c==1' "$AGENT_FILE" | grep -cE '^[[:space:]]*-[[:space:]]*(Write|Edit|MultiEdit|NotebookEdit)$')
+  [ "$WRITECAP" -eq 0 ] || continue
+  REVIEW_AGENTS="$REVIEW_AGENTS $AGENT_NAME"
+done
 for NAME in $REVIEW_AGENTS; do
   TOTAL=$((TOTAL + 1))
   if is_on_review_axis "$NAME"; then
     echo -e "  ${GREEN}PASS${NC} review agent '$NAME' is on the naming axis (reviewer|verifier|team|named-noun)"
     PASS=$((PASS + 1))
   else
-    echo -e "  ${RED}FAIL${NC} review agent '$NAME' is OFF the ADR-0029 naming axis"
-    FAIL=$((FAIL + 1))
+    case " $AXIS_GRANDFATHERED " in
+      *" $NAME "*)
+        echo -e "  ${GREEN}PASS${NC} review agent '$NAME' is OFF-axis but GRANDFATHERED (naming-reconciliation report, pending operator decision)"
+        PASS=$((PASS + 1))
+        ;;
+      *)
+        echo -e "  ${RED}FAIL${NC} review agent '$NAME' is OFF the ADR-0029 naming axis"
+        FAIL=$((FAIL + 1))
+        ;;
+    esac
   fi
 done
+# Derivation floor: an awk/frontmatter format change must not silently derive
+# an empty (or gutted) roster and pass vacuously. Two anchors: one pre-freeze
+# name, one post-freeze addition the old hardcoded list missed.
+RC=0
+case " $REVIEW_AGENTS " in *" task-verifier "*) : ;; *) RC=1 ;; esac
+case " $REVIEW_AGENTS " in *" api-reviewer "*) : ;; *) RC=1 ;; esac
+assert_eq "derived review-agent roster contains task-verifier + api-reviewer (derivation not vacuous)" 0 $RC
 
 # (c) NEGATIVE CONTROL: prove the ban logic actually discriminates, not just
 # that it always passes. Feed it fake names only (never a real agents/ file).
@@ -2527,6 +2905,7 @@ assert_eq "negative control: is_retired_suffix does NOT flag conforming names (n
 RC=0
 is_on_review_axis "foo-checker" && RC=1
 is_on_review_axis "foo-auditor" && RC=1
+is_on_review_axis "foo-scanner" && RC=1
 assert_eq "negative control: is_on_review_axis REJECTS off-axis fake names" 0 $RC
 
 # ============================================================
@@ -2548,6 +2927,23 @@ RC=0; grep -qF "human's call, not a silent auto-write" "$MA" && RC=1
 assert_eq "negative control: old 'human's call' contradiction removed from meta-agent" 0 $RC
 RC=0; grep -qE 'OMIT the .?Model:.? line' "$MA" && RC=1
 assert_eq "negative control: old 'OMIT the Model: line' abstain removed from meta-agent" 0 $RC
+
+# ============================================================
+# SPEC-244: verifier tier parity , a verifier is never dumber than its worker.
+# ============================================================
+PARITY='dispatch with an explicit model override matching the spec tier'
+RC=0; grep -qE '^model: opus$' "$KIT_DIR/agents/recheck-verifier.md" || RC=1
+assert_eq "recheck-verifier pins model: opus (SPEC-244)" 0 $RC
+RC=0; grep -qF "$PARITY" "$EX" || RC=1
+assert_eq "execute.md carries the verifier parity override sentence (SPEC-244)" 0 $RC
+RC=0; grep -qF "$PARITY" "$KIT_DIR/commands/verify.md" || RC=1
+assert_eq "verify.md carries the verifier parity override sentence (SPEC-244)" 0 $RC
+# Negative control: the OLD wall-off stance is GONE from execute.md, not merely supplemented.
+RC=0; grep -qF 'Verifiers keep their own frontmatter tiers (unchanged).' "$EX" && RC=1
+assert_eq "negative control: old verifier wall-off sentence removed from execute.md" 0 $RC
+# doc-verifier is deliberately out of scope (docs phase, not spec-tier-bound).
+RC=0; grep -qE '^model: sonnet$' "$KIT_DIR/agents/doc-verifier.md" || RC=1
+assert_eq "doc-verifier stays sonnet (SPEC-244 decision c)" 0 $RC
 
 # ============================================================
 # SPEC-108: meta-agent provenance , the generated agents carry a well-formed generated-by:,
@@ -2619,6 +3015,50 @@ assert_eq "over-test coverage-delta row defined (SPEC-112)" 0 $RC
 DMPROOF="$KIT_DIR/docs/verification/done-modes.md"
 RC=0; { grep -qiE 'converge' "$DMPROOF" && grep -qiE 'cap-out|round 3|round cap 3' "$DMPROOF" && grep -qiE 're-found|does NOT quiesce|falsely' "$DMPROOF" && grep -qiE 'plain REVISE|cap.*2' "$DMPROOF"; } || RC=1
 assert_eq "done-modes proof carries the 3 quiescence fixtures + plain-REVISE regression (SPEC-112)" 0 $RC
+
+# ============================================================
+echo ""
+echo "=== Feature-registry freshness pin (SPEC-219) ==="
+# ============================================================
+# docs/FEATURES.md is a generated projection (lib/registry/feature-registry.sh).
+# Same class as the derived-count pins above: regenerate to a temp file and diff
+# against the committed copy; ANY drift (a feature added/removed/renamed, a
+# description or wiring change) fails here until the registry is regenerated.
+REG_TMP=$(mktemp)
+bash "$KIT_DIR/lib/registry/feature-registry.sh" generate "$REG_TMP" 2>/dev/null
+diff -q "$REG_TMP" "$KIT_DIR/docs/FEATURES.md" >/dev/null 2>&1
+assert_true "docs/FEATURES.md is fresh (regenerate == committed, SPEC-219)" $?
+# AC-1 determinism pin (review finding): a second run must be byte-identical, so a
+# future edit that reintroduces nondeterminism (locale, glob order, a timestamp)
+# fails HERE even when the committed file was regenerated in the same PR.
+REG_TMP2=$(mktemp)
+bash "$KIT_DIR/lib/registry/feature-registry.sh" generate "$REG_TMP2" 2>/dev/null
+cmp -s "$REG_TMP" "$REG_TMP2"
+assert_true "feature-registry generator is deterministic (double run byte-identical, SPEC-219)" $?
+# Skill-dispatcher derivation pin: an agent dispatched only by skills must not
+# show `-`; audit-scanner is dispatched by the doc-drift + topology-drift + ci-drift skills
+# (cap_list caps the shown names at 3 alphabetically then "+N" for the rest, so a fourth
+# dispatcher pushes the last name into the overflow count rather than dropping it silently).
+ASROW=$(grep -E '^\| `audit-scanner` ' "$KIT_DIR/docs/FEATURES.md")
+RC=0; { echo "$ASROW" | grep -q 'doc-drift (skill)' && echo "$ASROW" | grep -q 'ci-drift (skill)' && echo "$ASROW" | grep -qE '\+[0-9]+ *\|'; } || RC=1
+assert_eq "audit-scanner dispatched-by names doc-drift + ci-drift, overflow count covers the rest" 0 $RC
+rm -f "$REG_TMP" "$REG_TMP2"
+
+# ============================================================
+echo ""
+echo "=== Self-intro convention (SPEC-222) ==="
+# ============================================================
+# AGENTS.md carries the self-intro convention (every /kit: command opens its
+# first reply with a `[kit:<name>] <purpose>` banner; dispatched agents' reports
+# open the same way), and the three highest-traffic entry commands wire it
+# concretely. Remaining commands adopt on next touch; the AGENTS.md contract
+# covers them meanwhile, so only these four surfaces are pinned.
+RC=0; { grep -qF '## Self-intro' "$AGENTS_MD" && grep -qF '[kit:<name>]' "$AGENTS_MD"; } || RC=1
+assert_eq "AGENTS.md carries the Self-intro convention section + banner format (SPEC-222)" 0 $RC
+for CMD in start assign execute; do
+  assert_true "commands/$CMD.md wires the self-intro banner (SPEC-222)" \
+    "$(grep -qF "[kit:$CMD]" "$KIT_DIR/commands/$CMD.md" && echo 0 || echo 1)"
+done
 
 echo ""
 echo "=== Results ==="

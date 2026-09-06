@@ -15,6 +15,8 @@ This is NOT a celebration. This is NOT a blame session. This is a structured ext
 
 ## Process
 
+Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> Reflect start`.
+
 ### Step 1: Gather data
 
 Collect facts before opinions:
@@ -50,7 +52,7 @@ This is **advisory, never a block** (PHILOSOPHY "Detect, don't dictate": the kit
 
 ### Step 1d: Lane telemetry sweep (SPEC-061)
 
-Run `bash lib/lane-telemetry.sh report` and `bash lib/lane-telemetry.sh misfires`. Surface
+Run `bash lib/telemetry/lane-telemetry.sh report` and `bash lib/telemetry/lane-telemetry.sh misfires`. Surface
 the aggregates (per-lane runs, misroute count, gate skip/override counts, ship rate, untracked
 runs) as retro signal. **Disposition contract:** every misfire line MUST leave the retro as one
 of (a) a classifier keyword fix + truth-table pin (the SPEC-057/SPEC-060 pattern: a real
@@ -98,12 +100,31 @@ Sprint: [date range]
 - [item with specific impact]
 
 ## Action items
-- [ ] [concrete change] -- owner: [person] -- deadline: [date]
-- [ ] [concrete change] -- owner: [person] -- deadline: [date]
+- [ ] [concrete change] -- owner: @[github-handle] -- deadline: [date]
+- [ ] [concrete change] -- owner: @[github-handle] -- deadline: [date]
 
 ## Kit feedback
 [note any dwarves-kit friction: hooks that false-positived, commands that were awkward, missing workflows]
 ```
+
+### Step 3b: Stage the action items (SPEC-200 I1 / T7)
+
+The checkbox list above is the READING surface. `board promote` reads ONLY the staging buffer,
+so an action item that lives just as a checkbox can never be promoted: a human has to retype it
+to act on it, and so nobody does. Every retro before 2026-07-15 leaked its action items exactly
+this way.
+
+Run the deterministic proposer (no LLM, no grounding pass: the retro IS the evidence):
+
+```bash
+bash lib/learn/learn.sh propose --retro docs/retro/RETRO-[date].md
+```
+
+It stages every UNCHECKED item as a `## [staged]` block through the one renderer, deduped
+against staging + the board, with `Source: retro <date> | <file> owner=<x>` as the citation.
+A `[x]` item is already done and is deliberately skipped. Then tell the operator: review with
+`learn drain`, accept with `board promote <n>`. The retro doc keeps its checkboxes untouched;
+it is a historical record, not a tracker.
 
 ### Step 4: Update kit if needed
 
@@ -123,3 +144,9 @@ Check if any action items should become:
 - Adjustments to hook configuration
 
 Ask: "Any of these action items worth adding to the project CLAUDE.md or kit config?"
+
+After the retro document is written, record it for lane telemetry (SPEC-139), one line
+(the matrix row this command owns is `Reflect`, not `retro`):
+`bash lib/gate/gate-ledger.sh record <rid> Reflect ran "action-items=<N>"`.
+
+Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> Reflect end caught=<true if action-items > 0, else false>`.

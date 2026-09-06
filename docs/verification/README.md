@@ -39,10 +39,52 @@ For COMPARATIVE claims (faster/smaller/fewer), add the optional evidence pair
    picture of the thing running counts as "it ran". Pick the form that fits the work-type; non-visual
    logic still owes a run-table.
 2. **A negative control.** The same check shown to go RED when the work is reverted, so the
-   green is not trivially green. A check that passes no matter what proves nothing.
+   green is not trivially green. A check that passes no matter what proves nothing. Produce
+   it with `bash lib/gate/negctl.sh <root> "<test-cmd>" "<mutate-cmd>"` (or
+   `proof-ledger.sh negctl ...`): it refuses a dirty tree, runs GREEN -> mutate -> RED ->
+   restore -> GREEN, fails closed on a vacuous mutation or an unrestorable tree, and prints
+   the block in the gate's grammar to paste here. Commit the change first; the restore is
+   `git checkout HEAD --`. A `Verdict: FAIL` block never satisfies the gate.
 3. **Reproducible.** Re-running the logged `Command:` reproduces the verdict.
 
 For a load-bearing change, all three are required. Green-only is a weak proof.
+
+### Visual-first: a change with a visible surface OWES a capture
+
+Part 1 above says the gate ACCEPTS a capture. This says when a capture is REQUIRED.
+
+A behavioral change with a visible surface owes a capture in its proof. A visible surface means
+a CLI's output, a TUI, a web or desktop UI, or a rendered document. The rule is one line: if a
+human could look at the change and tell whether it worked, the proof shows them.
+
+| Change shape | What the proof owes | Form |
+|---|---|---|
+| Visible surface (CLI output, TUI, web UI, rendered doc) | a capture, embedded INLINE in the RUN_REPORT or proof-of-done | GIF, MP4, or freeze PNG |
+| Headless or API (a library, a parser, a daemon, a schema) | the text run-table, unchanged | `Command:` / `Exit:` / output excerpt |
+| Both (a daemon that also gained a status view) | both, each labelled for the half it covers | capture + run-table |
+
+Three rules make the requirement honest rather than decorative:
+
+1. **Inline, not linked.** Embed the capture with `![...](path)` next to the run table. A link a
+   reviewer must click is a capture most reviewers never see, which is the whole problem the
+   requirement exists to fix.
+2. **Label what the capture does not cover.** A capture proves the surface rendered. It does not
+   prove the negative control or the reproducibility clause, so a visual proof still carries
+   parts 2 and 3 in text.
+3. **Say so when there is no capture.** A headless change writes "headless, no visible surface"
+   in place of a capture. Silence reads as an omission; the honest label reads as a decision.
+
+**The producer is the visual-proof module (kit board ID-395), not this document.** That module
+owns recording, framing, and the reproduce script. Until it lands, a hand-recorded capture that
+meets the three rules above satisfies the contract. This section states the contract; it is not
+enforced by a gate yet, so treat it as the standard a reviewer holds you to, not as a blocker
+that fires automatically.
+
+**Where the captures end up being read:** `mega runs` renders every RUN_REPORT, proof-of-done,
+and verification run across the registered estate into ONE static HTML page of run cards, with
+each report's own captures embedded inline (SPEC-215). A proof that carries a capture shows a
+picture there; a proof that carries none shows an honest text card. That page is the reason the
+inline rule matters.
 
 ## Layout: one design + a runs/ directory per work item
 
@@ -59,18 +101,29 @@ docs/verification/<slug>/
 `docs/implementation-notes/<slug>.md`). The older flat shape `docs/verification/<slug>.md`
 (append-entry, one file) is still accepted by the gate.
 
-## Two homes: repo-root layout or co-located with the tool (ADR-0026)
+**One deliberate exception: `docs/verification/rejected-findings.md` (SPEC-144).** Every other
+file directly under `docs/verification/` is a proof-of-done record scoped to one work item's
+slug. `rejected-findings.md` is not: it is a cross-cutting, ever-growing, consulted-at-runtime
+memory (the review surfaces' rejected-findings ledger), with no owning slug and no immutable
+"one record per run" shape. It lives here rather than under `docs/decisions/` because the
+sub-goal contract that created it names this exact path; treat it as the one named exception
+to the per-slug convention above, not a precedent for a second one.
 
-A proof has two equally-valid homes. Pick per context:
+## Three homes: repo-root layout, co-located proof-of-done.md, or a tool's own verification dir (ADR-0026)
+
+A proof has three equally-valid homes. Pick per context:
 
 - **Repo-root** `docs/verification/<slug>/{test-design.md, runs/}` , the default for a feature
   branch with no single tool home.
 - **Co-located** `tools/<name>/docs/proof-of-done.md` , first-class for a tool in a `tools/<name>/`
   monorepo, so the proof travels WITH the code it proves. Optional `tools/<name>/docs/runs/<ts>.md`
   (immutable history) and `tools/<name>/docs/test-design.md` sit beside it.
+- **Tool verification dir** `tools/<name>/docs/verification/<slug>.md`, or set-wise
+  `tools/<name>/docs/verification/<slug>/` , the repo-root convention rooted under the tool
+  instead of the repo root, for a monorepo tool that keeps its own `docs/verification/` folder.
 
 **The filename is load-bearing.** The gate's only co-located match is a file literally named
-`proof-of-done.md` (regex `(^|/)proof-of-done\.md$` in `lib/proof-ledger.sh`); a co-located `runs/`
+`proof-of-done.md` (regex `(^|/)proof-of-done\.md$` in `lib/gate/proof-ledger.sh`); a co-located `runs/`
 directory is invisible to the gate. So a co-located canonical proof MUST be the `proof-of-done.md`
 file itself and MUST carry the literal gate markers (`Command:`, `Exit:`, `NEGATIVE CONTROL`,
 `rollback` / `[UNAVAILABLE`) in its body.
@@ -83,6 +136,16 @@ ledger. A generator that targets `proof-of-done.md` itself clobbers the review l
 one-line output-path change). Corollary for multi-feature tools: ONE `proof-of-done.md` per tool,
 structured as a feature index, because per-feature names like `proof-of-done-<feature>.md` do not
 match the gate regex and are invisible to it.
+
+For the kit's OWN runs (a `rid`'s gate/run ledger, `lib/gate/gate-ledger.sh`), the generator is
+`lib/gate/proof-table-gen.sh <rid>` (SPEC-132): it renders the confirmation table from
+`logs/runs/<rid>.log` under `docs/verification/generated/<rid>.md`, hard-refuses any out-path whose basename is
+`proof-of-done.md`, and surfaces sub-goal 01's `caught=`/timing marker when present, degrading
+gracefully when absent. **Honesty note:** today the only call site that emits the OUTCOME
+marker (SPEC-129) is `hooks/ship-gate.sh` at the ship boundary, so the generated Caught/Duration
+columns reflect the Ship phase only, not a per-phase measurement across the whole run, no
+matter how many phases the ledger otherwise records. WORKFLOW.md "## Gate ledger and ship
+enforcement" states this scope alongside the marker's own convention.
 
 ### Optional table-first review layout
 
@@ -137,7 +200,7 @@ benchmark for a verification log.
 
 ## Risk classes: where the discipline lands
 
-A task's **proof class** decides what "done" needs. Classify with `lib/proof-gate.sh class
+A task's **proof class** decides what "done" needs. Classify with `lib/gate/proof-gate.sh class
 "<task>"`; it suggests, a human can override.
 
 | Proof class | What it is | Proof of done required |
@@ -169,7 +232,7 @@ existing reviewer dispatch (`/kit:verify`, `/kit:review-team`) , not a new orche
 
 ## Enforcement: the ship/merge gate (advice becomes a wall)
 
-`lib/proof-ledger.sh` (wired into `hooks/ship-gate.sh`, ADR-0025) is a **gate at the
+`lib/gate/proof-ledger.sh` (wired into `hooks/ship-gate.sh`, ADR-0025) is a **gate at the
 ship/push boundary**: a behavioral or stateful change cannot ship without a matching, fresh
 proof of done. It keys off the **branch diff**, not a spec, so it fires the same whether the
 work came through `/kit:execute` or a freeform `/goal` loop. Properties:
@@ -178,10 +241,11 @@ work came through `/kit:execute` or a freeform `/goal` loop. Properties:
 - **Fresh proof only.** The proof must be one the branch itself added/modified.
 - **Set-wise for the directory layout.** A `<slug>/` work item is satisfied when, ACROSS its
   files, there is both a green run AND a negative control , the two may live in different
-  `runs/` files. A flat `<slug>.md` or `proof-of-done.md` is still validated per-file.
+  `runs/` files. Same rule for a tool's own `tools/<name>/docs/verification/<slug>/` group. A
+  flat `<slug>.md` or `proof-of-done.md` is still validated per-file.
 - **Honest passes.** Inert passes with no ritual; stateful passes with a rollback note or
   `[UNAVAILABLE: reason]`.
-- **Logged override, never silent.** `bash lib/proof-ledger.sh override <slug> "<reason>"`
+- **Logged override, never silent.** `bash lib/gate/proof-ledger.sh override <slug> "<reason>"`
   leaves an audit trace. There is no silent bypass.
 - **Fails open on ambiguity** (no repo, empty diff, missing tooling) so a gate bug never
   blocks unrelated work.
@@ -237,6 +301,31 @@ Rules:
   fake PASS. A false PASS is a worse failure than an honest no-check.
 - **A run file is never overwritten.** A re-run is a NEW file (new timestamp). History is the
   point.
+
+## Test plan coverage map (owed when the spec has a `## Test plan`)
+
+When the active spec carries a `## Test plan` matrix (`/kit:test-plan`), the proof of done
+owes a **coverage map**: a `## Test plan coverage` section, in the flat `<slug>.md` or in any
+file of the `<slug>/` directory layout, mapping **each matrix row** to the run that exercised
+it, or an explicit skip reason:
+
+```markdown
+## Test plan coverage
+| Row | Run / skip reason |
+|---|---|
+| 1 | R1 (runs/2026-08-10-0912.md) |
+| 2 | R2, negative control |
+| 3 | skipped: environment-only case, covered by row 1's revert leg |
+```
+
+`Row` is the matrix row's `#` cell; when the matrix has no numeric `#` column (the older
+`| Category | Case | How |` dialect), it is the row's ordinal, counted top to bottom. A skip
+is honest, not a loophole: name the reason, the same rule as the exempt marker above.
+
+The ship-gate **WARNS, never blocks** (detect-not-dictate) when the spec has a test plan but
+no proof doc for the slug carries the map, or the map leaves matrix rows unmapped. Check by
+hand with `bash lib/gate/proof-gate.sh coverage <spec> <proof.md ...>` (`OK` / `NO-MAP` /
+`UNMAPPED: <rows>`). A spec with no `## Test plan` owes nothing new.
 
 ## Who writes it
 

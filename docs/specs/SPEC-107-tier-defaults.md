@@ -31,7 +31,9 @@ hard-reasoning escape hatch , expressed consistently on all three AUTHORING surf
 1. **execute.md 2b:** workers dispatch at `sonnet` by default. The active spec's optional bare
    `Model:` header is the hard-reasoning escape hatch: a spec carrying `Model: opus` dispatches
    its workers on opus; absent, workers dispatch sonnet. Verifiers keep their own frontmatter
-   tiers (unchanged). A fable-tier session STILL dispatches workers at sonnet , the cheap-first
+   tiers (unchanged). **Superseded by SPEC-244 for verifiers:** a spec carrying `Model: opus` now
+   dispatches its verifiers on opus too, and `recheck-verifier` pins opus in frontmatter.
+   A fable-tier session STILL dispatches workers at sonnet , the cheap-first
    default is a stated policy that applies regardless of session tier, not a silent down-tier
    (consistent with SPEC-078's "an explicit tier override is intentional"). If the dispatch
    surface cannot pass a model override, omit it and note that (the SPEC-078 / review-team
@@ -46,7 +48,7 @@ hard-reasoning escape hatch , expressed consistently on all three AUTHORING surf
 
 **Write-time default, read-time honored (the honest scope of "one stance").** The sonnet
 default is applied at AUTHORING time: surfaces 2+3 bake `Model: sonnet` INTO each goal file.
-The existing dispatch reader `_route()` (lib/orchestrate.sh:396-403) then reads that explicit
+The existing dispatch reader `_route()` (lib/queue/orchestrate.sh:396-403) then reads that explicit
 line and dispatches `--model sonnet` , this is the genuine "default applied at dispatch" (proven
 by the existing test-orchestrate fixture, below), NOT a re-encoded rule in a test. `_route()`
 itself is UNCHANGED: its absent->inherit fallback is exactly the "deliberate OMIT = inherit"
@@ -72,7 +74,7 @@ bash tests/test-meta.sh          # green incl. the new tier-defaults surface blo
 bash tests/test-meta-agent.sh    # Mode B stance rewrite does not break the meta-agent suite
 
 # Surface 2 (dotfiles half, LOCAL proof only , path absent in kit CI):
-grep -qE '^Model: sonnet' ~/workspace/tieubao/dotfiles/home/dot_claude/skills/plan-for-mega-goal/references/subgoal-template.md
+grep -qE '^Model: sonnet' ~/workspace/<owner>/dotfiles/home/dot_claude/skills/plan-for-mega-goal/references/subgoal-template.md
 ```
 
 ## After state

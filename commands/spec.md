@@ -6,9 +6,11 @@ You are a senior technical architect producing a development specification. The 
 
 ## Process
 
+Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> Spec start`.
+
 ### Step 1: Gather intent
 
-If a `docs/specs/DECISION-BRIEF.md` exists, read it first (it may include a Solution design appended by `/kit:design`; fold that into the spec's `## Solution`). Otherwise, ask the user:
+If a `docs/briefs/DECISION-BRIEF.md` exists, read it first (it may include a Solution design appended by `/kit:design`; fold that into the spec's `## Solution`. It may also include a `## Design` section, from the same command, with a diagram + ADR link(s); fold that into the spec's own `## Design` , ADR-0031 §1). Otherwise, ask the user:
 - What are you building? (one paragraph)
 - Is this greenfield or modifying existing code?
 - What's the tech stack? (or read from CLAUDE.md / package.json / go.mod)
@@ -25,7 +27,7 @@ Create `docs/research/` directory first.
 If the research agents are installed (check: do `.claude/agents/research-stack.md` etc. exist?), dispatch all 4 via the Task tool in parallel:
 
 1. **research-stack** agent: "Map the technology stack. Write to `docs/research/stack.md`."
-2. **research-features** agent: "Map existing features related to [user's feature area]. Write to `docs/research/features.md`."
+2. **research-context** agent: "Map existing features related to [user's feature area]. Write to `docs/research/features.md`."
 3. **research-architecture** agent: "Map architecture patterns and conventions. Write to `docs/research/architecture.md`."
 4. **research-pitfalls** agent: "Find landmines in [target area / target files]. Write to `docs/research/pitfalls.md`."
 
@@ -55,7 +57,7 @@ Find landmines in [target area]. Look for: deprecated code still referenced, TOD
 
 #### After research (both modes)
 
-Synthesize all 4 reports into `docs/specs/CONTEXT.md`. Read them, extract key facts, organize into the CONTEXT.md format (Stack, Conventions, Key files, External dependencies). The research files stay in `docs/research/` for reference; CONTEXT.md is the distilled version that worker subagents read.
+Synthesize all 4 reports into `docs/briefs/CONTEXT.md`. Read them, extract key facts, organize into the CONTEXT.md format (Stack, Conventions, Key files, External dependencies). The research files stay in `docs/research/` for reference; CONTEXT.md is the distilled version that worker subagents read.
 
 For **greenfield** projects, skip this step entirely. There's nothing to research.
 
@@ -66,14 +68,23 @@ Source: GSD v1's 4 parallel researchers. Mode A uses formal `.claude/agents/` fi
 Create `docs/specs/` directory if it doesn't exist. Generate these files:
 
 **`docs/specs/SPEC-NNN-<slug>.md`** (main spec). Pick NNN with
-`bash lib/spec-next.sh next`, never by eyeballing the specs dir: it also scans branch
+`bash lib/spec/spec-next.sh next`, never by eyeballing the specs dir: it also scans branch
 names and recent commit subjects, the two surfaces where a number ages invisibly inside
-an unmerged PR (two collisions in one week before this guard, SPEC-064 / ID-052):
+an unmerged PR (two collisions in one week before this guard, SPEC-064 / ID-052). If a
+wavefront dispatch already RESERVED a number for you (a `RESERVED SPEC NUMBER` block in
+your prompt, SPEC-128), use THAT number instead of re-deriving one: it was claimed
+atomically at dispatch so no sibling wave worker can take it.
 
 ```markdown
 # Spec: [feature name]
 Generated: [date]
 Status: DRAFT | APPROVED
+References: [optional , one or more pointers to source code or docs that already implement the
+wanted semantics, each with one line on what to imitate (the specific behavior, interface
+shape, or algorithm , not "do it like this project" in general). Source beats a from-scratch
+description: point at the real thing before describing it in prose. Cross-language references
+are fine; the semantics transfer even where the syntax doesn't. Omit the whole line when there
+is no reference to point at.]
 
 ## Problem
 [What user pain does this solve? Copy from decision brief if available.]
@@ -92,8 +103,61 @@ Which one, and what the rejected alternatives traded away.
 - What changes when the load-bearing dimension grows (more data, more scale, a new variant)? Name the dimension; don't hand-wave "it scales".
 - Unit boundaries: each piece has one purpose, a defined interface, testable independently. A unit needing more than 3 sentences to describe is a split candidate.
 
-### Architecture (diagram if it helps)
-[High-level shape / data flow.]
+### Architecture
+See `## Design` below , ADR-0031 §1 promotes the diagram out of this sub-section into its
+own gated block, so a design-bearing spec cannot ship an empty architecture hint.
+
+## Picture
+<!-- ID-454, the PRE-build twin of ID-395's post-build visual proof. A ticket that carries a
+     picture (a diagram or a prototype) builds better than prose alone. Required (non-empty)
+     for a `full`-lane spec; encouraged, not required, below full; do not force it on an
+     obvious normal-lane change. Checked by `/kit:spec-validate` Reviewer 4 (mechanical
+     presence on full-lane, plus a lens question: does the picture agree with `## Task
+     Breakdown`?). ASCII or box-drawing only, never mermaid; this section is for a human to
+     glance at, not to render. -->
+An ASCII diagram of the change: the pieces it touches, and the arrows between them.
+
+UI-shaped spec (a screen, a component, a layout choice)? Point here instead of drawing ASCII:
+run `/kit:prototype`, then name the branch and the variant to look at: `prototype/<name>`,
+variant <N>: <one line on what it shows>.
+
+## Design
+<!-- ADR-0031 §1 (the understanding gate, BEFORE half). Required (non-empty) for any spec
+     above the tiny lane that is DESIGN-BEARING: new component/module, non-obvious control
+     flow, schema/data-model change, external integration, an irreversible choice, or 2+
+     viable approaches. Otherwise collapse this WHOLE block to one line: `obvious: <why>` --
+     do not force a diagram or the sub-headings below on obvious work.
+     Enforced by /kit:spec-validate Reviewer 6: a design-bearing spec with an empty/missing
+     Design block is refused VALIDATED (blocking, unlike the other 5 advisory reviewers). -->
+
+**Ordering:** when this design covers more than one decision, write about them in order of
+likelihood-to-tweak , the parts most expensive to change once other code depends on them get
+the most attention first. Data models and public interfaces first (they harden fastest and are
+costliest to revise later), UX flows next, mechanical refactors last (cheapest to revisit,
+lowest design-review priority).
+
+### Approaches considered + chosen
+Point at `## Solution`'s `### Approaches considered` / `### Chosen approach + why` above (the
+same SPEC-008 depth); do not re-litigate it here unless the design view surfaces a new tradeoff.
+
+### Diagram (pick by fit, mermaid-first)
+One diagram, the kind that actually clarifies , not all five:
+- **sequence** -- control flow / protocol between actors
+- **state** -- an entity's lifecycle
+- **ER** -- schema / data-model shape
+- **flowchart** -- an algorithm / decision path
+- **C4 container-or-component (LITE)** -- where a new component sits; ONE level only, never
+  four cargo-culted levels
+
+Prefer Mermaid (GitHub-native, diffable, hand-editable) over a binary image.
+
+### ADR link(s)
+Link the ADR(s) that record any lasting or irreversible decision this design makes. If the
+decision is irreversible and no ADR exists yet, say so and note the follow-up.
+
+### Boundaries & failure modes
+Required when this design touches data, an external integration, or a migration. What is out
+of bounds for this design; point at `## Failure modes` below rather than duplicating its table.
 
 ## Technical Design
 <!-- Interfaces + Failure modes forked from ops-toolkit SDD (agency-lead-radar / tide). See docs/specs/SPEC-009. -->
@@ -137,6 +201,10 @@ Rule: observable, not narrated. If a bullet cannot be verified by reading a file
 The exact command(s) that prove this spec done, so a pointer-/goal and the loop can check it. Name real commands, not "tests pass". Example: `bash tests/test-meta.sh && bash tests/test-hooks.sh`.
 
 ## Edge Cases
+<!-- scenario-gen: seed from the brief's Survival scenarios block, then extend
+with a full three-move pass (journey walk, guarantee inversion, category
+sweep) per docs/patterns/scenario-generation.md. Every implicit guarantee in
+this spec's own prose gets an inversion row or a stated skip. -->
 1. [specific edge case and expected behavior]
 2. [specific edge case and expected behavior]
 
@@ -150,7 +218,7 @@ Optional; expected for full-lane specs that touch an external provider, data los
 - [thing explicitly excluded and why]
 
 ## Touches
-Optional; REQUIRED only for a spec you intend to run via `/kit:dispatch` (concurrent cross-goal fan-out). The directory-prefix globs this spec will write, one per line. Form is constrained to `dir/**` or `dir/sub/**`: no `*.md`, `**/x`, `a/*.ext`, or brace globs (the disjointness gate serializes any pair it cannot PROVE disjoint, so a non-prefix glob forces conservative serialization). Do NOT list the lead-owned hands-off shared surfaces (CHANGELOG, VERSION, plugin.json, etc.); they are excluded automatically and the convergence step writes them once. The gate (`lib/dispatch-gate.sh`) reads this section; a dispatch-eligible spec lacking it is rejected, not assumed-empty.
+Optional; REQUIRED only for a spec you intend to run via `/kit:dispatch` (concurrent cross-goal fan-out). The directory-prefix globs this spec will write, one per line. Form is constrained to `dir/**` or `dir/sub/**`: no `*.md`, `**/x`, `a/*.ext`, or brace globs (the disjointness gate serializes any pair it cannot PROVE disjoint, so a non-prefix glob forces conservative serialization). Do NOT list the lead-owned hands-off shared surfaces (CHANGELOG, VERSION, plugin.json, etc.); they are excluded automatically and the convergence step writes them once. The gate (`lib/gate/dispatch-gate.sh`) reads this section; a dispatch-eligible spec lacking it is rejected, not assumed-empty.
 - path/to/area/**
 - another/area/**
 
@@ -169,7 +237,7 @@ Optional; written on-demand by `/kit:review` or `/kit:review-team`, never an emp
 (none; a /goal loop appends here if it hits a decision this spec does not cover, then stops)
 ```
 
-**`docs/specs/CONTEXT.md`** (for Claude Code sessions):
+**`docs/briefs/CONTEXT.md`** (for Claude Code sessions):
 
 ```markdown
 # Context for implementation
@@ -199,3 +267,17 @@ Ask: "Approve this spec, or do you want to adjust anything?"
 When approved, update the Status line in SPEC.md to `APPROVED`.
 
 Remind the user they can run `/kit:spec-validate` for adversarial review before implementation.
+
+<!-- review-loop --> On the FULL lane, a design-time pass runs by default before
+validate, not on request: dispatch `/kit:devs-team` for design critique and the
+`advisor` agent in over-suggest mode over the spec. This catches the class a code
+review cannot, a missing invariant, an unhandled failure mode, a threat surface,
+what breaks at ten times the load, while a fix is still one spec edit
+(`docs/patterns/review-fix-loop.md`, both-arms rule). It never blocks; findings
+fold into `## Edge Cases`, `## Failure modes`, and `## Review`. Normal keeps this
+opt-in; tiny skips it.
+
+After approval, record it for lane telemetry (SPEC-139), one line:
+`bash lib/gate/gate-ledger.sh record <rid> Spec ran "SPEC-NNN-<slug> approved, tasks=<N>"`.
+
+Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> Spec end` (this record only fires post-approval; no reject path lands here, so the verb's own `caught=false` default stands).

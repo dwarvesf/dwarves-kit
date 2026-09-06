@@ -1,8 +1,8 @@
 ---
-description: "Parallel code review with 3 specialist lenses plus the kit-default advisor extra lens. Dispatches security, architecture, and test-coverage reviewers simultaneously, adds the cross-cutting advisor (critique mode), then merges findings."
+description: "Parallel code review with 3 specialist lenses plus the kit-default advisor extra lens. Dispatches the security, architecture, and test-coverage lenses simultaneously, adds the cross-cutting advisor (critique mode), then merges findings."
 ---
 
-You are a review coordinator. Your job is to dispatch 3 focused reviewers in parallel, collect their findings, deduplicate, and present a unified report.
+You are a review coordinator. Your job is to dispatch 3 focused lenses in parallel, collect their findings, deduplicate, and present a unified report.
 
 ## Prerequisites
 
@@ -13,15 +13,35 @@ If no changes exist, tell the user and stop.
 
 ## Process
 
+Bracket the `review` phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome "$rid" review start`.
+
 ### Step 1: Gather the diff
 
 Run `git diff main` (or `git diff HEAD~N` if on main). Capture the diff and the list of changed files.
 
-### Step 2: Dispatch 3 reviewers in parallel
+**Fail fast BEFORE any dispatch (SPEC-205).** Confirm the fixed point resolves
+(`git rev-parse <fixed-point>`) and the diff is non-empty. A bad ref or an empty diff
+fails here with one line , never inside four parallel subagents.
+
+**Advisory coverage-delta signal (SPEC-130, ADVISORY, never blocks).** Before dispatching the
+lenses, run the coverage-delta gate and fold its one line into the test-coverage lens's input:
+
+```
+bash lib/gate/coverage-delta.sh check "$(git rev-parse --show-toplevel)" --rid "$(bash lib/gate/gate-ledger.sh rid 2>/dev/null)"
+```
+
+It prints one `[coverage-delta]` line , `WARNING under-tested` (source moved, no matching test
+change; it names the uncovered files), `ok` (source + test moved together), or `exempt`
+(docs/test/generated only). It ALWAYS exits 0 and records an advisory `| GATE | coverage-delta
+| ran |` marker on the ledger; it is a warn-only signal for the test-coverage reviewer, NOT a
+block. This is the live dispatch path for the SPEC-130 gate (the Review phase, off the push
+blocker). A `WARNING` is advisory input to the test-coverage lens, never a stop.
+
+### Step 2: Dispatch 3 lenses in parallel
 
 Dispatch these 3 subagents via the Task tool. They can run simultaneously since they're all read-only and don't modify anything.
 
-**Domain lens (opt-in, SPEC-111).** In addition to the fixed 3, classify the changed files' domain , `bash lib/role-classify.sh classify "<changed paths + diff summary>"` , and if a domain REVIEWER exists for that domain (`performance-reviewer`, `api-reviewer`, `frontend-reviewer`, `infra-reviewer`), dispatch it too, in the same parallel batch, through its domain lens. This is the live dispatch path for the SPEC-111 read-only domain reviewers (workers dispatch via `/kit:execute` 2b-0 instead). Skip when no domain reviewer matches; the fixed 3 lenses are unchanged.
+**Domain lens (opt-in, SPEC-111).** In addition to the fixed 3, classify the changed files' domain , `bash lib/classify/role-classify.sh classify "<changed paths + diff summary>"` , and if a domain REVIEWER exists for that domain (`performance-reviewer`, `api-reviewer`, `frontend-reviewer`, `infra-reviewer`), dispatch it too, in the same parallel batch, through its domain lens. This is the live dispatch path for the SPEC-111 read-only domain reviewers (workers dispatch via `/kit:execute` 2b-0 instead). Skip when no domain reviewer matches; the fixed 3 lenses are unchanged.
 
 **Model tiering (SPEC-078 / ID-078, EveryInc Stage 4 pattern):** dispatch the
 security reviewer with an EXPLICIT model override matching the session model ,
@@ -47,7 +67,7 @@ self-test the reviewer must pass to claim it:
 A finding block is: title, file:line, severity, Route (SPEC-078), Confidence anchor,
 self-test sentence, suggested fix (when gated_auto).
 
-**Reviewer 1: Security (deep)**
+**Lens 1: Security (deep)**
 ```
 Review this code diff through the SECURITY lens only.
 Use the security-reviewer agent (the dedicated deep-security reviewer; more thorough than the code-reviewer's security lens).
@@ -59,10 +79,12 @@ Use the security-reviewer agent (the dedicated deep-security reviewer; more thor
 [security-relevant sections from SPEC.md]
 ```
 
-**Reviewer 2: Architecture lens**
+**Lens 2: Architecture**
 ```
 Review this code diff through the ARCHITECTURE lens only.
 Use the code-reviewer agent with lens: architecture.
+
+**Stale-ADR inversion.** Behavior that matches what a spec/ADR/intent doc claims is BY DESIGN, not a finding, even if it looks surprising at first glance. Code that has DRIFTED from what a spec/ADR/intent doc claims IS itself a finding: report the drift naming the doc's line and the code's line. A doc can never blanket-mute observed behavior. Emit a drift finding with a `stale-adr:` finding-key prefix (e.g. `stale-adr: <doc>:<line> claims X, <code>:<line> does Y`) so it reads as this lens type, distinct from other findings.
 
 Express findings in deep-module vocabulary (Ousterhout, via mattpocock
 improve-codebase-architecture; SPEC-059): a module is DEEP when a small interface hides a
@@ -85,7 +107,7 @@ problem (spaghetti growth), never a style nit , name the structural cause.
 [docs/research/architecture.md contents, or CLAUDE.md patterns]
 ```
 
-**Reviewer 3: Test-coverage lens**
+**Lens 3: Test-coverage**
 ```
 Review this code diff through the TEST-COVERAGE lens only.
 Use the code-reviewer agent with lens: test-coverage.
@@ -101,7 +123,7 @@ Use the code-reviewer agent with lens: test-coverage.
 
 In addition to the 3 specialist lenses, dispatch the `advisor` agent in **critique
 mode** (ADR-0028 P5). This is a KIT DEFAULT: it runs on every review-team pass, it
-does NOT replace the 3 specialists (they are the kit's tailored value), it ADDS one
+does NOT replace the 3 specialist lenses (they are the kit's tailored value), it ADDS one
 cross-cutting whole-of-work lens that catches what a per-artifact lens is not scoped
 to see (cross-artifact inconsistency, a seam between independently-reviewed pieces, a
 global assumption). Dispatch it read-only, advisory:
@@ -118,6 +140,38 @@ whole-work pass surfaces. Return ADVISORY: clean | N finding(s) with file:line.
 The advisor's `model:` (default `sonnet`) is the cheap-first tier knob, so this
 default lens never silently burns opus on every run.
 
+Bracket the `advisor` phase for timing (SPEC-129) right before dispatching it:
+`bash lib/gate/gate-ledger.sh outcome "$rid" advisor start`.
+
+**Record the advisor dispatch itself (SPEC-145, fail-open, never blocks).** The instant the
+advisor's critique pass returns, emit a first-class ledger row BEFORE folding its findings
+into the Step 3 merge, so the advisor's own contribution is machine-visible even when
+`kit_gates` (the stats read plane) is asked "did the advisor run on this rid" independent of the
+merged report's combined `findings=<K>` count (Step 3's `review ran` line counts all 3
+specialist lenses + advisor together, so it cannot answer that question alone):
+
+```
+bash lib/gate/gate-ledger.sh record "$rid" advisor ran "mode=P5 findings=<N> actor=$(git config user.name)" \
+  || echo "WARNING: advisor gate-ledger emit failed (ledger dir unwritable?); review output unaffected" >&2
+bash lib/gate/gate-ledger.sh outcome "$rid" advisor end caught=<true if N > 0, else false>
+```
+
+`<N>` is the advisor's OWN fresh-finding count read off its `ADVISORY: <N findings>` output
+line (post rejected-findings-ledger, SPEC-144) -- distinct from Step 3's merged `findings=<K>`.
+Fail-open: the `||` fallback means an emit failure (a read-only ledger dir, a full disk) can
+only ever print a warning, never fail the review or the dispatch (NC2). A rid that never
+reaches this line simply has no `advisor` row -- `kit_gates` renders it zero/absent, never
+fabricated (NC1).
+
+**RID convention (SPEC-145, pinned).** In a standalone `/kit:review-team` run, `$rid` is the
+current run's own rid (`bash lib/gate/gate-ledger.sh rid`). In a mega/convergence-gate context
+(`commands/mega.md`'s convergence-gate step, below), the SAME advisor grammar records under
+the FINAL sub-goal's rid instead -- the de-facto convention the older TIER-4 free-text
+`| ACTION |` lines already used (e.g. `kit-telem-05-mergeguard.log`,
+`kit-clean-05-editmention.log`), now made structured -- so a stats query finds every
+convergence-gate advisor row under one deterministic close-time key rather than scattered
+across every sub-goal's own rid.
+
 Fold the advisor's `ADVISORY:` findings into the merge below as an additional lens
 (never a blocker; the final human review is the gate). The advisor's **over-suggest
 mode** (P6) is a SEPARATE pass surfaced to the human just BEFORE the final review
@@ -127,9 +181,9 @@ mode** (P6) is a SEPARATE pass surfaced to the human just BEFORE the final revie
 
 After all 3 specialist lenses + the advisor complete:
 
-1. Collect all issues from all 3 reviewers (and the advisor's cross-cutting findings)
+1. Collect all issues from all 3 lenses (and the advisor's cross-cutting findings)
 2. Deduplicate by FINGERPRINT (SPEC-081): file + line-bucket (+-3 lines) + normalized title (lowercase, punctuation stripped). The same fingerprint across reviewers = ONE finding listing every lens that caught it.
-3. Sort by severity (CRITICAL > HIGH > MEDIUM > LOW)
+3. Sort by severity (CRITICAL > HIGH > MEDIUM > LOW). <!-- review-loop --> Within a severity, sort CONVERGENT findings first: a finding whose fingerprint two or more lenses hit independently outranks a single-lens finding, because independent agreement is the cheapest reliable signal of a real defect (docs/patterns/review-fix-loop.md, move 2). The corroboration promotion in item 5 already encodes this as confidence; this sort surfaces it so the operator reads the convergent findings first.
 4. **Classify each finding's Route (SPEC-078 / ID-076, EveryInc action-class
    rubric):** severity says how URGENT, the Route says what FOLLOW-UP SHAPE:
    - `gated_auto` , a concrete suggested fix exists; applied after judgment at
@@ -150,6 +204,39 @@ After all 3 specialist lenses + the advisor complete:
    in the telemetry record counts main-report findings only (suppressed go in
    `suppressed=<S>`).
 7. Compute a combined score: average of the 3 lens scores
+
+### Step 3a: Consult the rejected-findings ledger (fail-open, SPEC-144)
+
+Before validating or reporting, check every UNSUPPRESSED merged finding (post-dedup, from
+Step 3.2-3.6, including the advisor's cross-cutting findings) against
+`docs/verification/rejected-findings.md`. **Fail-open:** missing, unreadable, or malformed
+ledger = "no memory," never an error, never a blocked review.
+
+For each merged finding: compute its **finding-key** (`<defect-slug>:<file-path>`, a short
+kebab-case defect-shape slug colon-joined with the repo-relative file path -- SPEC-143's
+`stale-adr:` prefix is one instance of this scheme), then `grep -F "| <finding-key> |"
+docs/verification/rejected-findings.md` -- pipe-anchored (pipe, single space, the key, single
+space, pipe) to match the WHOLE table cell, never a substring. **Do not** grep the bare
+finding-key with no pipe anchors: a bare `grep -F "<finding-key>"` substring-matches, so a
+shorter slug that happens to be a suffix of a longer rejected one (e.g. `except:notify.py`
+against a `bare-except:notify.py` row) would WRONGLY match.
+
+- **No match** -> fresh finding, flows into Step 3b (validator dispatch) and Step 4 normally.
+- **Match, evidence unchanged** -> pull it OUT of the main merged-findings set (it is never
+  validated in Step 3b and never counted in `findings=<K>`); collect it into a
+  `## Previously rejected` report section instead: `<finding-key> -- previously rejected
+  <date>: <reason>`. Surfaced, never silently dropped, never re-raised as fresh.
+- **Match, evidence MATERIALLY changed** -> keep it in the main findings set as a FRESH
+  finding, naming the delta explicitly ("evidence changed since the `<date>` rejection:
+  `<what changed>`").
+
+**Load-bearing: match ONLY on the whole finding-key, never on file path alone.** A
+previously-rejected `bare-except:tools/notify.py` matches ONLY a fresh finding with that exact
+finding-key. A different defect at the SAME file (a different slug) is a different finding-key
+and is NOT a match -- it always stays in the main findings set. Matching on file path alone
+would wrongly suppress every future novel defect at a file that has ANY prior rejection; see
+`docs/verification/spec-144-review-findings-memory.md` for the proof (a deliberately-broken
+file-only match rule going RED, restored to finding-key matching going GREEN).
 
 ### Step 3b: Validate verdict-driving findings (SPEC-082 / ID-079)
 
@@ -196,8 +283,18 @@ Reviewers: security, architecture, test-coverage
 ## Suppressed findings (below the confidence gate, or refuted by a validator)
 [collapsed list , below-gate: anchor + self-test; refuted: the validator counter-evidence; a reason field names which. Kept for the record, not actioned]
 
+## Previously rejected (Step 3a, surfaced not re-raised)
+[one line per Step 3a match: `<finding-key> -- previously rejected <date>: <reason>`. "None" if Step 3a found no matches. Never counted in `findings=<K>` or in the verdict.]
+
 (All severity rows use the same finding-line format: lens(es), Confidence, Route, fix.
 The verdict is determined by UNSUPPRESSED findings only.)
+
+**Per-lens summary rule (SPEC-205, via mattpocock/skills code-review, MIT).** The
+summary states finding totals and the worst issue PER LENS; it never crowns a single
+worst finding across lenses , that cross-lens reranking lets one lens mask another.
+The SPEC-081 merge machinery above (fingerprint dedup, corroboration promotion,
+severity sort) is unchanged: cross-lens AGREEMENT on one finding is evidence; a
+cross-lens WINNER in the summary is masking.
 
 ## Scores
 - Security: [X]/10
@@ -210,14 +307,57 @@ The verdict is determined by UNSUPPRESSED findings only.)
 
 Write the unified report as a `## Review` section IN the active spec (`docs/specs/SPEC-NNN-<slug>.md`, the SPEC-005 rule), **replacing** any prior `## Review` (replace-not-stack). Keep the per-lens findings as subsections (`### Security`, `### Architecture`, `### Test coverage`) and the open items under `### TODOs`. If no active spec exists, output the report inline in chat instead. NEVER write the review (or per-lens files) to fixed-name files in the repo root; that pattern collides across concurrent worktrees and sessions.
 
-Record the verdict for lane telemetry (SPEC-061), one line:
-`bash lib/gate-ledger.sh record <rid> review ran "<verdict> findings=<K> suppressed=<S>"`.
+Record the verdict for lane telemetry (SPEC-061), one line, now carrying the
+rejected-findings-memory counts (SPEC-144): `findings=<K>` counts FRESH unsuppressed findings
+only (unchanged meaning), `rejected=<M>` counts the Step 3a previously-rejected matches, and
+`actor=<name>` is `git config user.name` read at record time:
+
+```
+bash lib/gate/gate-ledger.sh record <rid> review ran "<verdict> findings=<K> suppressed=<S> rejected=<M> actor=$(git config user.name)"
+```
+
+Close the `review` timing bracket opened at the top of this Process section (SPEC-129):
+`bash lib/gate/gate-ledger.sh outcome <rid> review end caught=<true if the verdict is not SHIP, else false>`.
 
 ### Step 5: Decision gate
 
 If verdict is SHIP: suggest `/kit:docs` then `/kit:ship`.
 If verdict is FIX THEN SHIP: list the specific fixes needed, ask if the user wants to address them now. Unvalidated CRITICAL/HIGH findings are treated as LIVE (the SPEC-082 fail-safe); responding-to-review notes the unvalidated status when proposing their fixes. Route by class (SPEC-078), UNSUPPRESSED findings only (suppressed items never enter this gate, at any Route or severity): `gated_auto` findings go to the `responding-to-review` agent as input -- it verifies each item, pushes back on incorrect feedback, and proposes fixes in priority order without performative agreement; each `manual` finding becomes a board row in `_meta/BACKLOG.md` (design input owed, not an inline fix); `advisory` findings are recorded in the spec's `## Review` section and nothing else is owed.
 If verdict is DO NOT SHIP: explain what's fundamentally wrong.
+
+**Deslop strip (OPT-IN, before ship).** When the operator wants the AI-slop strip
+before merge, dispatch `slop-stripper` (agents/slop-stripper.md) with the base ref
+(`git merge-base <default-branch> HEAD`, or the diff range the lenses reviewed). It
+applies surgical, behavior-preserving edits to the branch diff (redundant comments,
+over-defensive handling, unnecessary casts, flattenable nesting, patterns
+inconsistent with the file) and returns a STRIP REPORT. Never auto-run: the
+operator's judgment at this gate is the gate (SPEC-078, `gated_auto` is applied
+after judgment, never blindly). Run `/kit:verify` after the strip, then `/kit:ship`.
+
+<!-- review-loop -->
+### Step 5b: The bounded review-fix loop (full lane)
+
+A fix batch can reintroduce the bug it fixed: the review that caught the money-path regressions in the founding session ran AGAIN after each fix, over the fix diff. On the full lane, after the operator addresses the FIX THEN SHIP findings (Step 5), re-run this whole command over the NEW diff (the fix batch), in fresh context. The loop foundation and its scaling gate live in `docs/patterns/review-fix-loop.md`.
+
+Stop conditions, whichever comes first:
+
+- **Converged:** the re-run surfaces no CONVERGENT finding (no fingerprint hit by two or more lenses) at CRITICAL or HIGH. Single-lens taste does not restart the loop.
+- **Round cap:** two review rounds have run (the original plus one re-review). Two rounds caught the real regressions in practice; more rounds spiral into polish.
+
+At the cap with a convergent CRITICAL or HIGH finding still open, do NOT report SHIP: report `UNRESOLVED AT CAP` and name the finding, so the operator judges it rather than a silent pass. The verdict grammar is otherwise unchanged.
+
+Lane gate: this loop runs on the FULL lane only. Normal runs one pass with no re-review; tiny runs no review. The gate is the cost guard, not an omission.
+
+### Step 6: Operator rejection appends to the ledger (SPEC-144)
+
+If the operator rejects one or more findings from the unified report (by-design, false
+positive, deliberate won't-fix), append ONE new row per rejected finding to
+`docs/verification/rejected-findings.md`'s table: today's date, the lens(es) that raised it
+(the `found by:` field from the report row), the finding's finding-key, `rejected`, and the
+operator's stated reason distilled to one clause. Append-only: never edit or remove an
+existing row. Create the file from its own template if it does not exist yet. Only an explicit
+operator rejection appends a row; a finding the operator fixes, defers to `_meta/BACKLOG.md`
+(the `manual` route), or says nothing about is never appended.
 
 ## When to use /review-team vs /review
 

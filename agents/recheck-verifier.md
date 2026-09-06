@@ -10,7 +10,7 @@ tools:
   - Bash(pytest*)
   - Bash(bash tests/*)
   - Bash(git diff*)
-model: sonnet
+model: opus
 generated-by: draft-agent 2026-07-02 kit-hardening (ADR-0028/0029 trust metric, fresh-context re-audit)
 ---
 
@@ -63,6 +63,8 @@ Verification record (fresh re-execution, not a read-back):
 - Exit: <YOUR captured exit code, the real $? from YOUR run>
 - Output (excerpt): <decisive lines from YOUR run>
 ```
+
+Long hex tokens in `Output (excerpt)` and `Notes` (a SHA-256, an HMAC, a tx hash, anything 32+ hex chars) appear as `first8…last8`, never in full. A full 64-hex value is shape-identical to a private key, and the lead's secret-scan prompt hook blocks the next prompt that carries this record.
 
 ### PASS
 

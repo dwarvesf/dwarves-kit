@@ -6,9 +6,11 @@ You are a UI-design loop coordinator. Your job is to write a structured UI brief
 
 This lane does NOT implement a renderer and does NOT store generated artifacts (they live downstream). It orchestrates two stations the kit already has access to (the external `frontend-design` skill, and `/kit:visual-team`) around a brief the kit owns.
 
+Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> "UI design" start`.
+
 ## Step 1: Write the `## UI design` brief (spec-first)
 
-Resolve the active spec the way `/kit:next` does (branch-aware, SPEC-005). Write/replace a `## UI design` section into the **active `docs/specs/SPEC-NNN-<slug>.md` if one exists, else `docs/specs/DECISION-BRIEF.md`** (else create the brief). If several specs match, ask the user which one; do not auto-pick. One `## UI design` per doc: if it exists, REPLACE it (heading to next `## ` or EOF); do not stack.
+Resolve the active spec the way `/kit:next` does (branch-aware, SPEC-005). Write/replace a `## UI design` section into the **active `docs/specs/SPEC-NNN-<slug>.md` if one exists, else `docs/briefs/DECISION-BRIEF.md`** (else create the brief). If several specs match, ask the user which one; do not auto-pick. One `## UI design` per doc: if it exists, REPLACE it (heading to next `## ` or EOF); do not stack.
 
 The brief feeds BOTH stations: the **Aesthetic direction** preamble is what `frontend-design` reads first; the rest is what `/kit:visual-team` measures against.
 
@@ -83,6 +85,13 @@ acceptance stays a `gate` in EVERY mode , taste ships past the human eyeball onl
 
 - **proof** (default, if unspecified): the current bar , real-surface flows + 2-3 captures + a11y.
   Phase B below runs as the plain bounded REVISE loop (cap 2).
+  **Resolution when the field is absent** (SPEC-187 / SG-03): the goal-file `Done-mode:` field
+  still wins outright when present; only when it is absent does the config layer's
+  `[mega].over_test` supply the fallback -- `bash lib/config/kit-config.sh` then
+  `kit_config_get mega.over_test` (project `.kit.toml` > kit-root `kit.toml`); `true` promotes
+  the default from **proof** to **over-test**, anything else (absent config, `false`) leaves
+  **proof** as the default above. A different-harness adopter who wants over-test rigor
+  everywhere sets this once instead of tagging every UI sub-goal file.
 - **over-test**: proof, PLUS a `/kit:test-plan` matrix + `/kit:verify` execution, PLUS a
   COVERAGE-DELTA row appended to the proof-of-done run-table , `ACs-covered / tests-added`,
   before-vs-after (what the over-test pass added over the proof floor).
@@ -124,6 +133,12 @@ the ACCEPTED fixes (the per-round approval Phase B already has) -> re-render -> 
   `Persona:` line into `visual-team`, so a supplied persona's 6th lens fires every quiescence round.
 - Terminate exactly as Phase B otherwise does on `SOLID` / `RECONSIDER` / a `frontend-design` error;
   the quiescence stop + cap 3 are the additional terminations. Final acceptance stays a `gate`.
+
+After the loop terminates (Phase A SOLID, or Phase B/quiescence's SOLID / RECONSIDER / cap), record
+it for lane telemetry (SPEC-139), one line:
+`bash lib/gate/gate-ledger.sh record <rid> "UI design" ran "<verdict> rounds=<N>"`.
+
+Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> "UI design" end caught=<true if the verdict is not SOLID, else false>`.
 
 ## Notes
 - Opt-in, report-only; never hard-gates `/kit:spec` or any build. The maintainer decides whether to proceed.

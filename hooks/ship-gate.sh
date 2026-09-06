@@ -71,7 +71,7 @@ _resolve_base() {
 # in bash-install mode CLAUDE_PLUGIN_ROOT is unset, and a consumer repo has no lib/, so a
 # $ROOT fallback fails open in every consumer. The stable install path fixes that; plugin
 # mode (CLAUDE_PLUGIN_ROOT set) is unchanged.
-PROOF="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/proof-ledger.sh"
+PROOF="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/proof-ledger.sh"
 # OPT-IN: engage only in a repo that adopted the proof-of-done convention. A repo with
 # no docs/verification/README.md never gets gated (the gate is for kit-adopting repos,
 # not every repo the user touches).
@@ -88,6 +88,15 @@ if [ -f "$PROOF" ] && [ -f "$ROOT/docs/verification/README.md" ]; then
       exit 2
     fi
   fi
+  # delivery-ratio advisory (ID-277 delivery-audit fix; NEVER blocks): surface a proof-heavy
+  # branch -- lots of proof-of-done/verification/spec lines wrapped around a near-zero real
+  # change -- so a reviewer can spot-check delivery vs the sub-goal's claim. Heuristic with real
+  # false positives (a docs sub-goal is proof-heavy by design; a 1-line fix can be load-bearing),
+  # so it is a NUDGE, never a gate: fires only on THIN-WARN/NOTICE, silent on OK.
+  if [ -n "${BASE:-}" ] && [ "${BASE:-}" != "${HEADSHA:-}" ]; then
+    DR=$(bash "$PROOF" delivery-ratio "$ROOT" "$BASE" 2>/dev/null || true)
+    case "$DR" in *THIN-WARN*|*NOTICE*) echo "[advisory] delivery-ratio: $DR" >&2 ;; esac
+  fi
 fi
 
 # SPEC-069 advisory (never blocks), relocated ABOVE the spec check (SPEC-071 / ID-063):
@@ -97,6 +106,29 @@ if [ -f "$ROOT/_meta/BACKLOG.md" ] && ! grep -E '^\|' "$ROOT/_meta/BACKLOG.md" 2
   echo "[advisory] branch slug '$SLUG' appears nowhere in _meta/BACKLOG.md; if this is real work, give it a board row (SPEC-069)" >&2
 fi
 
+# Doc-projection gate (kit repo only): the drift class that shipped twice
+# (ID-467, ID-639) is an agent/command landing without its MANUAL/architecture
+# rows. When THIS push touches a projection surface, run the fast grep subset
+# (lib/gate/doc-projection-check.sh, ~0.1s; the slow FEATURES regen stays in
+# the full suite). Kit repo only by the file-existence scoping (a consumer repo
+# has neither file). Escape hatch: DWARVES_KIT_SKIP_DOC_PROJECTION=1.
+if [ -f "$ROOT/lib/gate/doc-projection-check.sh" ] && [ -f "$ROOT/tests/test-meta.sh" ] \
+   && [ "${DWARVES_KIT_SKIP_DOC_PROJECTION:-0}" != "1" ]; then
+  DPBASE=$(git -C "$ROOT" merge-base HEAD "$(_resolve_base)" 2>/dev/null || true)
+  if [ -n "$DPBASE" ] && git -C "$ROOT" diff --name-only "$DPBASE" HEAD 2>/dev/null \
+       | grep -qE '^(agents/|commands/|AGENTS\.md$|docs/(MANUAL|architecture|WORKFLOW)\.md$)'; then
+    if ! DPMSG=$(bash "$ROOT/lib/gate/doc-projection-check.sh" "$ROOT" 2>&1); then
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | doc-projection | $SLUG" >> "${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}/ship-gate.log" 2>/dev/null || true
+      {
+        echo "BLOCKED: doc-projection drift. This push touches a projection surface and the derived doc rows are out of sync:"
+        printf '%s\n' "$DPMSG"
+        echo "Fix the named rows (or run 'bash tests/test-meta.sh' for the full picture). Escape: DWARVES_KIT_SKIP_DOC_PROJECTION=1."
+      } >&2
+      exit 2
+    fi
+  fi
+fi
+
 # SPEC-071 / ID-062 advisory (never blocks): a run that recorded real build work but
 # ships no committable verification record dies with the session (the run ledger is
 # gitignored by design). The proof-gate BLOCKS behavioral diffs in adopted repos; this
@@ -104,7 +136,7 @@ fi
 # comes from the ledger's own START line, never the spec; base is computed locally.
 # Placed deliberately AFTER the proof block: in adopted repos a behavioral diff already
 # hard-BLOCKS above; this covers only the proof-gate's fail-open seams.
-LEDGER62="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate-ledger.sh"
+LEDGER62="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.sh"
 if [ -f "$LEDGER62" ]; then
   RLED=$(bash "$LEDGER62" show "$SLUG" 2>/dev/null || true)
   # RLANE derived from START unconditionally (review: descent must not depend on the
@@ -130,13 +162,32 @@ if [ -f "$LEDGER62" ] && [ -n "${RLANE:-}" ]; then
   DOUT=$(bash "$LEDGER62" descent "$SLUG" "$RLANE" 2>/dev/null || true)
   DN=$(printf '%s' "$DOUT" | grep -c '^DESCENT:' || true)
   if [ "${DN:-0}" -gt 0 ] 2>/dev/null; then
-    echo "[advisory] run '$SLUG': $DN descent violation(s), phases recorded before an earlier plan phase disposed; see: bash <kit>/lib/gate-ledger.sh descent $SLUG $RLANE (SPEC-076)" >&2
+    echo "[advisory] run '$SLUG': $DN descent violation(s), phases recorded before an earlier plan phase disposed; see: bash <kit>/lib/gate/gate-ledger.sh descent $SLUG $RLANE (SPEC-076)" >&2
   fi
 fi
 
 # Resolve the spec for this slug; fail open if there is no spec-driven run.
 SPEC=$(ls "$ROOT"/docs/specs/SPEC-*-"$SLUG".md 2>/dev/null | head -1 || true)
 [ -n "$SPEC" ] || exit 0
+
+# ID-466 advisory (never blocks): the spec carries a ## Test plan, so the proof-of-done owes
+# a ## Test plan coverage map -- each matrix row mapped to the run that exercised it, or an
+# explicit skip reason (shape: docs/verification/README.md "Test plan coverage map"). WARNS
+# on a missing map or unmapped rows; no test plan in the spec = no new requirement.
+PGATE="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/proof-gate.sh"
+if [ -f "$PGATE" ] && grep -qE '^## Test plan[[:space:]]*$' "$SPEC" 2>/dev/null; then
+  # repo-root proof homes for this slug (flat file, dir layout, runs/); co-located
+  # tools/*/docs/proof-of-done.md has no slug linkage, deliberately not scanned.
+  PFILES=$(ls "$ROOT/docs/verification/$SLUG.md" "$ROOT/docs/verification/$SLUG"/*.md \
+              "$ROOT/docs/verification/$SLUG"/runs/*.md 2>/dev/null || true)
+  # shellcheck disable=SC2086  # PFILES is a newline list of repo paths, splitting intended
+  COV=$(bash "$PGATE" coverage "$SPEC" $PFILES 2>/dev/null || true)
+  case "$COV" in
+    NO-MAP*)   echo "[advisory] test-plan coverage: spec '$SLUG' has a ## Test plan ($COV) but no proof doc for the slug carries a '## Test plan coverage' map; map each matrix row to its run or an explicit skip reason (docs/verification/README.md)" >&2 ;;
+    UNMAPPED*) echo "[advisory] test-plan coverage: proof map for '$SLUG' leaves test-plan matrix rows unmapped ($COV); map each row to a run or an explicit skip reason" >&2 ;;
+  esac
+fi
+
 LANE=$(grep -m1 -iE '^Lane:' "$SPEC" 2>/dev/null | sed -E 's/^[Ll]ane:[[:space:]]*//; s/[[:space:]].*$//' || true)
 if [ -z "$LANE" ]; then
   # Spec exists but declares no lane. In an ADOPTED repo (proof marker present) this is a gap,
@@ -149,17 +200,26 @@ if [ -z "$LANE" ]; then
     {
       echo "BLOCKED: ship-gate. Spec '$SLUG' has no 'Lane:' header, so its required gates cannot be checked."
       echo "Add a lane to $SPEC (e.g. 'Lane: full'). Classify with:"
-      echo "  bash \"${CLAUDE_PLUGIN_ROOT:-\$HOME/.claude/dwarves-kit}/lib/lane-classify.sh\" classify \"<task>\""
+      echo "  bash \"${CLAUDE_PLUGIN_ROOT:-\$HOME/.claude/dwarves-kit}/lib/classify/lane-classify.sh\" classify \"<task>\""
     } >&2
     exit 2
   fi
   exit 0
 fi
 
-LEDGER="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate-ledger.sh"
+LEDGER="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.sh"
 [ -f "$LEDGER" ] || exit 0
 
+# SPEC-129: bracket the ship gate with an OUTCOME emit (caught= + START/END timing). This is
+# the live invocation path for the additive OUTCOME marker. It is BEST-EFFORT and writes ONLY
+# to the rid ledger, so it can never change this hook's fail-open contract, exit code, or
+# operator output. caught=true when the check BLOCKS (it caught a missing-gate defect),
+# caught=false on a clean pass. The `outcome` marker keys on $2=="OUTCOME"; check()/_rows()/
+# the ship-gate's own read all ignore it (they key on $2=="GATE").
+bash "$LEDGER" outcome "$SLUG" ship start >/dev/null 2>&1 || true
+
 if ! GAPS=$(bash "$LEDGER" check "$LANE" "$SLUG" 2>&1); then
+  bash "$LEDGER" outcome "$SLUG" ship end caught=true >/dev/null 2>&1 || true
   LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
   mkdir -p "$LOG_DIR" 2>/dev/null || true
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | ship-gate | $SLUG ($LANE)" >> "$LOG_DIR/ship-gate.log" 2>/dev/null || true
@@ -171,4 +231,5 @@ if ! GAPS=$(bash "$LEDGER" check "$LANE" "$SLUG" 2>&1); then
   } >&2
   exit 2
 fi
+bash "$LEDGER" outcome "$SLUG" ship end caught=false >/dev/null 2>&1 || true
 exit 0

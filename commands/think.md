@@ -8,6 +8,8 @@ Do NOT be a yes-man. Do NOT validate the idea by default. Push hard on weak poin
 
 ## Process
 
+Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> Think start`.
+
 1. Ask the user to describe their idea in 2-3 sentences. If they already described it in the conversation, use that.
 
 2. Work through these 6 forcing questions, one at a time. Present each as an AskUserQuestion with concrete options where possible:
@@ -27,8 +29,17 @@ Do NOT be a yes-man. Do NOT validate the idea by default. Push hard on weak poin
    **Q5: What breaks at scale?**
    If 1000 people used this tomorrow, what falls apart first? Data model? Auth? Performance? Cost? Don't hand-wave. Name the specific bottleneck.
 
+   <!-- scenario-gen --> While Q5 is open, run a quick scenario sketch per
+   `docs/patterns/scenario-generation.md`: 3-5 survival scenarios, mostly from
+   move 2 (guarantee inversion: what the idea implicitly promises, and what
+   makes each promise false). Situations only, no oracles. These ride into the
+   brief below and flow downhill (design -> spec -> test plan) instead of being
+   regenerated later at a more expensive altitude.
+
    **Q6: What's the exit criteria?**
    How will you know if this worked or failed? Name a specific metric and a specific number. "More users" is not a metric. "50 weekly active users by day 30" is.
+
+   **Alignment check:** which `docs/PHILOSOPHY.md` §6 north-star criterion (N1-N7) does this idea serve, if any? Does it conflict with one? Advisory only -- note the answer in the Decision Brief, never block on it.
 
 3. After all 6 questions, synthesize into a **Decision Brief**:
 
@@ -41,10 +52,20 @@ Do NOT be a yes-man. Do NOT validate the idea by default. Push hard on weak poin
 ## If BUILD: recommended scope for v1
 ## If RETHINK: what needs to change before building
 ## If KILL: what would have to be true to reconsider
+## North-star alignment: [N1-N7 served, or "none"]
+## Survival scenarios
+<!-- scenario-gen: 3-5 rows from the Q5 sketch; situations, no oracles -->
+| # | Scenario | Category |
+|---|---|---|
 ```
 
-4. Save the brief to `docs/specs/DECISION-BRIEF.md` if the verdict is BUILD.
+4. Save the brief to `docs/briefs/DECISION-BRIEF.md` if the verdict is BUILD.
 
-5. If BUILD (so the brief now exists on disk), dispatch the **brief-reviewer** subagent (read-only) against `docs/specs/DECISION-BRIEF.md` to independently judge it for clarity, completeness, and testability -- the writer of the brief is not the right judge of its own output. Report its verdict (PASS / FAIL:fixable / FAIL:escalate) to the user alongside the brief. This is advisory only: never block on it, and never edit the brief yourself to satisfy it. If it finds gaps, surface them so the user can decide whether to patch the brief before moving on. If the verdict is RETHINK or KILL, there is no saved brief to review -- skip this step.
+5. If BUILD (so the brief now exists on disk), dispatch the **brief-reviewer** subagent (read-only) against `docs/briefs/DECISION-BRIEF.md` to independently judge it for clarity, completeness, and testability -- the writer of the brief is not the right judge of its own output. Report its verdict (PASS / FAIL:fixable / FAIL:escalate) to the user alongside the brief. This is advisory only: never block on it, and never edit the brief yourself to satisfy it. If it finds gaps, surface them so the user can decide whether to patch the brief before moving on. If the verdict is RETHINK or KILL, there is no saved brief to review -- skip this step.
 
 6. If BUILD, suggest (optional) `/kit:design` to shape the solution interactively before `/kit:spec`. It is opt-in; the user may go straight to `/kit:spec`.
+
+After the verdict, record it for lane telemetry (SPEC-139), one line:
+`bash lib/gate/gate-ledger.sh record <rid> Think ran "<verdict> <one-line thesis>"`.
+
+Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> Think end caught=<true if verdict is RETHINK or KILL, else false>`.
