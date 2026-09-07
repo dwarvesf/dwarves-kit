@@ -37,7 +37,7 @@ assert_exit() {
 assert_output_contains() {
   local NAME="$1" EXPECTED="$2" ACTUAL="$3"
   TOTAL=$((TOTAL + 1))
-  if echo "$ACTUAL" | grep -q "$EXPECTED"; then
+  if { trap '' PIPE; echo "$ACTUAL" 2>/dev/null || :; } | grep -q "$EXPECTED"; then
     echo -e "  ${GREEN}PASS${NC} $NAME"
     PASS=$((PASS + 1))
   else
@@ -49,7 +49,7 @@ assert_output_contains() {
 assert_output_not_contains() {
   local NAME="$1" UNEXPECTED="$2" ACTUAL="$3"
   TOTAL=$((TOTAL + 1))
-  if echo "$ACTUAL" | grep -q "$UNEXPECTED"; then
+  if { trap '' PIPE; echo "$ACTUAL" 2>/dev/null || :; } | grep -q "$UNEXPECTED"; then
     echo -e "  ${RED}FAIL${NC} $NAME (output should NOT contain '$UNEXPECTED')"
     FAIL=$((FAIL + 1))
   else
@@ -217,16 +217,16 @@ mkdir -p "$PRE_DIR/docs/specs" "$PRE_DIR/logs/runs"
 git -C "$PRE_DIR" init -q
 printf '# SPEC-001: Widget frobnicator pipeline\nfrobnicate the widget pipeline twice\n' > "$PRE_DIR/docs/specs/SPEC-001-widget.md"
 printf '# SPEC-002: Unrelated\nnothing here\n' > "$PRE_DIR/docs/specs/SPEC-002-other.md"
-PRE() ( cd "$PRE_DIR" && DWARVES_KIT_LOG_DIR="$PRE_DIR/logs" bash "$KIT_DIR/lib/precedent.sh" "$@" )
-assert_output_contains "precedent: finds the matching spec" "SPEC-001-widget.md" "$(PRE find 'extend the widget frobnicator pipeline')"
-assert_output_contains "precedent: ranks by distinct keyword hits" "^ 3x" "$(PRE find 'extend the widget frobnicator pipeline')"
-assert_output_not_contains "precedent: unrelated spec not surfaced" "SPEC-002-other.md" "$(PRE find 'extend the widget frobnicator pipeline')"
-assert_output_contains "precedent: no-keyword input is honest" "no searchable keywords" "$(PRE find 'a an to of')"
-RC=0; bash "$KIT_DIR/lib/precedent.sh" bogus 2>/dev/null || RC=$?
+PRE() ( cd "$PRE_DIR" && DWARVES_KIT_LOG_DIR="$PRE_DIR/logs" bash "$KIT_DIR/lib/precedent/precedent.sh" "$@" )
+assert_output_contains "precedent: finds the matching spec" "SPEC-001-widget.md" "$(PRE find 'extend the widget frobnicator pipeline' --surface records)"
+assert_output_contains "precedent: ranks by distinct keyword hits" "^ 3x" "$(PRE find 'extend the widget frobnicator pipeline' --surface records)"
+assert_output_not_contains "precedent: unrelated spec not surfaced" "SPEC-002-other.md" "$(PRE find 'extend the widget frobnicator pipeline' --surface records)"
+assert_output_contains "precedent: no-keyword input is honest" "no searchable keywords" "$(PRE find 'a an to of' --surface records)"
+RC=0; bash "$KIT_DIR/lib/precedent/precedent.sh" bogus 2>/dev/null || RC=$?
 assert_exit "precedent: usage error exits 64" 64 $RC
 # negative control: remove the matching spec -> it drops from the results
 rm "$PRE_DIR/docs/specs/SPEC-001-widget.md"
-assert_output_not_contains "precedent: negative control (source removed -> gone)" "SPEC-001-widget.md" "$(PRE find 'extend the widget frobnicator pipeline')"
+assert_output_not_contains "precedent: negative control (source removed -> gone)" "SPEC-001-widget.md" "$(PRE find 'extend the widget frobnicator pipeline' --surface records)"
 
 # ============================================================
 echo ""
@@ -1401,7 +1401,7 @@ assert_exit "registry: slashed slug rejected (no subdir split)" 64 "$?"
 REG_LIST=$(bash "$REG" list 2>/dev/null)
 assert_output_contains "registry: list shows admitted goal-a" "goal-a" "$REG_LIST"
 assert_output_contains "registry: list shows admitted goal-b" "goal-b" "$REG_LIST"
-printf '%s' "$REG_LIST" | grep -q 'goal-c'
+{ trap '' PIPE; printf '%s' "$REG_LIST" 2>/dev/null || :; } | grep -q 'goal-c'
 assert_exit "registry: list omits the refused goal-c" 1 "$?"
 
 bash "$REG" log goal-a "tried approach X" >/dev/null 2>&1

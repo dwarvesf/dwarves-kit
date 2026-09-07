@@ -16,7 +16,7 @@ The kit ships five kinds of artifact. Each maps to a Claude Code primitive:
 
 The kit is intentionally flat. Component dirs sit at the top of the repo, not nested under `src/`, because the kit IS a flat set of prompts and bash scripts; there is no compilation step that justifies a `src/` boundary.
 
-**`bin/` is the stable consumer interface (SPEC-184).** One more top-level dir holds the consumer-facing entrypoints: `bin/board`, `bin/classify`, `bin/gate`, thin forwarders to the corresponding `lib/<subsystem>/` entry. A CONSUMER of the kit (an adopted repo's `_meta/board` / `board-all` shim, or the CLAUDE.md block `lib/adopt.sh` injects) references `$DWARVES_KIT/bin/<name>`, never a deep `$DWARVES_KIT/lib/<subsystem>/<file>.sh` path. This is the durable fix for the board-shim class of bug: when the kit-modularity regroup moved `lib/board.sh` -> `lib/board/board.sh`, every consumer that hard-referenced the old deep path broke silently. With `bin/` as the contract, an internal `lib/` reorg's blast radius is the ONE kit-owned wrapper line inside `bin/<name>`, not every consumer. The pick (per-subsystem shims, NOT a `kit <sub> <verb>` uber-dispatcher) is constrained by AGENTS.md's "there is no `kit` uber-dispatcher" architecture statement; `bin/` merely exposes the existing per-subsystem commands at a stable path. `install.sh` deploys `bin/` next to `lib/` (copy in the bash install, symlink in plugin-compat).
+**`bin/` is the stable consumer interface (SPEC-184).** One more top-level dir holds the consumer-facing entrypoints: `bin/board`, `bin/classify`, `bin/gate`, `bin/precedent`, `bin/wrap`, thin forwarders to the corresponding `lib/<subsystem>/` entry. A CONSUMER of the kit (an adopted repo's `_meta/board` / `board-all` shim, or the CLAUDE.md block `lib/adopt.sh` injects) references `$DWARVES_KIT/bin/<name>`, never a deep `$DWARVES_KIT/lib/<subsystem>/<file>.sh` path. This is the durable fix for the board-shim class of bug: when the kit-modularity regroup moved `lib/board.sh` -> `lib/board/board.sh`, every consumer that hard-referenced the old deep path broke silently. With `bin/` as the contract, an internal `lib/` reorg's blast radius is the ONE kit-owned wrapper line inside `bin/<name>`, not every consumer. The pick (per-subsystem shims, NOT a `kit <sub> <verb>` uber-dispatcher) is constrained by AGENTS.md's "there is no `kit` uber-dispatcher" architecture statement; `bin/` merely exposes the existing per-subsystem commands at a stable path. `install.sh` deploys `bin/` next to `lib/` (copy in the bash install, symlink in plugin-compat).
 
 Two dirs hold bash that is not a CC primitive: `tests/` (the suites) and `lib/` (deterministic command-helper bash that a command invokes but that is not event-triggered, so it does not belong in `hooks/`). Today `lib/` holds `dispatch-gate.sh` (the pure-bash disjointness gate + drift guard `/kit:dispatch` runs, ADR-0019), `lane-classify.sh` (the deterministic task-type -> risk-lane classifier `/kit:assign` + `/kit:dispatch` call, plus the advisory `check` floor guard `/kit:assign` runs after a lane is chosen to flag an under-sized choice; warn + log, never block), `backlog.sh` (the Active queue rendered as a kanban board + the mechanical state flips behind `/kit:assign --next`, SPEC-055), and `goal-registry.sh` (the cross-session running-goal registry `/kit:assign` claims into and `/kit:start` lists, ADR-0022; it sources `dispatch-gate.sh` to reuse the one disjointness rule), `task-type-classify.sh` (the deterministic task -> work-type classifier, SPEC-054/057/060), `role-classify.sh` (the deterministic task -> specialist-DOMAIN fast-path hint behind dynamic agent synthesis, a cheap pre-filter to the open-ended meta-agent Mode C, SPEC-089), `gate-ledger.sh` (the per-run gate ledger + START routing record, ADR-0024/SPEC-061; a
 `grill`+`skipped` line is write-time validated against a closed `reason=<home-turf|density-low|
@@ -140,6 +140,7 @@ Every command and agent mapped to its V-model arm, grouped so the left side (BUI
 | `security-reviewer` | agent | Security review | gate | Deep security analysis; dispatched by `/kit:review-team` as the security reviewer (replacing the generic code-reviewer security lens); also invocable directly for an ad-hoc deep pass |
 | `doc-verifier` | agent | Docs verification | gate | Verifies doc claims against live codebase after /docs updates; read-only; the doc-sync twin of task-verifier |
 | `agent-effectiveness` | agent | Agent-def review | gate | Validates a new/changed agent definition's effectiveness across 4 lenses (tools/description/instructions/tier); dispatched diff-keyed by /kit:draft-agent Step 4.7; read-only, advisory, fail-safe (SPEC-088) |
+| `break-it` | agent | Adversarial probe (extra lens) | test | Escalation-tier lens dispatched by /kit:battery when the diff carries behavioral code with tests; hunts one concrete input the suite does not constrain and returns PROBE/NO-PROBE; rung 2 of the coverage -> probe -> mutation ladder, before lib/gate/mutation-smoke.sh; read-only, advisory, never writes a test (SPEC-247) |
 | `advisor` | agent | Cross-cutting review (extra lens) | gate | Kit-default generic lens at the final integration/UAT boundary; two modes (P5 critique via /review-team Step 2b, P6 over-suggest before the final review); additive to the specialized reviewers, read-only, advisory (SPEC-091, ADR-0028) |
 | `brief-reviewer` | agent | Brief review | gate | Static left-arm reviewer of the design brief / requirement (`DECISION-BRIEF.md` or a spec's Problem/Context) for clarity, completeness, and testability before it hardens into a spec; read-only; the mirror the brief row previously lacked (ADR-0028 right-arm parity, ADR-0029) |
 
@@ -147,6 +148,7 @@ Every command and agent mapped to its V-model arm, grouped so the left side (BUI
 
 | Entry | Type | V-phase | Arm | Note |
 |---|---|---|---|---|
+| `/kit:wrap` | command | Land (post-ship) | cross-phase | Session-scoped landing step after ship: flips board rows, merges the operator's own green PRs one at a time (`bin/wrap merge`), checks a `workflow_dispatch` deploy's `headSha`, tidies branches and worktrees (`bin/wrap apply`), writes the activity line (`bin/wrap log`), and calls `/kit:retro` when a shipped PR merged this session |
 | `/kit:retro` | command | Reflect | cross-phase | Post-ship narrative mirror of the entire V; captures learnings, not a gate |
 | `/kit:start` | command | Session entry | cross-phase | Detects project state and recommends the right next command; never executes |
 | `/kit:onboard` | command | First-run onboarding | cross-phase | Interactive first-run orchestrator (SPEC-199): detects install mode via `lib/onboard-detect.sh`, offers `/kit:adopt`, picks modules (bridging the plugin path's missing `--with`), captures consumer knobs from the SPEC-198 registry, discloses plugin-path gaps, ends with the five-stage tour; CALLS start/adopt/config, reimplements none (ADR-0034 fence); previews + confirms every write |
@@ -558,6 +560,27 @@ Two paths, do not run both. See ADR-0009.
 
 1. **Plugin install** (recommended): `/plugin marketplace add dwarvesf/dwarves-kit` + `/plugin install kit@dwarves-marketplace`. Uses `.claude-plugin/plugin.json` + `hooks/hooks.json` with `${CLAUDE_PLUGIN_ROOT}` references. No `statusLine` (v1 plugin schema gap).
 2. **Bash install** (alternative): `bash install.sh`. Uses root `settings.json` with absolute paths. Configures `statusLine`. Requires `jq`, `git`, `bash`.
+
+## The estate (overlays and seams)
+
+This kit is the engine of a small estate and installs alone. Two other kits pair with it,
+each in its own repo with its own version, and each stays optional:
+
+| Kit | Plane | Relationship to the engine |
+|---|---|---|
+| context-kit (horizontal) | data: the user's context tree (`self/ people/ projects/ topics/ journal/`), recall, export | requires nothing; fills `[knowledge] root` (through `ctx adopt`) and puts `prose-rag` on PATH, which `bin/prose-rag` resolves; the vendored engine copy is gone (SPEC-250) |
+| learning-kit (vertical) | study skills, presets, a `study` lane, a concept ledger | requires the engine (floor 2.0); overlays skills and a `lanes.d` plan, writes the same ledger with `lane=study`, fills `[wrap] before` with its concept flush |
+
+The only runtime coupling is a **seam**: a key in the operator `kit.toml` that the
+engine reads with `kit_config_get_root` (operator file, then kit root, never a project
+`.kit.toml`) and an overlay fills at install. `bin/config seams [--check]` lists every
+seam as `default | filled | unresolved | absent`; the table and its rules are
+`lib/config/module-registry.md` `## Seams` (SPEC-249). Install and data point in
+opposite directions: overlays install on the engine, every kit writes knowledge into
+the tree. The engine never calls an overlay and never branches on a kit name; a vertical
+feature that needs engine code becomes an absorption row. The cross-repo map, the
+install matrix, and the release policy live in the forge program repo
+(`docs/ARCHITECTURE.md`, `docs/design/kit-distribution.md`, `docs/design/kit-versioning.md`).
 
 ## SDLC state machine
 

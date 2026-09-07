@@ -452,7 +452,7 @@ for AGENT_FILE in "$KIT_DIR/agents/"*.md; do
   # presence isn't enough, the value has to be in the real model surface.
   MODEL_VAL=$(awk -F': *' '/^---$/{c++; if(c==2)exit} c==1 && /^model:/{print $2; exit}' "$AGENT_FILE" | tr -d '[:space:]')
   TOTAL=$((TOTAL + 1))
-  if echo "$MODEL_VAL" | grep -qE '^(sonnet|haiku|opus)$'; then
+  if { trap '' PIPE; echo "$MODEL_VAL" 2>/dev/null || :; } | grep -qE '^(sonnet|haiku|opus)$'; then
     echo -e "  ${GREEN}PASS${NC} agent $AGENT model is sonnet|haiku|opus ($MODEL_VAL)"
     PASS=$((PASS + 1))
   else
@@ -816,7 +816,7 @@ fi
 # check to the description line itself so it is not vacuously satisfied by Step 2's own text.
 TOTAL=$((TOTAL + 1))
 TPRT_DESC_LINE=$(grep -m1 '^description:' "$TPRT_CMD" 2>/dev/null || true)
-if printf '%s' "$TPRT_DESC_LINE" | grep -qF '6 test-design lenses'; then
+if { trap '' PIPE; printf '%s' "$TPRT_DESC_LINE" 2>/dev/null || :; } | grep -qF '6 test-design lenses'; then
   echo -e "  ${GREEN}PASS${NC} test-plan-review-team.md frontmatter description says '6 test-design lenses' (SPEC-201 AC3)"
   PASS=$((PASS + 1))
 else
@@ -1516,7 +1516,7 @@ while IFS= read -r phase; do
   # to "UI design (opt-in)"); all other names match verbatim.
   trimmed=$(echo "$phase" | sed 's/, downstream//')
   TOTAL=$((TOTAL + 1))
-  if echo "$LENS_SECTION" | grep -qF "$trimmed"; then
+  if { trap '' PIPE; echo "$LENS_SECTION" 2>/dev/null || :; } | grep -qF "$trimmed"; then
     echo -e "  ${GREEN}PASS${NC} V-model lens references cycle phase '$phase'"
     PASS=$((PASS + 1))
   else
@@ -1550,7 +1550,7 @@ while IFS= read -r entry; do
   # Strip wildcard suffix for matching (docs/retro/v*.md -> docs/retro/)
   base=$(echo "$entry" | sed 's/\*\.md[^)]*$//' | sed 's/v\*$//')
   TOTAL=$((TOTAL + 1))
-  if echo "$DOC_IMPACT_BLOCK" | grep -qF "$base"; then
+  if { trap '' PIPE; echo "$DOC_IMPACT_BLOCK" 2>/dev/null || :; } | grep -qF "$base"; then
     echo -e "  ${GREEN}PASS${NC} hands-off entry '$entry' appears in doc-impact map (SPEC-031)"
     PASS=$((PASS + 1))
   else
@@ -1617,7 +1617,7 @@ TOTAL=$((TOTAL + 1))
 MISSING_LEG_MODULES=""
 while IFS= read -r m; do
   [ -n "$m" ] || continue
-  echo "$FIVE_LEG_BLOCK" | grep -q "\`$m\`" || MISSING_LEG_MODULES="$MISSING_LEG_MODULES $m"
+  { trap '' PIPE; echo "$FIVE_LEG_BLOCK" 2>/dev/null || :; } | grep -q "\`$m\`" || MISSING_LEG_MODULES="$MISSING_LEG_MODULES $m"
 done <<< "$REGISTRY_MODULES"
 if [ -z "$MISSING_LEG_MODULES" ]; then
   echo -e "  ${GREEN}PASS${NC} README five-stage table covers every module-registry stage row"
@@ -2076,9 +2076,9 @@ fi
 
 # SPEC-068: precedent lookup exists and intake reads it (assign + grill).
 TOTAL=$((TOTAL + 1))
-if [ -x "$KIT_DIR/lib/precedent.sh" ] \
-   && grep -qF 'precedent.sh find' "$KIT_DIR/commands/assign.md" \
-   && grep -qF 'precedent.sh find' "$KIT_DIR/commands/grill.md"; then
+if [ -x "$KIT_DIR/bin/precedent" ] \
+   && grep -qF 'precedent find' "$KIT_DIR/commands/assign.md" \
+   && grep -qF 'precedent find' "$KIT_DIR/commands/grill.md"; then
   echo -e "  ${GREEN}PASS${NC} precedent lookup wired into intake (SPEC-068)"
   PASS=$((PASS + 1))
 else
@@ -2216,7 +2216,7 @@ fi
 # (d) The State model section names BOTH stores side by side (draft + registry).
 SM_SECTION=$(awk '/^## State model/{f=1; print; next} f && /^## /{exit} f{print}' "$KIT_DIR/docs/architecture.md" 2>/dev/null)
 TOTAL=$((TOTAL + 1))
-if printf '%s' "$SM_SECTION" | grep -q '\.claude/goals' && printf '%s' "$SM_SECTION" | grep -q 'kit-goals'; then
+if { trap '' PIPE; printf '%s' "$SM_SECTION" 2>/dev/null || :; } | grep -q '\.claude/goals' && { trap '' PIPE; printf '%s' "$SM_SECTION" 2>/dev/null || :; } | grep -q 'kit-goals'; then
   echo -e "  ${GREEN}PASS${NC} architecture.md State model names both the draft store and kit-goals registry (SPEC-037)"
   PASS=$((PASS + 1))
 else
@@ -2302,7 +2302,7 @@ GL_BADCELLS=$(awk '
 assert_eq "lane×phase matrix cells are all measure-twice|run-lite|skip" "0" "$GL_BADCELLS"
 
 GL_REQ="$(bash "$KIT_DIR/lib/gate/gate-ledger.sh" required normal 2>/dev/null | tr '\n' ' ')"
-assert_true "gate-ledger required(normal) derives spec+build+ship from the matrix" "$(echo "$GL_REQ" | grep -q 'spec' && echo "$GL_REQ" | grep -q 'build' && echo "$GL_REQ" | grep -q 'ship' && echo 0 || echo 1)"
+assert_true "gate-ledger required(normal) derives spec+build+ship from the matrix" "$({ trap '' PIPE; echo "$GL_REQ" 2>/dev/null || :; } | grep -q 'spec' && { trap '' PIPE; echo "$GL_REQ" 2>/dev/null || :; } | grep -q 'build' && { trap '' PIPE; echo "$GL_REQ" 2>/dev/null || :; } | grep -q 'ship' && echo 0 || echo 1)"
 assert_true "WORKFLOW documents the gate-ledger + ship-enforcement convention" "$(grep -q 'Gate ledger and ship enforcement' "$KIT_DIR/docs/WORKFLOW.md" && echo 0 || echo 1)"
 assert_true "ship.md records the Ship gate + names the override path" "$(grep -q 'gate-ledger.sh' "$KIT_DIR/commands/ship.md" && echo 0 || echo 1)"
 assert_true "AGENTS operate-contract points at the gate-ledger convention" "$(grep -q 'gate-ledger' "$KIT_DIR/AGENTS.md" && echo 0 || echo 1)"
@@ -2396,7 +2396,7 @@ assert_true "lib/gate/proof-gate.sh exists and is executable" \
   "$([ -x "$KIT_DIR/lib/gate/proof-gate.sh" ] && echo 0 || echo 1)"
 
 assert_true "proof-gate names the three proof classes (stateful, behavioral, inert)" \
-  "$(out=$(bash "$KIT_DIR/lib/gate/proof-gate.sh" classes 2>/dev/null); echo "$out" | grep -q stateful && echo "$out" | grep -q behavioral && echo "$out" | grep -q inert && echo 0 || echo 1)"
+  "$(out=$(bash "$KIT_DIR/lib/gate/proof-gate.sh" classes 2>/dev/null); { trap '' PIPE; echo "$out" 2>/dev/null || :; } | grep -q stateful && { trap '' PIPE; echo "$out" 2>/dev/null || :; } | grep -q behavioral && { trap '' PIPE; echo "$out" 2>/dev/null || :; } | grep -q inert && echo 0 || echo 1)"
 
 assert_true "convention defines the risk-class gate (stateful/behavioral/inert + proof-gate)" \
   "$(grep -qi 'proof class' "$KIT_DIR/docs/verification/README.md" && grep -q 'proof-gate.sh' "$KIT_DIR/docs/verification/README.md" && echo 0 || echo 1)"
@@ -2507,9 +2507,9 @@ done
 
 CONTRACT_OUT="$(bash "$KIT_DIR/lib/gate/proof-gate.sh" contract 'build a CLI to pull data from the API' 2>/dev/null)"
 assert_true "proof-gate contract names the data-tool type" \
-  "$(printf '%s' "$CONTRACT_OUT" | grep -q 'type=data-tool' && echo 0 || echo 1)"
+  "$({ trap '' PIPE; printf '%s' "$CONTRACT_OUT" 2>/dev/null || :; } | grep -q 'type=data-tool' && echo 0 || echo 1)"
 assert_true "proof-gate contract names the recorded-run artifact + owning skill" \
-  "$(printf '%s' "$CONTRACT_OUT" | grep -qi 'recorded live run' && printf '%s' "$CONTRACT_OUT" | grep -qi 'ops-tool-shape' && echo 0 || echo 1)"
+  "$({ trap '' PIPE; printf '%s' "$CONTRACT_OUT" 2>/dev/null || :; } | grep -qi 'recorded live run' && { trap '' PIPE; printf '%s' "$CONTRACT_OUT" 2>/dev/null || :; } | grep -qi 'ops-tool-shape' && echo 0 || echo 1)"
 assert_true "proof-gate contract upgrades a migration to stateful (class wins on rigor)" \
   "$(bash "$KIT_DIR/lib/gate/proof-gate.sh" contract 'migrate the database schema' 2>/dev/null | grep -q 'class=stateful' && echo 0 || echo 1)"
 
@@ -2776,7 +2776,7 @@ is_retired_suffix() {
 # is_on_review_axis NAME -> 0 (conforms) | 1 (off-axis)
 # The convention's positive axis: a review-function name ends in -reviewer
 # (static/left-arm), -verifier (dynamic/right-arm), or -team (panel command).
-# advisor and agent-effectiveness are the named-noun exceptions (see (b)).
+# advisor, agent-effectiveness, and break-it are the named-noun exceptions (see (b)).
 is_on_review_axis() {
   case "$1" in
     *-reviewer) return 0 ;;
@@ -2784,6 +2784,9 @@ is_on_review_axis() {
     *-team) return 0 ;;
     advisor) return 0 ;;
     agent-effectiveness) return 0 ;;
+    # break-it reads the WHOLE branch for an unconstrained input, so it is a
+    # cross-cutting named-noun lens like advisor, not a per-artifact -reviewer.
+    break-it) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -2829,13 +2832,16 @@ for ENTRY in $ALL_NAMES; do
 done
 
 # (b) POSITIVE AXIS, roster-scanning: every current V-model review agent must
-# be on-axis, i.e. end in -reviewer/-verifier/-team, OR be one of the two
+# be on-axis, i.e. end in -reviewer/-verifier/-team, OR be one of the three
 # allowed named-noun validators. `advisor` is the ADR-0028 cross-cutting
 # generic lens (not per-artifact, so it earns its own noun).
 # `agent-effectiveness` (SPEC-088, SG-01) is intentionally allowed too: it
 # reviews an AGENT DEFINITION, not a V-model work artifact, so like `advisor`
 # it is a named-noun validator, NOT a naming violation -- do not "fix" its
 # name to *-reviewer.
+# `break-it` (SPEC-247) joins them: it probes the WHOLE branch for an input the
+# suite does not constrain, a cross-cutting lens like `advisor`, so a
+# *-reviewer suffix would misname it as per-artifact -- do not "fix" it either.
 # The review-agent roster is DERIVED from the live agents/ dir instead of a
 # frozen name list (the pre-widening hardcoded 11 names missed every agent
 # added after the list froze; naming-reconciliation finding 6): a review agent
@@ -3040,7 +3046,7 @@ assert_true "feature-registry generator is deterministic (double run byte-identi
 # (cap_list caps the shown names at 3 alphabetically then "+N" for the rest, so a fourth
 # dispatcher pushes the last name into the overflow count rather than dropping it silently).
 ASROW=$(grep -E '^\| `audit-scanner` ' "$KIT_DIR/docs/FEATURES.md")
-RC=0; { echo "$ASROW" | grep -q 'doc-drift (skill)' && echo "$ASROW" | grep -q 'ci-drift (skill)' && echo "$ASROW" | grep -qE '\+[0-9]+ *\|'; } || RC=1
+RC=0; { { trap '' PIPE; echo "$ASROW" 2>/dev/null || :; } | grep -q 'doc-drift (skill)' && { trap '' PIPE; echo "$ASROW" 2>/dev/null || :; } | grep -q 'ci-drift (skill)' && { trap '' PIPE; echo "$ASROW" 2>/dev/null || :; } | grep -qE '\+[0-9]+ *\|'; } || RC=1
 assert_eq "audit-scanner dispatched-by names doc-drift + ci-drift, overflow count covers the rest" 0 $RC
 rm -f "$REG_TMP" "$REG_TMP2"
 

@@ -41,7 +41,8 @@ weekend_batch  = false          # hookless; backs lib/queue/weekend-batch.sh
 #         mirror/status/writeback verbs remain until the SPEC-002 P2 port, ID-290)
 worktree       = false          # hookless; exposes the worktree-provision CLI
 money_gate     = false          # money-gate.sh PreToolUse guard; inert without MONEY_GATE_REPOS
-prose_rag      = false          # prose-rag.sh recall inject + CLI; dormant without PROSE_RAG_INJECT=1
+prose_rag      = false          # prose-rag.sh recall inject + CLI adapter; dormant without PROSE_RAG_INJECT=1
+                                # (engine binary comes from context-kit: cargo install --path src/prose-rag)
 sync           = false          # hookless; `board sync` two-way spoke mirror, inert without [sync] sources
 team_mode      = false          # reserved , install.sh hard-rejects it today
 
@@ -166,3 +167,37 @@ push_url = ""                   # [impl] gateway base for `export --push` (FORGE
 [gauntlet]                      # side-flow 11 (commands/gauntlet.md); read by tests/gauntlet/cleanroom/run-remote.sh
 runner_host = "local"           # "local" runs rounds on this machine; an ssh host alias (e.g. "build-box") ships committed state there, runs the round, pulls the record back. The host resolves the probe key from ITS OWN secret store; the key never travels over ssh.
 probe_key_ref = "op://Toolkit/anthropic-api-key/credential"  # 1P ref the RUNNER host resolves at run time; point at a dedicated spend-capped item when minted
+
+[precedent]                     # `precedent find` inventory surface (lib/precedent/inventory.py)
+registry = ""                   # [consumer] extra scan locations for `find --surface inventory|all`:
+                                 #        a `<kind> <path>` registry file (kind = repo|scripts|skills|
+                                 #        crons|memory). Empty = built-in scan only (this repo + the
+                                 #        kit + home dirs). Env override: PRECEDENT_REGISTRY. Default
+                                 #        path when both are empty (inventory.py's own fallback):
+                                 #        ${XDG_CONFIG_HOME:-$HOME/.config}/dwarves-kit/inventory.txt
+
+[wrap]                          # `/kit:wrap` landing-step config (lib/wrap/wrap.sh log)
+activity_log = ""               # [consumer] absolute or ~-prefixed path, under $HOME, to the
+                                 #        operator's own activity log file. Read from the KIT-ROOT
+                                 #        `kit.toml` ONLY; a project `.kit.toml` is never read for
+                                 #        this key, because it names a file the kit writes to, not a
+                                 #        per-project setting. Empty = `wrap log` prints the line and
+                                 #        says where it did not land, exit 0. The kit prepends
+                                 #        `<date> · <text>` newest-first (mode preserved, no clobber).
+before = ""                     # [consumer] name of a skill `/kit:wrap` invokes FIRST, before
+                                 #        step 0. Read from the operator `kit.toml` or the KIT-ROOT
+                                 #        `kit.toml` ONLY; a project `.kit.toml` is never read for
+                                 #        this key, because it names code the command runs. The
+                                 #        skill's report lines fold into the wrap report after its
+                                 #        `FYI` line. Empty = no skill runs, which is the default.
+
+[knowledge]                     # context tree root for repo knowledge notes (context-kit fills this)
+root = ""                       # [consumer] absolute or ~-prefixed path to the context tree
+                                 #        root. Read from the operator `kit.toml` or the
+                                 #        KIT-ROOT `kit.toml` ONLY; a project `.kit.toml` is
+                                 #        never read for this key, because it names a tree
+                                 #        outside the repo. Empty means repo-local: knowledge
+                                 #        notes stay under `<repo>/.claude/memory/`, same as a
+                                 #        dwarves-kit-only install today. Filled, repo knowledge
+                                 #        files land under `<root>/projects/<repo-basename>/`.
+                                 #        `~` expands the same way `wrap.activity_log` does.
