@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# config.sh -- the bin/config engine (SPEC-198, ADR-0034 decision 4).
+# config.sh -- the bin/config engine (decision 4).
 #
 # WHY: every runtime knob has an env var, a kit.toml key, or both, resolved by a DIFFERENT
 # ad-hoc precedence in a different file. There was no ONE place to see "what is this knob's
 # value right now, and WHY" (env override vs project .kit.toml vs kit-root kit.toml vs
 # hardcoded default) without opening files. This is that read/explain surface.
 #
-# FENCE (ADR-0034 decision 4): `lib/config/kit-config.sh` stays the ONLY reader of TOML. This
+# FENCE (decision 4): `lib/config/kit-config.sh` stays the ONLY reader of TOML. This
 # file does NOT parse kit.toml itself -- it calls INTO kit-config.sh's existing accessors
 # (kit_config_get / kit_config_root / kit_config_project / _kit_toml_get) for every value, and
 # reads the CHECKED-IN lib/config/module-registry.md (a markdown table, not TOML) to enumerate
@@ -23,6 +23,14 @@ CONFIG_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REGISTRY_FILE="${CONFIG_REGISTRY_FILE:-$CONFIG_SELF/module-registry.md}"
 # shellcheck source=lib/config/kit-config.sh
 source "$CONFIG_SELF/kit-config.sh" || { echo "config: lib/config/kit-config.sh missing or unreadable" >&2; exit 1; }
+# The binary seam's PATH lookup is the SAME contract bin/prose-rag execs: one
+# resolver, so a stale kit wrapper on PATH cannot read `filled` here while the shim
+# correctly reports no engine.
+# The readability test comes first: bash 3.2 exits the whole shell on a `source` it cannot
+# find, so a `||` message would never print.
+[ -r "$CONFIG_SELF/../prose-rag/resolve.sh" ] || { echo "config: lib/prose-rag/resolve.sh missing or unreadable" >&2; exit 1; }
+# shellcheck source=lib/prose-rag/resolve.sh
+source "$CONFIG_SELF/../prose-rag/resolve.sh"
 
 # _env_val <name> -- the value of env var <name>, and ONLY when <name> is a syntactically
 # valid shell identifier ([A-Za-z_][A-Za-z0-9_]*). Prints nothing and returns 1 otherwise.
@@ -64,16 +72,24 @@ _registry_rows() {
 }
 
 # _row_get <row> <1..6> -- trimmed column (1=env var, 2=kit.toml key, 3=default, 4=status,
-# 5=module, 6=doc). Pipe-split is safe: the registry deliberately keeps no literal `|` inside
-# a cell (verified at authoring time; see the sub-goal's proof-of-done pipe-count check).
+# 5=module, 6=doc). A cell CAN carry a literal `|`, escaped as `\|` (markdown's own escape,
+# so the byte renders as a pipe instead of opening a phantom table cell): precedent.registry's
+# Doc cell lists `repo\|scripts\|skills\|crons\|memory`. A naive `IFS='|' read -ra` does not
+# know about that escape and splits on the byte anyway -- that row split into 13 fields
+# instead of 6, and `_row_get "$row" 6` (the OLD `_is_root_only`'s only read) landed on a
+# fragment truncated at the first escaped pipe. Swap `\|` for a sentinel byte before
+# splitting, then restore it per field, so an escaped pipe stays literal cell content instead
+# of a phantom boundary; every field index before the first escape is unaffected either way,
+# which is why the SHIP/DEBUG/REVIEW keys never showed this symptom.
 _row_get() {
-  local row="$1" idx="$2" f
-  IFS='|' read -ra f <<< "$row"
-  _trim "${f[$idx]:-}"
+  local row="$1" idx="$2" f v
+  IFS='|' read -ra f <<< "${row//\\|/$'\x01'}"
+  v="${f[$idx]:-}"
+  _trim "${v//$'\x01'/|}"
 }
 
 # _seam_rows -- print every data row (raw, pipe-delimited) from the "## Seams" join table
-# (SPEC-249 TASK-002). This table sits AFTER "## Allowlist", outside _registry_rows' window,
+#. This table sits AFTER "## Allowlist", outside _registry_rows' window,
 # so it never doubles as a fake registry row in `config list`. Three columns: Key, Kind,
 # Filled by. The window CLOSES at the next top-level "## " heading, so a pipe table under a
 # later section (module-registry.md already carries "## Known gaps") is never read as a seam
@@ -124,9 +140,51 @@ _default_value() {
   esac
 }
 
+# _root_only_rows -- print every Key cell (still pipe-delimited) from the "## Root-only
+# keys" table: the ONE machine-readable source `_is_root_only` reads. It sits AFTER
+# "## Seams" and BEFORE "## Known gaps"; the window closes at the next top-level "## "
+# heading, same stop rule as _seam_rows, so it never doubles as a registry row.
+_root_only_rows() {
+  [ -f "$REGISTRY_FILE" ] || { echo "config: registry file missing: $REGISTRY_FILE" >&2; return 1; }
+  awk '
+    /^## Root-only keys/ {inroot=1; next}
+    inroot && /^## / {inroot=0}
+    inroot && /^\|/ {
+      if ($0 ~ /^\| Key \|/) next
+      if ($0 ~ /^\|---/) next
+      print
+    }
+  ' "$REGISTRY_FILE"
+}
+
+# _is_root_only <row> -- true when this row's kit.toml key (col 2) is listed in the
+# "## Root-only keys" table (the root-only fence: the project .kit.toml layer must
+# never win for a key that names code a command runs or a path outside the repo, because a
+# project toml rides inside an untrusted PR). Membership in that table, NOT a substring
+# match on the row's own Doc prose: five `[impl]` command-autonomy rows (ship/debug/review)
+# described the behavior in words without ever naming the accessor, so the old
+# `*kit_config_get_root*` grep on col 6 silently fenced nothing for them while their real
+# consumers (commands/ship.md, debug.md, review-team.md) read them root-only regardless.
+# tests/test-config-registry.sh AC10 asserts the table equals the real call-site set.
+_is_root_only() {
+  local tomlkey rk r
+  tomlkey="$(_row_get "$1" 2)"
+  [ -n "$tomlkey" ] && [ "$tomlkey" != "-" ] || return 1
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    rk="$(_row_get "$r" 1)"
+    [ "$rk" = "$tomlkey" ] && return 0
+  done < <(_root_only_rows)
+  return 1
+}
+
 # _resolve <row> -- sets EFFECTIVE / PROVENANCE / ENV_VAL / ENV_SET / PROJ_VAL / PROJ_SET /
-# ROOT_VAL / ROOT_SET (globals; mirrors the small-bash-script house style of
-# lib/classify/lane-classify.sh's LANE/REASON/FIRED globals, not a subshell-return dance).
+# OP_VAL / OP_SET / ROOT_VAL / ROOT_SET / IS_ROOT_ONLY (globals; mirrors the small-bash-script
+# house style of lib/classify/lane-classify.sh's LANE/REASON/FIRED globals, not a subshell-
+# return dance). Mirrors kit-config.sh's own precedence exactly: env > project .kit.toml >
+# operator kit.toml > kit-root kit.toml > default, with the project layer skipped for a
+# root-only key (kit_config_get_root's own contract) -- this file stays the display surface,
+# kit-config.sh stays the only TOML reader (decision 4's fence).
 _resolve() {
   local row="$1" envvar tomlkey defaultval section key
   envvar="$(_row_get "$row" 1)"; tomlkey="$(_row_get "$row" 2)"
@@ -147,17 +205,29 @@ _resolve() {
     ENV_SET=1; ENV_VAL="$ev"
   fi
 
-  PROJ_VAL=""; PROJ_SET=0; ROOT_VAL=""; ROOT_SET=0
+  PROJ_VAL=""; PROJ_SET=0; OP_VAL=""; OP_SET=0; ROOT_VAL=""; ROOT_SET=0
+  IS_ROOT_ONLY=0
   if [ "$tomlkey" != "env-only" ] && [ "$tomlkey" != "-" ]; then
     section="${tomlkey%%.*}"; key="${tomlkey#*.}"
-    PROJ_VAL="$(_kit_toml_get "$(kit_config_project)" "$section" "$key")"
-    [ -n "$PROJ_VAL" ] && PROJ_SET=1
+    # Root-only keys never consult the project layer: a project .kit.toml rides inside an
+    # untrusted PR, and a row like understand.teach names code a command runs. Same fence
+    # kit_config_get_root applies; kit_config_get_root's own layer order (operator, then
+    # kit-root) is what this branch reproduces for a root-only row.
+    if _is_root_only "$row"; then
+      IS_ROOT_ONLY=1
+    else
+      PROJ_VAL="$(_kit_toml_get "$(kit_config_project)" "$section" "$key")"
+      [ -n "$PROJ_VAL" ] && PROJ_SET=1
+    fi
+    OP_VAL="$(_kit_toml_get "$(kit_config_operator)" "$section" "$key")"
+    [ -n "$OP_VAL" ] && OP_SET=1
     ROOT_VAL="$(_kit_toml_get "$(kit_config_root)" "$section" "$key")"
     [ -n "$ROOT_VAL" ] && ROOT_SET=1
   fi
 
   if [ "$ENV_SET" = 1 ]; then EFFECTIVE="$ENV_VAL"; PROVENANCE="env"
   elif [ "$PROJ_SET" = 1 ]; then EFFECTIVE="$PROJ_VAL"; PROVENANCE="project .kit.toml"
+  elif [ "$OP_SET" = 1 ]; then EFFECTIVE="$OP_VAL"; PROVENANCE="operator kit.toml"
   elif [ "$ROOT_SET" = 1 ]; then EFFECTIVE="$ROOT_VAL"; PROVENANCE="kit-root kit.toml"
   else EFFECTIVE="$defaultval"; PROVENANCE="default"
   fi
@@ -174,7 +244,7 @@ _seam_cells() {
 }
 
 # _skill_dirs -- the ordered list of skill dirs a "skill" kind seam is checked against
-# (SPEC-249 TASK-002). KIT_SKILL_DIRS entries are kept only when their realpath sits under
+#. KIT_SKILL_DIRS entries are kept only when their realpath sits under
 # $HOME's realpath (a repo .envrc can set this env var, so it is untrusted); the default list
 # ($HOME/.claude/skills plus $CLAUDE_PLUGIN_ROOT/skills when set) is the kit's own and needs
 # no fence. set -u safe: CLAUDE_PLUGIN_ROOT and KIT_SKILL_DIRS are read with ${VAR:-}.
@@ -237,7 +307,7 @@ _seam_target_resolves() {
 # _seam_resolve <row> -- sets SEAM_KEY / SEAM_KIND / SEAM_FILLEDBY / SEAM_VALUE / SEAM_STATUS
 # (globals, mirrors _resolve's own style). Joins the seam's Key to its registry row with
 # _find_row for the default and module -- NEVER _resolve (that reads the project .kit.toml,
-# which a seam target must never do; DEC-004/DEC-010). A section.key resolves through
+# which a seam target must never do). A section.key resolves through
 # kit_config_get_root; an env-only key reads ${VAR:-}. The verb never executes a target.
 _seam_resolve() {
   local srow="$1" key kind filledby row envvar tomlkey defaultval raw
@@ -291,7 +361,7 @@ _seam_resolve() {
     return 0
   fi
 
-  # binary: "default" never applies (DEC-009); env-set must be executable, else PATH lookup.
+  # binary: "default" never applies; env-set must be executable, else PATH lookup.
   if [ -n "$raw" ]; then
     SEAM_VALUE="$raw"
     # [ -x ] alone is true for a searchable directory; a binary must be a regular file too.
@@ -299,7 +369,17 @@ _seam_resolve() {
     return 0
   fi
   local found
-  found="$(command -v "$defaultval" 2>/dev/null || true)"
+  # The prose-rag seam resolves the FULL ladder `bin/prose-rag` execs (env, then
+  # `ctx` on PATH, then `prose-rag` on PATH): since the CK-8 fold the engine's
+  # primary spelling is `ctx`, so a ctx-only install would misread `absent`
+  # here while the alias correctly execs it -- the drift this file's single
+  # resolver exists to prevent. Any other binary-kind row keeps the generic
+  # one-name PATH lookup on its registry default.
+  if [ "$key" = "PROSE_RAG_BIN" ]; then
+    found="$(prose_rag_engine_resolve || true)"
+  else
+    found="$(prose_rag_resolve "$defaultval" || true)"
+  fi
   if [ -n "$found" ]; then SEAM_VALUE="$found"; SEAM_STATUS="filled"
   else SEAM_VALUE="(not on PATH)"; SEAM_STATUS="absent"
   fi
@@ -361,16 +441,21 @@ cmd_explain() {
   fi
 
   if [ "$tomlkey" != "env-only" ] && [ "$tomlkey" != "-" ]; then
-    if [ "$PROJ_SET" = 1 ]; then printf '  2. project .kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$PROJ_VAL" "$(kit_config_project)"
+    if [ "$IS_ROOT_ONLY" = 1 ]; then
+      printf '  2. project .kit.toml %-19s (not read: root-only key)\n' "[$tomlkey]"
+    elif [ "$PROJ_SET" = 1 ]; then printf '  2. project .kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$PROJ_VAL" "$(kit_config_project)"
     else printf '  2. project .kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_project)"; fi
-    if [ "$ROOT_SET" = 1 ]; then printf '  3. kit-root kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$ROOT_VAL" "$(kit_config_root)"
-    else printf '  3. kit-root kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_root)"; fi
+    if [ "$OP_SET" = 1 ]; then printf '  3. operator kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$OP_VAL" "$(kit_config_operator)"
+    else printf '  3. operator kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_operator)"; fi
+    if [ "$ROOT_SET" = 1 ]; then printf '  4. kit-root kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$ROOT_VAL" "$(kit_config_root)"
+    else printf '  4. kit-root kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_root)"; fi
   else
     printf '  2. project .kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
-    printf '  3. kit-root kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
+    printf '  3. operator kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
+    printf '  4. kit-root kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
   fi
 
-  printf '  4. default          = %s\n\n' "$defaultval"
+  printf '  5. default          = %s\n\n' "$defaultval"
   printf 'Effective: %s   (source: %s)\n' "$EFFECTIVE" "$PROVENANCE"
 }
 
@@ -409,11 +494,11 @@ usage: config {list|get|explain|seams} [args...]
   config list             every declared knob: key, status, effective value, provenance, module
   config get <key>        the resolved effective value only (env var name or dotted kit.toml key)
   config explain <key>    the full 4-level provenance chain (env > project > kit-root > default)
-  config seams [--check]  cross-kit seam report: KEY KIND VALUE STATUS FILLED-BY (SPEC-249);
+  config seams [--check]  cross-kit seam report: KEY KIND VALUE STATUS FILLED-BY;
                           --check exits 1 if any row is unresolved
 
 `config set` is not built. Hand-edit <project>/.kit.toml to change a project-level value; the
-kit-root default lives in kit.toml. See docs/specs/SPEC-198-config-surface.md.
+kit-root default lives in kit.toml. See this module's own config-surface design doc.
 EOF
 }
 

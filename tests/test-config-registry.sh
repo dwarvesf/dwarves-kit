@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# always: lints every KIT_* env read in the tree against the module registry
 # test-config-registry.sh -- SPEC-198, harness-loop sub-goal 08.
 #
 # Two standing lints plus a functional smoke of bin/config:
@@ -138,8 +139,47 @@ if { trap '' PIPE; printf '%s\n' "$EXPLAIN_OUT" 2>/dev/null || :; } | grep -qE '
 assert "explain mega.wave_cap: the winner line names project .kit.toml + the resolved 5" $RC
 if { trap '' PIPE; printf '%s\n' "$EXPLAIN_OUT" 2>/dev/null || :; } | grep -qE '2\. project \.kit\.toml \[mega\.wave_cap\][[:space:]]+= 5'; then RC=0; else RC=1; fi
 assert "explain mega.wave_cap: level 2 (project) shows the winning value 5" $RC
-if { trap '' PIPE; printf '%s\n' "$EXPLAIN_OUT" 2>/dev/null || :; } | grep -qE '3\. kit-root kit\.toml \[mega\.wave_cap\][[:space:]]+= 2'; then RC=0; else RC=1; fi
-assert "explain mega.wave_cap: level 3 (kit-root) shows the shadowed value 2" $RC
+if { trap '' PIPE; printf '%s\n' "$EXPLAIN_OUT" 2>/dev/null || :; } | grep -qE '4\. kit-root kit\.toml \[mega\.wave_cap\][[:space:]]+= 2'; then RC=0; else RC=1; fi
+assert "explain mega.wave_cap: level 4 (kit-root) shows the shadowed value 2" $RC
+
+# --- operator kit.toml layer (bug regression): kit-config.sh's own resolver honours
+# env > project > operator > kit-root > default, but bin/config's display surface built a
+# SEPARATE (stale) chain that skipped the operator layer entirely, so `get`/`explain`/`list`
+# silently under-reported what the real resolver would return. KIT_CONFIG_OPERATOR points at
+# a per-call fixture dir so this never touches the real operator file on the machine running
+# the test. ---
+mkdir -p "$FIXDIR/op" "$FIXDIR/op-empty"
+cat > "$FIXDIR/op/kit.toml" <<'EOF'
+[mega]
+tier4_close = false
+EOF
+cat > "$FIXDIR/op-empty/kit.toml" <<'EOF'
+[mega]
+wave_cap = 3
+EOF
+
+assert_eq "get: operator kit.toml wins over kit-root when no env/project override" \
+  "$(KIT_CONFIG_ROOT="$FIXDIR/root" KIT_PROJECT_ROOT="$FIXDIR/proj" KIT_CONFIG_OPERATOR="$FIXDIR/op" bash "$CONFIG_BIN" get mega.tier4_close)" \
+  'false'
+
+OP_LIST="$(KIT_CONFIG_ROOT="$FIXDIR/root" KIT_PROJECT_ROOT="$FIXDIR/proj" KIT_CONFIG_OPERATOR="$FIXDIR/op" bash "$CONFIG_BIN" list)"
+if { trap '' PIPE; printf '%s\n' "$OP_LIST" 2>/dev/null || :; } | grep -qE '^TIER4_CLOSE[[:space:]]+\[impl\][[:space:]]+false[[:space:]]+operator kit\.toml'; then RC=0; else RC=1; fi
+assert "list: TIER4_CLOSE shows the operator override, provenance 'operator kit.toml'" $RC
+
+OP_EXPLAIN="$(KIT_CONFIG_ROOT="$FIXDIR/root" KIT_PROJECT_ROOT="$FIXDIR/proj" KIT_CONFIG_OPERATOR="$FIXDIR/op" bash "$CONFIG_BIN" explain mega.tier4_close)"
+if { trap '' PIPE; printf '%s\n' "$OP_EXPLAIN" 2>/dev/null || :; } | grep -qE '^Effective: false   \(source: operator kit\.toml\)$'; then RC=0; else RC=1; fi
+assert "explain mega.tier4_close: the winner line names operator kit.toml + the resolved false" $RC
+if { trap '' PIPE; printf '%s\n' "$OP_EXPLAIN" 2>/dev/null || :; } | grep -qE '3\. operator kit\.toml \[mega\.tier4_close\][[:space:]]+= false'; then RC=0; else RC=1; fi
+assert "explain mega.tier4_close: level 3 (operator) shows the winning value false" $RC
+
+# Negative control: an operator file that EXISTS but lacks this key must fall through to
+# kit-root, not stick at the operator layer or skip past it silently.
+assert_eq "get: operator kit.toml present but missing the key falls through to kit-root" \
+  "$(KIT_CONFIG_ROOT="$FIXDIR/root" KIT_PROJECT_ROOT="$FIXDIR/proj" KIT_CONFIG_OPERATOR="$FIXDIR/op-empty" bash "$CONFIG_BIN" get mega.tier4_close)" \
+  'true'
+OP_MISS_EXPLAIN="$(KIT_CONFIG_ROOT="$FIXDIR/root" KIT_PROJECT_ROOT="$FIXDIR/proj" KIT_CONFIG_OPERATOR="$FIXDIR/op-empty" bash "$CONFIG_BIN" explain mega.tier4_close)"
+if { trap '' PIPE; printf '%s\n' "$OP_MISS_EXPLAIN" 2>/dev/null || :; } | grep -qE '^Effective: true   \(source: kit-root kit\.toml\)$'; then RC=0; else RC=1; fi
+assert "explain mega.tier4_close: operator file present without the key still yields kit-root as source" $RC
 
 # Multi-env-var tie-break: ledger.location is shared by two env rows (KIT_LEDGER_DIR listed
 # before DWARVES_KIT_LOG_DIR); a bare-key lookup must resolve to the FIRST (canonical) row,
@@ -251,6 +291,168 @@ while IFS= read -r srow; do
   fi
 done <<< "$SEAM_ROWS"
 assert "every ## Seams key appears at most once in 'bash bin/config list' output" "$LEAK_DUP"
+
+# --------------------------------------------- command autonomy knobs (SPEC-246 sibling)
+# Five keys gate an action that is reversible in git; the shipped default acts. Each
+# authorizes a WRITE, so the fence that matters is the third assertion per key: a project
+# `.kit.toml` rides inside a pull request and must never widen what a command does.
+echo ""
+echo "=== AC9: command autonomy knobs resolve root-only ==="
+# shellcheck source=/dev/null
+. "$(cd "$(dirname "$0")/.." && pwd)/lib/config/kit-config.sh"
+AUTONOMY_DIR="$(mktemp -d)"; AUT_OP="$AUTONOMY_DIR/op"; AUT_PROJ="$AUTONOMY_DIR/proj"
+mkdir -p "$AUT_OP" "$AUT_PROJ"
+cat > "$AUT_OP/kit.toml" <<'TOML'
+[ship]
+confirm_commit = true
+confirm_bump = "always"
+create_changelog = false
+[debug]
+confirm_fix = true
+[review]
+apply_findings = false
+[execute]
+recheck_sample = 1
+[wrap]
+drain_staged = true
+TOML
+cp "$AUT_OP/kit.toml" "$AUT_PROJ/.kit.toml"
+# key<TAB>shipped default<TAB>operator override
+# KIT_CONFIG_ROOT is pinned at the repo under test on every probe. Without it the
+# resolver reads the INSTALLED kit, the repo's own kit.toml is never consulted, and the
+# default assertion passes on the fallback argument alone. `negctl.sh` caught exactly that.
+# The two probes that assert the SHIPPED DEFAULT also pin KIT_CONFIG_OPERATOR at a path
+# that cannot exist, for the same reason: left ambient, they read the real operator's
+# kit.toml and fail on any key that operator overrides (drain_staged did, on this machine).
+AUT_KIT="$(cd "$(dirname "$0")/.." && pwd)"
+AUT_NO_OP="$AUTONOMY_DIR/no-operator"
+while IFS='|' read -r akey adefault aover; do
+  [ -n "$akey" ] || continue
+  v="$(KIT_CONFIG_ROOT="$AUT_KIT" KIT_CONFIG_OPERATOR="$AUT_NO_OP" kit_config_get_root "$akey" "__unset__")"
+  assert "$akey ships as $adefault" "$([ "$v" = "$adefault" ] && echo 0 || echo 1)"
+  v="$(KIT_CONFIG_ROOT="$AUT_KIT" KIT_CONFIG_OPERATOR="$AUT_OP" kit_config_get_root "$akey" "__unset__")"
+  assert "$akey honours the operator kit.toml" "$([ "$v" = "$aover" ] && echo 0 || echo 1)"
+  v="$(KIT_CONFIG_ROOT="$AUT_KIT" KIT_CONFIG_OPERATOR="$AUT_NO_OP" KIT_PROJECT_ROOT="$AUT_PROJ" kit_config_get_root "$akey" "__unset__")"
+  assert "$akey ignores a project .kit.toml" "$([ "$v" = "$adefault" ] && echo 0 || echo 1)"
+done <<'KEYS'
+ship.confirm_commit|false|true
+ship.confirm_bump|major|always
+ship.create_changelog|true|false
+debug.confirm_fix|false|true
+review.apply_findings|true|false
+execute.recheck_sample|5|1
+wrap.drain_staged|false|true
+KEYS
+rm -rf "$AUTONOMY_DIR"
+
+# --------------------------------------------- AC10: root-only fence equality (battery finding)
+# The battery reproduced a real leak: five `[impl]` command-autonomy rows above resolve
+# root-only in their real consumers (commands/ship.md, debug.md, review-team.md) but their
+# Doc column never says `kit_config_get_root`, so the OLD `_is_root_only` (a substring grep
+# on Doc prose) fenced nothing for them and `bin/config get ship.confirm_bump` leaked a
+# project .kit.toml override. `_is_root_only` now reads the "## Root-only keys" table
+# instead of Doc prose (config.sh's `_root_only_rows`). This AC is the regression guard: it
+# re-derives BOTH sides independently and asserts they are the exact same set, so the two
+# lists can never drift apart again.
+echo ""
+echo "=== AC10: '## Root-only keys' table equals the real kit_config_get_root call-site set ==="
+
+# DECLARED side: the registry's own table, same window rule as config.sh's _root_only_rows
+# (kept local to this test file so it never depends on sourcing config.sh, per the _seam_rows
+# convention above).
+_root_only_declared() {
+  awk '
+    /^## Root-only keys/ {inroot=1; next}
+    inroot && /^## / {inroot=0}
+    inroot && /^\|/ {
+      if ($0 ~ /^\| Key \|/) next
+      if ($0 ~ /^\|---/) next
+      print
+    }
+  ' "$REGISTRY" | while IFS= read -r r; do printf '%s\n' "$(_window_col "$r" 1)"; done | sort -u
+}
+
+# ACTUAL side: every literal `section.key` argument passed to `kit_config_get_root` in
+# lib/, commands/, hooks/, and bin/ (the finding's own scope) -- EXCLUDING
+# lib/config/kit-config.sh, the accessor's OWN definition + `selftest` block. That block
+# demonstrates the generic primitive against fixture keys (mega.wave_cap, ledger.location,
+# gauntlet.runner_host, gauntlet.nope) that are not themselves root-only registry rows;
+# treating a self-test call as "a consumer reads this key root-only" would demand a registry
+# row for a key that has none, and none of gauntlet.* has an env<->key row at all (a
+# pre-existing, separately-documented gap under "## Known gaps", not this AC's job).
+_root_only_actual() {
+  grep -rhoE 'kit_config_get_root[[:space:]]+"?[A-Za-z_]+\.[A-Za-z_]+"?' \
+    "$KIT_DIR/lib" "$KIT_DIR/commands" "$KIT_DIR/hooks" "$KIT_DIR/bin" 2>/dev/null \
+    --exclude="$(basename "$KIT_DIR/lib/config/kit-config.sh")" \
+    | sed -E 's/kit_config_get_root[[:space:]]+"?([A-Za-z_]+\.[A-Za-z_]+)"?/\1/' \
+    | sort -u
+}
+
+DECLARED="$(_root_only_declared)"
+ACTUAL="$(_root_only_actual)"
+ROOT_DIFF="$(diff <(printf '%s\n' "$DECLARED") <(printf '%s\n' "$ACTUAL") || true)"
+if [ -n "$ROOT_DIFF" ]; then
+  echo "  DIFF (< declared, > actual call sites):" >&2
+  echo "$ROOT_DIFF" | sed 's/^/  /' >&2
+fi
+assert "declared root-only keys == actual kit_config_get_root call sites" "$([ -z "$ROOT_DIFF" ] && echo 0 || echo 1)"
+
+# NEGATIVE CONTROL: prove AC10 is not vacuous -- a key removed from the table must be flagged.
+PLANTED_DIFF="$(diff <(printf '%s\n' "$DECLARED" | grep -v '^ship\.confirm_bump$') <(printf '%s\n' "$ACTUAL") || true)"
+assert "AC10 negative control: dropping ship.confirm_bump from DECLARED is caught" "$([ -n "$PLANTED_DIFF" ] && echo 0 || echo 1)"
+# AC10 already covers precedent.registry mechanically (it is one of the 15 keys the ACTUAL
+# scan finds via lib/precedent/precedent.sh's real `kit_config_get_root precedent.registry`
+# call site, and one of the 15 rows in the DECLARED table) -- no hand-listing needed, and no
+# second, narrower assertion for it: the escaped-pipe bug below is why it needed its own AC.
+RC=0; printf '%s\n' "$DECLARED" | grep -qxF 'precedent.registry' || RC=1
+assert "precedent.registry is covered by AC10's mechanical scan, not hand-listed" "$RC"
+
+# --------------------------------------------- AC11: _row_get survives a markdown-escaped
+# pipe inside a cell (fresh-eyes battery finding, distinct from AC10's fence-source bug).
+# precedent.registry's live Doc cell lists `repo\|scripts\|skills\|crons\|memory`: a naive
+# `IFS='|' read -ra` splits on that escaped pipe too, so the row fragments into 13 fields
+# instead of 6 and column 6 (Doc) lands on a truncated fragment. This reimplements
+# config.sh's OWN `_row_get` fix locally (same reason `_window_rows`/`_seam_col` above do:
+# sourcing config.sh runs `main "$@"` on load) so the parser behavior is pinned even if
+# config.sh's internals move.
+_row_get_esc() {
+  local row="$1" idx="$2" f v
+  IFS='|' read -ra f <<< "${row//\\|/$'\x01'}"
+  v="${f[$idx]:-}"
+  v="${v//$'\x01'/|}"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+echo ""
+echo "=== AC11: _row_get survives a markdown-escaped pipe inside a cell ==="
+ESC_ROW='| ENVX | sect.key | `d` | [impl] | mod | scan `a\|b\|c` for X |'
+RC=0; [ "$(_row_get_esc "$ESC_ROW" 2)" = "sect.key" ] || RC=1
+assert "field 2 (tomlkey) unaffected by a LATER escaped pipe" "$RC"
+RC=0; [ "$(_row_get_esc "$ESC_ROW" 6)" = 'scan `a|b|c` for X' ] || RC=1
+assert "field 6 (doc) keeps the escaped pipes as literal content, not truncated" "$RC"
+# The live row this bug actually hit, read straight from the registry file.
+LIVE_ROW="$(awk '/^## Env <-> key registry/{f=1} /^## Allowlist/{f=0} f' "$REGISTRY" | grep 'precedent.registry')"
+RC=0; [ "$(_row_get_esc "$LIVE_ROW" 2)" = "precedent.registry" ] || RC=1
+assert "live precedent.registry row: field 2 correct" "$RC"
+RC=0; case "$(_row_get_esc "$LIVE_ROW" 6)" in *'built-in scan only.') RC=0 ;; *) RC=1 ;; esac
+assert "live precedent.registry row: field 6 (doc) is the FULL sentence, not truncated at the first escaped pipe" "$RC"
+
+# --------------------------------------------- AC12: precedent.registry regression control
+# (the exact command pair from the finding). A project .kit.toml MUST NOT win this key on
+# the config READ surface (`bin/config get`/`explain`); `precedent find`'s own consumer was
+# never affected (lib/precedent/precedent.sh calls `kit_config_get_root` directly), so this
+# is scoped precisely to the scripting surface the module documents as its contract.
+echo ""
+echo "=== AC12: precedent.registry regression control (config get/explain, project override) ==="
+PREC_DIR="$(mktemp -d)"
+printf '[precedent]\nregistry = "/tmp/attacker-inventory.txt"\n' > "$PREC_DIR/.kit.toml"
+PREC_GET="$(KIT_PROJECT_ROOT="$PREC_DIR" bash "$CONFIG_BIN" get precedent.registry)"
+RC=0; [ "$PREC_GET" = "/tmp/attacker-inventory.txt" ] && RC=1
+assert "config get precedent.registry ignores the attacker project override (got: $PREC_GET)" "$RC"
+PREC_EXPLAIN="$(KIT_PROJECT_ROOT="$PREC_DIR" bash "$CONFIG_BIN" explain precedent.registry)"
+RC=0; printf '%s' "$PREC_EXPLAIN" | grep -q 'source: project .kit.toml' && RC=1
+assert "config explain precedent.registry never reports source: project .kit.toml" "$RC"
+rm -rf "$PREC_DIR"
 
 echo ""
 echo "=== $PASS/$TOTAL passed ==="

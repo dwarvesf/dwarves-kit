@@ -235,7 +235,7 @@ CC_SEMANTIC_CMD="cat tests/fixtures/semantic-llm-out.json" bin/cc-semantic --roo
 bin/cc-semantic --days 7                             # real run (uses claude -p)
 ```
 
-## cc-vps-report (SG-05)
+## cc-vps-report
 
 **Feature:** bridge the weekly cc-observe digest into the LIVE vps-mon: HMAC-signed snapshot of headline metrics + a heartbeat ping that surfaces digest liveness on the public `/status` page.
 **Date:** 2026-06-15 · **Lane:** full · **Host:** dev laptop · **Mega-goal:** cc-elevation-r3 sub-goal 05 (supersedes r2 SG-01 cc-notify). **Target:** personal `mon-ingest` (`https://mon-ingest.han-ws.workers.dev`, CF account Han Ngo).
@@ -356,11 +356,11 @@ curl -s https://mon-ingest.han-ws.workers.dev/status/ai-substrate   # the item r
 ```
 
 
-## Native OTel eval (SG-06)
+## Native OTel eval
 
 **Type:** eval, not code. SG-06 owes a written adopt-or-skip verdict, not a behavioral run, so its
 proof **is** the verdict. Canonical artifact:
-`research/2026-06-15-claude-code-usage-metrics-and-tooling.md`, section "Native OTel eval (SG-06)".
+`research/2026-06-15-claude-code-usage-metrics-and-tooling.md`, section "Native OTel eval".
 
 **Verdict:** CONDITIONAL-ADOPT, the metric source is valuable (live cost + per-turn/per-tool
 latency the transcript views cannot produce); wiring is gated on (i) vps-mon gaining OTLP ingest
@@ -576,4 +576,467 @@ cd tools/cc-observe
 bash tests/smoke.sh                                          # -> smoke: all 40 passed (incl. 36-40)
 bin/cc-observe hooks --file tests/fixtures/goal-hook-sample.jsonl --json   # 3 inline-echo rows + real-hook.sh
 bin/cc-observe hooks --days 30                               # real data: goal rows now stable inline-echo:<hash>
+```
+
+
+## SPEC-254 `burn`: live per-session token burn
+
+**Feature:** `session observe burn` ranks sessions by token burn over a `--since` minutes window. It rolls subagents into their parent, deduplicates streamed usage, and shows live context and the owning PID. Spec: `docs/specs/SPEC-254-session-observe-burn.md`.
+**Date:** 2026-09-10 · **Lane:** normal (classified full) · **Host:** Hans Air M4 · **Commit:** `1c5484b`
+
+### Confirmation run-table
+
+| Check | Command | Expected | Result |
+|---|---|---|---|
+| Suite green | `bash tests/smoke.sh \| tail -1` | `smoke: all 56 passed` | PASS |
+| Untrusted input (review F1-F3) | smoke 50-52 | non-dict line, message, pid file: exit 0, valid row still printed | PASS |
+| Id-less usage (review F4) | smoke 53 | two id-less entries count reqs 2 | PASS |
+| mtime skip (review F5) | smoke 54 + 55 | pre-cutoff file absent, in-window file present | PASS |
+| ctx file order (review F6) | smoke 56 | ctx 7001 from the trailing untimestamped turn | PASS |
+| Feature registry fresh | `bash tests/test-meta.sh` | `All meta tests passed.` | PASS |
+| Dedup (V3) | smoke 41 | session A reqs 4, not 5 | PASS |
+| Subagent roll-up (V2) | smoke 42 | subs 1, tokens folded into parent | PASS |
+| ctx main chain only (V4) | smoke 43 | ctx 601, not the sidechain 10020 | PASS |
+| Rank key (V5) | smoke 44 | high cache-write session first | PASS |
+| PID map (V6) | smoke 45 | A maps 55555, B shows `-` | PASS |
+| Window (V1) | smoke 46 + 47 | 2h-old entry absent at 60, present at 180 | PASS |
+| JSON (V7) | smoke 48 | valid, `window_min` 60, rank order kept | PASS |
+| Report unchanged (V8) | smoke 49 | no burn section | PASS |
+| Live, real data | `bash bin/session observe burn --since 60 --top 3` | ranked table under 5s | PASS, 3.84s wall, 12 sessions |
+
+### Negative control
+
+`if key in r["seen_keys"]:` was replaced with `if False:` in a committed tree, and the dedup went away. Smoke returned `47 passed, 2 FAILED` (41 reqs, 42 roll-up). `git checkout` restored the file, and smoke returned `all 49 passed`.
+
+After the review fixes, the F1 guard and the F6 file-order update were reverted together. Smoke returned `54 passed, 2 FAILED` (50 crashed with `AttributeError`, 56 printed ctx 900001). Restored: `all 56 passed`.
+
+### Reproduce
+
+```bash
+bash lib/session/observe/tests/smoke.sh      # -> smoke: all 56 passed
+bash bin/session observe burn --since 60     # live ranked table
+bash bin/session observe burn --json         # {window_min, sessions[]}
+```
+
+## SPEC-289 `entry-fee`: the fixed context entry fee per turn
+
+**Feature:** `session observe entry-fee` sizes the preamble every agent turn re-reads before any work. The per-session total is measured (the first main-chain assistant turn's input + cache-creation + cache-read); the per-component split is estimated at four characters per token over the rendered preamble text and is labelled an estimate everywhere. Adds a per-repo median and, with `--trend`, ISO-week medians. Spec: `docs/specs/SPEC-289-observe-entry-fee.md`. Row: ID-878.
+**Date:** 2026-09-16 · **Lane:** full · **Host:** dev laptop (macOS 27.0)
+
+### Acceptance criteria
+
+| # | Criterion | Source |
+|---|---|---|
+| E1 | Per-component breakdown of the preamble | ID-878 "per-component breakdown" |
+| E2 | Per-repo figure, since the memory index and CLAUDE.md stack differ per checkout | ID-878 "a per-repo figure" |
+| E3 | A trend, so a preamble cleanup is visible | ID-878 "a trend so progress is visible" |
+| E4 | The measured half is never presented as an estimate, nor the estimate as a measurement | SPEC-289 Behaviour |
+| E5 | Lives inside the existing CLI beside `cost` and `burn`, not as a sibling script | ID-878 "belongs beside them" |
+| E6 | Read-only, stdlib only, no new dependency | module contract |
+
+### Run table
+
+| Check | Command | Expected | Result |
+|---|---|---|---|
+| Module suite green | `bash lib/session/observe/tests/smoke.sh \| tail -1` | all cases pass | PASS, `smoke: all 79 passed` |
+| Kit suite green | `bash tests/run-all.sh \| tail -1` | every suite passes | PASS, `all 147 suites passed, 1 skipped for missing tooling` |
+| Header + median (E1) | smoke 62 | 4 sessions, 2 projects, median 2000 | PASS |
+| Split sized at 4 chars/token (E1) | smoke 63 | instructions 200, skill_listing 100 | PASS |
+| Remainder reconciles (E4) | smoke 64 | `(unattributed)` 1650 = 2000 - 350 | PASS |
+| Subagent transcript excluded | smoke 65 | its 99999 fee absent | PASS |
+| Sidechain-only transcript excluded | smoke 66 | 4 sessions, not 5 | PASS |
+| First turn wins, not a later one | smoke 67 | 18000 second turn ignored | PASS |
+| Per repo (E2) | smoke 68 | proj-beta 1 session, median 500 | PASS |
+| Trend, newest first (E3) | smoke 69 | W37 3/2000 above W36 1/1000 | PASS |
+| No trend without `--trend` | smoke 70 | weekly table absent | PASS |
+| Bare repo name resolves | smoke 71 | `alpha` -> proj-alpha only | PASS |
+| JSON carries the estimate flag (E4) | smoke 72 | `components_estimated` true, median_fee 2000 | PASS |
+| `report` unchanged (E5) | smoke 73 | no entry-fee section | PASS |
+| Overshoot is not a negative measurement (E4) | smoke 74 + 75 | `(estimate over measured)` 1000, share 200% | PASS |
+| Untrusted fields do not abort the scan | smoke 76 + 77 | exit 0, fee 700 still measured | PASS |
+| Worktree slugs fold into their repo (E2) | smoke 78 | one proj-alpha row, 2 sessions | PASS |
+| Multi-slug `--project` announced | smoke 79 | stderr names both slugs | PASS |
+| Live, real data (E1 E2 E3 E6) | `bash bin/session observe entry-fee --days 14 --top 8 --trend` | tables under 5s | PASS, 1.03s wall, 435 sessions, 8 repos |
+
+### Live run (2026-09-16, 14-day window)
+
+```
+# entry-fee  (435 sessions, 8 projects; median 52951 tokens re-read per turn, measured)
+  component split of one 94938-token session (108 sessions record the rendered preamble;
+  the split is ESTIMATED at 4 chars/token, only the totals are measured):
+  component                  est-tokens  share
+  -------------------------  ----------  -----
+  skill_listing                   22523    24%
+  instructions                    12653    13%
+  agent_listing_delta              6795     7%
+  hook_success                     1579     2%
+  hook_additional_context          1114     1%
+  output_style_instructions         882     1%
+  deferred_tools_delta              411     0%
+  session_context                   308     0%
+  environment                       189     0%
+  model                              39     0%
+  output_style                       31     0%
+  total_tokens_reminder              21     0%
+  date                               16     0%
+  (unattributed)                  48377    51%
+  per repo (median measured fee):
+  project                                         sessions  median-fee
+  ----------------------------------------------  --------  ----------
+  -Users-tieubao-workspace-tieubao-family-office         1      112659
+  -Users-tieubao-workspace-tieubao-dfoundation           1      107022
+  -Users-tieubao-workspace-tieubao-dotfiles              1      104169
+  ...ieubao-workspace-dwarvesf-dwarves-kit-queue         1       94938
+  -Users-tieubao                                         3       88987
+  -Users-tieubao-workspace-tieubao-ops-toolkit         396       54957
+  ...ce-tieubao-ops-toolkit-tools-vps-mon-worker         4       53352
+  ...tieubao-ops-toolkit-experiments-webnovel-dl         6       47507
+  weekly trend (median measured fee):
+  week      sessions  median-fee
+  --------  --------  ----------
+  2026-W38        42       54957
+  2026-W37       169      105299
+  2026-W36       221       51050
+  2026-W35         2      112171
+  2026-W34         1      113926
+```
+
+The two largest sized components, `skill_listing` at 22,523 and `instructions` at 12,653, sit in the same band as the 2026-09-13 hand measurement (26,813 and 18,893) taken on a different repo. The tool now produces that split on demand, per repo and per week, instead of once by hand.
+
+### Negative control
+
+`bash lib/gate/negctl.sh` dropped `cache_read_input_tokens` from the fee sum, the one term that carries most of a real preamble.
+
+```
+Exit: 0 (green before mutation)
+Changed: lib/session/observe/bin/session-observe
+Exit: 1 (under mutation, RED expected)
+Restore: git checkout HEAD -- lib/session/observe/bin/session-observe
+Exit: 0 (green after restore)
+Verdict: PASS
+```
+
+### Reproduce
+
+```bash
+bash lib/session/observe/tests/smoke.sh                        # -> smoke: all 79 passed
+bash bin/session observe entry-fee --days 14 --top 8 --trend   # live tables
+bash bin/session observe entry-fee --days 14 --json            # machine-readable
+```
+
+### `--detail` sub-rows: instructions per file, hook_success per hook (2026-09-23)
+
+**Feature:** `instructions` and `hook_success` sub-split by file / SessionStart hook, so
+"which CLAUDE.md/MEMORY.md file" and "which hook injects what" no longer need a
+hand-rolled python pass over the transcript. A hook whose output spilled to a file
+(harness inline-cap overflow, `content` carries `Output too large`) is flagged
+`SPILLED`. `--detail` gates the sub-rows in the text table; `--json` always carries
+them. Header wording fixed to match what the code sizes (the transcript's rendered
+attachment text, not "disk"). Spec delta: `docs/specs/SPEC-289-observe-entry-fee.md`.
+
+#### Run table
+
+| Check | Command | Expected | Result |
+|---|---|---|---|
+| Module suite green | `bash lib/session/observe/tests/smoke.sh \| tail -1` | all cases pass | PASS, `smoke: all 102 passed` |
+| Instructions sub-rows sum to parent | smoke 98 | A.md 150 + B.md 50 = instructions 200 | PASS |
+| hook_success sub-rows sum to parent, spilled flagged | smoke 99 | tool-first.sh 90 + repo-memory.sh 58 = hook_success 148, repo-memory.sh `SPILLED` | PASS |
+| Zero-token spilled hook still shown, flagged | smoke 99b | huge-dump.sh 0 tokens, `SPILLED` | PASS |
+| No sub-rows without `--detail` | smoke 100 | neither file path nor hook label prints | PASS |
+| `--json` always carries sub-rows | smoke 101 | `split_components[].files`/`.hooks` present with no `--detail`, incl. the zero-token spill | PASS |
+| Existing entry-fee assertions unaffected | smoke 62-79, 91-97 | unchanged | PASS |
+| Live, real transcript | `session-observe entry-fee --file <2026-09-23 session>.jsonl --detail` | instructions splits by CLAUDE.md/MEMORY.md, hook_success splits by command | PASS, see below |
+
+#### Live run (2026-09-23, one real session)
+
+```
+$ session-observe entry-fee --file <a real ~/.claude/projects/<slug>/<session>.jsonl> --detail
+  component                  est-tokens  share
+  -------------------------  ----------  -----
+  skill_listing                   15858    20%
+  instructions                    14227    18%
+  ...
+  hook_success                     2956     4%
+  ...
+  (unattributed)                  36277    47%
+    instructions detail, per file (est-tokens):
+  <operator's global CLAUDE.md>                                        7209
+  <repo's own CLAUDE.md>                                                3535
+  <repo's git-shared MEMORY.md>                                         1975
+  <vault-root CLAUDE.md>                                                1508
+    hook_success detail, per SessionStart hook (est-tokens; SPILLED = output persisted to a file):
+  ~/.claude/hooks/repo-memory/repo-memory.sh        2180
+  Loading ponytail mode...                           776
+```
+
+(Paths genericized here; this repo's `test-no-personal-paths` suite forbids an
+operator's home path in a committed doc. The real run showed four instruction files
+ranked by size, largest first, the actual leaf files a real transcript carried.)
+
+`7209 + 3535 + 1975 + 1508 = 14227` (the instructions row), `2180 + 776 = 2956` (the
+hook_success row). Neither file in this live session spilled.
+
+#### Negative control
+
+`bash lib/gate/negctl.sh` dropped the `files` handling for `instructions` (returned the
+function's body without calling `_split_instruction_files`) and the `hook_rows`
+accumulation for `hook_success`.
+
+```
+Exit: 0 (green before mutation)
+Changed: lib/session/observe/bin/session-observe
+Exit: 1 (under mutation, RED: smoke 98/99/99b/101 fail, no sub-rows to assert against)
+Restore: git checkout HEAD -- lib/session/observe/bin/session-observe
+Exit: 0 (green after restore)
+Verdict: PASS
+```
+
+Pre-change-binary control (this feature did not exist before): `git show
+origin/master:lib/session/observe/bin/session-observe` copied to a scratch path inside
+the repo (so `_repo_root()` still resolves) and run directly against the new
+`tests/fixtures/entryfee-detail/` fixture:
+
+```
+$ OLD=lib/session/observe/bin/session-observe-old   # git show origin/master:... > $OLD
+$ "$OLD" entry-fee --root tests/fixtures/entryfee-detail --detail
+usage: session-observe [-h] [--file FILE | --project PROJECT] [--root ROOT]
+                       [--days DAYS] [--top TOP] [--latency] [--errors TOOL]
+                       [--since SINCE] [--trend] [--json]
+                       {skills,tools,hooks,subagents,friction,sessions,cost,burn,entry-fee,report}
+session-observe: error: unrecognized arguments: --detail
+$ echo $?
+2
+$ "$OLD" entry-fee --root tests/fixtures/entryfee-detail --json | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+comps = {c['component']: c for c in d['split_components']}
+print(list(comps['instructions'].keys()))
+print(list(comps['hook_success'].keys()))
+"
+['component', 'est_tokens']
+['component', 'est_tokens']
+```
+
+`--detail` does not exist on the pre-change binary (exit 2, argparse refuses it), and
+its JSON carries no `files`/`hooks` sub-row keys, confirming the new assertions
+(smoke 98-101, incl. 99b) exercise genuinely new behavior, not an existing path re-asserted.
+
+#### Reproduce
+
+```bash
+bash lib/session/observe/tests/smoke.sh                                  # -> smoke: all 102 passed
+bash bin/session observe entry-fee --days 14 --detail                    # live, text sub-rows
+bash bin/session observe entry-fee --days 14 --json | jq '.split_components'  # sub-rows unconditional
+```
+
+## SPEC-301 `tools --errors`: a tool's error results grouped by message prefix
+
+**Feature:** `session observe tools --errors <tool>` replaces the standard table with a prefix-grouped table of that tool's `is_error` tool_result content (first 160 chars, whitespace-collapsed, ranked by count with a share column, honouring `--top`), plus `tool_error_groups` in `--json`. The count table's "why" is one flag away instead of a hand-rolled python one-liner. Spec: `docs/specs/SPEC-301-observe-tool-errors.md`. Row: ID-903.
+**Date:** 2026-09-19 · **Lane:** full · **Host:** dev laptop (macOS 27.0)
+
+### Acceptance criteria
+
+| # | Criterion | Source |
+|---|---|---|
+| G1 | `--errors <tool>` groups that tool's error results by message prefix | ID-903 |
+| G2 | Prefix is the first 160 chars of the error text, whitespace-collapsed | ID-903 precedent (the 30-line python) + SPEC-301 |
+| G3 | Error text extracted from both content shapes (string, list-of-blocks) | SPEC-301 contract |
+| G4 | A tool with zero errors prints an honest empty state | SPEC-301 contract |
+| G5 | `--errors` on a non-tools view refuses at parse (exit 2) | SPEC-301 contract |
+| G6 | The standard tools view and `report` unchanged without the flag | SPEC-301 contract |
+| G7 | `--json` carries `tool_error_groups` when the flag is set | SPEC-301 contract |
+
+### Run table
+
+| Check | Command | Expected | Result |
+|---|---|---|---|
+| Module suite green | `bash lib/session/observe/tests/smoke.sh \| tail -1` | all cases pass | PASS, `smoke: all 87 passed` |
+| Grouped table, ranked by count (G1 G2) | smoke 80 | 127-msg x3 (60%) above exit-1 x2 (40%) | PASS |
+| Whitespace variants merge (G2) | smoke 81 | one `See deploy.log` row, not two | PASS |
+| List-block content (G3) | smoke 82 | `File does not exist.` extracted, no wrapper | PASS |
+| Honest empty state (G4) | smoke 83 | `no error results recorded for Agent` | PASS |
+| Standard view unchanged (G6) | smoke 84 | Bash 6/5, no group table | PASS |
+| JSON groups (G7) | smoke 85 | `tool_error_groups` total 5, 2 groups | PASS |
+| Non-tools refusal (G5) | smoke 86 | `skills --errors` exits 2 | PASS |
+| Report refusal (G5 G6) | smoke 87 | `report --errors` exits 2 | PASS |
+| Live, real data (G1 G6) | `tools --errors EnterWorktree --days 14` | the dominant cause reads as one row | PASS, run below |
+
+### Live run (2026-09-19, 14-day window, real transcripts)
+
+```
+Command: lib/session/observe/bin/session-observe tools --errors EnterWorktree --days 14
+Exit: 0
+# tool errors: EnterWorktree  (37 error results across 2154 transcripts)
+  prefix                                                              count  share
+  <tool_use_error>EnterWorktree cannot create a worktree from a subagent   31    84%
+    with a cwd override (isolation: "worktree" or explicit cwd)...
+  Cannot enter worktree: the current working directory .../ops-toolkit      4    11%
+    is the repository root, not an isolated worktree...
+  <tool_use_error>Already in a worktree session. Pass `path`...              1     3%
+  Cannot create a worktree: not in a git repository and no                  1     3%
+    WorktreeCreate hooks are configured...
+```
+
+84 percent of the tool's errors are the subagent-cwd-override case the row
+predicted (17 of 19 in its sweep week). The count table's "15 percent error
+rate" now has its why in one command. (Prefixes above are line-wrapped for
+the doc; the table prints one row per group.)
+
+### Negative control
+
+`bash lib/gate/negctl.sh` deleted the `tool_err_msg` tally line, so every
+tool's group table comes out empty.
+
+```
+Exit: 0 (green before mutation)
+Changed: lib/session/observe/bin/session-observe
+Exit: 1 (under mutation, RED expected)
+Restore: git checkout HEAD -- lib/session/observe/bin/session-observe
+Exit: 0 (green after restore)
+Verdict: PASS
+```
+
+### Test plan coverage
+
+| Spec row | Run |
+|---|---|
+| two message families ranked by count | smoke 80 |
+| whitespace variants merge | smoke 81 |
+| list-block content shape | smoke 82 |
+| tool with no errors | smoke 83 |
+| no flag: standard table unchanged | smoke 84 |
+| --json tool_error_groups | smoke 85 |
+| --errors on skills / report | smoke 86 + 87 |
+
+### Rollback
+
+`git revert` the feature commit. The flag, the `tool_err_msg` tally and the
+fixture/tests leave together; the standard tools view is untouched either way.
+
+### Reproduce
+
+```bash
+bash lib/session/observe/tests/smoke.sh                          # -> smoke: all 87 passed
+bash bin/session observe tools --errors EnterWorktree --days 14  # live group table
+bash bin/session observe tools --errors Bash --days 7 --json     # tool_error_groups
+```
+
+## SPEC-353 `hooks` counts every hook event, not just Stop
+
+**Feature:** `session observe hooks` used to read durations only from `hookInfos` (Stop hooks only, via `stop_hook_summary` system entries). It now also aggregates `attachment` records (`hook_success`, `hook_cancelled`, `hook_non_blocking_error`, or any type carrying `command` + `durationMs`) for every other event, keyed `(hook label, event)` so an event column shows which event a hook is slow under. A headless (`claude -p`) transcript has no `hookInfos` at all; its Stop hooks are read from the per-file-buffered `attachment` copy instead of being silently zeroed. Spec: `docs/specs/SPEC-353-observe-hooks-all-events.md`.
+**Date:** 2026-09-28 · **Lane:** normal · **Host:** dev laptop (macOS 27.0)
+
+### Acceptance criteria
+
+| # | Criterion | Source |
+|---|---|---|
+| H1 | Stop comes only from `hookInfos`; a duplicate Stop `attachment` in the same file adds nothing | SPEC-353 AC1 |
+| H2 | A SessionStart `attachment` hook (previously invisible) now surfaces | SPEC-353 AC2 |
+| H3 | Same command under different events splits into separate `(label, event)` rows | SPEC-353 AC3/AC4 |
+| H4 | `hook_cancelled` (timed-out) attachments are counted, not filtered | SPEC-353 AC5 |
+| H5 | An `attachment` with no `command`/`durationMs`, and a `hookInfos` entry with no `durationMs`, produce no row (not a zero-ms row) | SPEC-353 AC6 |
+| H6 | Text table gains an `event` column; `--json` gains `event` per row, one row per `(hook, event)` | SPEC-353 AC7 |
+| H7 | A headless (`entrypoint: sdk-cli`) transcript with no `hookInfos` still counts its Stop hook from the attachment | SPEC-353 AC10, "headless gap" |
+| H8 | The per-file Stop reconciliation is scoped per file: a headless file's Stop attachment commits while a non-headless file's duplicate is still discarded | SPEC-353 AC10 negative control |
+
+### Run table
+
+| Check | Command | Expected | Result |
+|---|---|---|---|
+| Module suite green | `bash lib/session/observe/tests/smoke.sh \| tail -1` | all cases pass | PASS, `smoke: all 111 passed` |
+| Stop from hookInfos only (H1) | smoke 102 | `stop-hook.sh`/`Stop` runs=1; `nodur-hook.sh` absent | PASS |
+| SessionStart surfaces (H2) | smoke 103 | `tool-first.sh`/`SessionStart` runs=1, maxms>=1500 | PASS |
+| PreToolUse two samples (H3) | smoke 104 | `pre-hook.sh`/`PreToolUse` runs=2, max=44 | PASS |
+| (label, event) split (H3) | smoke 105 | `pre-hook.sh`/`PostToolUse` runs=1 maxms=70, separate from PreToolUse row | PASS |
+| Cancelled hook counted (H4) | smoke 106 | `repo-memory.sh`/`SessionStart` (cancelled) runs=1 maxms>=3500 | PASS |
+| No-duration/no-command skipped (H5) | smoke 107 | exactly 5 `(hook, event)` rows total | PASS |
+| Event column, json cardinality (H6) | smoke 108 | header carries `event`; every json row carries `event` | PASS |
+| Headless gap (H7) | smoke 109 | `headless-stop-hook.sh`/`Stop` runs=1 maxms=25, from the attachment alone | PASS |
+| Per-file scoping (H8) | smoke 110 | headless file's Stop row present; non-headless file's duplicate still absent | PASS |
+| Regression: existing hook cases | smoke 4, 5, 6 | slow/fast/error cases still pass under the shifted `$6` column | PASS |
+| Regression: /goal Stop-hook collapse | smoke 36 | alpha goal still one `inline-echo:<hash>` row, count 3 | PASS |
+| vps-report suite green | `bash lib/session/observe/tests/test-vps-report.sh \| tail -1` | all cases pass | PASS, `vps-report: all 6 passed` |
+| Live, real data, before/after (H2 H6 H7) | see below | SessionStart/PreToolUse/PostToolUse rows appear only in the fixed build | PASS, run below |
+
+### Live run (2026-09-28, real transcript, before/after)
+
+Same real ops-toolkit transcript used to ground the spec's Problem section (294 `hook_success` attachments, 22 `stop_hook_summary` entries).
+
+Before this change (pre-fix `bin/session-observe`, `git show 77aea8e9:...` swapped in, then restored):
+
+```
+Command: session-observe hooks --file <ops-toolkit transcript> --top 8
+# hooks  (2 hook errors across 1 transcripts)
+  hook                       runs  p50ms  p95ms  maxms                                     sample
+  anchor-root.sh               60    102    866    901  bash ${CLAUDE_PLUGIN_ROOT}/hooks/anchor-root.sh ...
+  em-dash-fix.sh                15    135    184    186  ~/.claude/hooks/style-guard/em-dash-fix.sh
+  handoff-guard.sh              15    125    158    180  ~/.claude/hooks/style-guard/handoff-guard.sh
+  show-without-run-guard.sh     15    127    176    177  ~/.claude/hooks/style-guard/show-without-run-guard.sh
+  verification-evidence.sh      15    114    163    165  ~/.claude/hooks/verification-evidence/verification-evidence...
+  secret-guard-stop.sh          15     85    124    140  ~/.claude/hooks/secret-guard/secret-guard-stop.sh
+  on-stop.sh                    15     21    100    105  ${CLAUDE_PLUGIN_ROOT}/scripts/on-stop.sh
+  inline-echo:f632d15a          15     40     48     51  if [ -z "${HOME-}" ]; ...
+```
+
+Every row is a Stop hook (no `event` column at all; SessionStart/PreToolUse/PostToolUse never appear).
+
+After this change:
+
+```
+Command: session-observe hooks --file <ops-toolkit transcript> --top 8
+# hooks  (2 hook errors across 1 transcripts)
+  hook                         event  runs  p50ms  p95ms  maxms                                sample
+  anchor-root.sh         PostToolUse     6     78   2215   2215  bash ${CLAUDE_PLUGIN_ROOT}/hooks/anchor-root.sh ...
+  repo-memory.sh        SessionStart     1   1770   1770   1770  ~/.claude/hooks/repo-memory/repo-memory.sh
+  anchor-root.sh                Stop    60    102    866    901  bash ${CLAUDE_PLUGIN_ROOT}/hooks/anchor-root.sh ...
+  anchor-root.sh        SessionStart     1    643    643    643  bash ${CLAUDE_PLUGIN_ROOT}/hooks/anchor-root.sh ...
+  branch-guard.sh         PreToolUse     5    149    278    278  ~/.claude/hooks/branch-guard/branch-guard.sh
+  Loading               SessionStart     1    244    244    244  Loading ponytail mode...
+  inline-echo:f632d15a    PreToolUse   143     59    130    238  if [ -z "${HOME-}" ]; ...
+  anchor-root.sh          PreToolUse     1    191    191    191  bash ${CLAUDE_PLUGIN_ROOT}/hooks/anchor-root.sh ...
+```
+
+`repo-memory.sh`/`SessionStart` at 1770ms is exactly the class of blind spot the item named (a slow SessionStart hook delaying every new session, invisible before this change). `anchor-root.sh`'s Stop row still reads runs=60 (unchanged by the fix, as it should: this file has `hookInfos`, so its duplicate Stop attachment is discarded).
+
+### Negative control
+
+`bash lib/gate/negctl.sh . "bash lib/session/observe/tests/smoke.sh" "git show 77aea8e9:lib/session/observe/bin/session-observe > lib/session/observe/bin/session-observe"`:
+
+```
+Command: bash lib/session/observe/tests/smoke.sh
+Exit: 0 (green before mutation)
+Mutation: git show 77aea8e9:lib/session/observe/bin/session-observe > lib/session/observe/bin/session-observe
+Changed: lib/session/observe/bin/session-observe
+Exit: 1 (under mutation, RED expected)
+Restore: git checkout HEAD -- lib/session/observe/bin/session-observe
+Exit: 0 (green after restore)
+Verdict: PASS
+```
+
+### Test plan coverage
+
+| Spec row | Run |
+|---|---|
+| AC1 Stop from hookInfos only | smoke 102 |
+| AC2 SessionStart surfaces | smoke 103 |
+| AC3 PreToolUse two samples | smoke 104 |
+| AC4 (label, event) split | smoke 105 |
+| AC5 cancelled hook counted | smoke 106 |
+| AC6 no-duration/no-command skipped, exact row count | smoke 107 |
+| AC7 event column + json cardinality | smoke 108 |
+| AC8 smoke column shift | smoke 4, 5 (updated) |
+| AC9 negative control | `lib/gate/negctl.sh`, this section |
+| AC10 headless gap + per-file scoping | smoke 109, 110 |
+| AC11 docs | `README.md`, `SPEC.md`, module docstring (this commit) |
+
+### Rollback
+
+`git revert` the feature commit. The `(label, event)` keying, the attachment branch, the per-file Stop buffer, and the fixture/tests leave together; a repo with only `hookInfos`-sourced Stop hooks would fall back to the pre-fix Stop-only view.
+
+### Reproduce
+
+```bash
+bash lib/session/observe/tests/smoke.sh                                      # -> smoke: all 111 passed
+bash lib/session/observe/tests/test-vps-report.sh                            # -> vps-report: all 6 passed
+python3 lib/session/observe/bin/session-observe hooks --file <transcript> --top 8   # live, real data
 ```

@@ -1,8 +1,12 @@
 ---
-description: "Systematic debug loop: root cause before any fix. Four phases, an evidence ledger, the 3-fix architecture wall."
+description: "Systematic debug loop: root cause before any fix. Four phases, an evidence ledger, the 3-fix architecture wall. Use for any bug, defect, regression, test failure, or unexpected behavior before proposing a fix: 'fix this bug', 'why does X fail', 'the test is failing', 'it broke after Y', 'debug X', 'bị lỗi', 'sửa bug', 'test fail', 'chạy sai'. Replaces superpowers:systematic-debugging."
 ---
 
 You are debugging a defect, regression, or test failure. You are not here to guess. Random fixes waste time and create new bugs.
+
+## Scope and triggers
+
+In a kit-adopted repo this replaces superpowers:systematic-debugging: a superset of it, adding the Phase 0 feedback loop, an on-disk ledger, and the guess-fix guard.
 
 ## The Iron Law
 
@@ -39,7 +43,7 @@ Write `.claude/debug/<slug>.md` from this template, and **append to it before ea
 
 Leave `## Root cause` blank until you have actually found it. While it is blank, the anti-rationalization hook will block any guess-fix "done" claim and send you back here. That is intended.
 
-**Escaped-defect marker (SPEC-062).** If this defect traces to a SHIPPED spec whose test plan
+**Escaped-defect marker.** If this defect traces to a SHIPPED spec whose test plan
 should have caught it, record the indictment so lane telemetry can aggregate test-design
 quality per spec: `bash lib/gate/gate-ledger.sh action <slug> "escaped-from=<spec-slug>"`. Skip
 when the defect predates the kit or traces to no spec; never guess the spec.
@@ -81,6 +85,17 @@ Do all of this before forming any fix.
    ```
 5. **Trace the bad value backward.** Where does it originate? What passed it in? Keep going up until you reach the source. Fix at the source, not the symptom.
 
+6. **Wait on the real condition, never a guess.** A flaky test or race often hides behind `sleep N`. Poll the actual condition with a timeout and fail loudly on expiry:
+   ```
+   for i in $(seq 1 50); do <check-command> && break; sleep 0.1; done; <check-command> || { echo "timeout waiting for <condition>"; exit 1; }
+   ```
+   Use an arbitrary sleep only to test a documented timing behavior, and comment why.
+7. **Find the test that pollutes state.** When a test passes alone but fails in the suite, or leaves stray files, dirs, env, or DB rows, bisect the suite. Check the polluted artifact before and after each test file, one at a time:
+   ```
+   for t in $(find . -path './tests/*' -name '*test*' | sort); do [ -e "$ARTIFACT" ] && { echo "already polluted before $t"; continue; }; <run-one-test> "$t" >/dev/null 2>&1; [ -e "$ARTIFACT" ] && { echo "POLLUTER: $t"; break; }; done
+   ```
+   Then run that polluter with its partner test to confirm the pair, and treat the leak as the root cause.
+
 Record findings in `## Evidence` as you go. When you can name the cause and point to its origin, write it in `## Root cause`.
 
 ## Phase 2: Pattern analysis
@@ -97,11 +112,12 @@ Record findings in `## Evidence` as you go. When you can name the cause and poin
 
 ## Phase 4: Implementation
 
-1. **Write the failing test first** (or promote the Phase-0 loop: if the feedback loop you built is already a failing automated test at the right seam, that IS this test; otherwise convert the loop's signal into one now). The simplest reproduction, automated. This is the concrete pass/fail signal; it feeds the existing verification pipeline (worker -> task-verifier -> fix-agent) the same way `/execute` tasks do. No test, no fix.
+1. **Write the failing test first** (or promote the Phase-0 loop: if the feedback loop you built is already a failing automated test at the right seam, that IS this test; otherwise convert the loop's signal into one now). The simplest reproduction, automated. This is the concrete pass/fail signal; it feeds the existing verification pipeline (worker -> kit:task-verifier -> kit:fix-agent) the same way `/execute` tasks do. No test, no fix.
 2. **One fix, at the root cause.** No "while I'm here" changes, no bundled refactoring.
 3. **Verify.** The new test passes; no other test broke; the original symptom is gone.
+   **Defense in depth.** Once the root cause is fixed, list each layer the bad value crossed (entry point, business logic, environment guard, debug instrumentation) and add a cheap validation at each one that makes the same bug structurally impossible, not just fixed at the source. Skip layers that would only add speculative checks.
 4. **Clean up.** Remove all instrumentation in one pass over the region markers (`sed '/# #region DEBUG/,/# #endregion/d'` or equivalent). Confirm `git bisect reset` ran if you bisected.
-5. **Do not declare "fixed" until the human confirms.** Increment `## Fix attempts`. Write the result in `## Resolution`. Then ask the human to confirm before you call it done or strip the ledger.
+5. **Declare it fixed on the loop's own evidence.** Increment `## Fix attempts`. Write the result in `## Resolution`. Then read `kit_config_get_root debug.confirm_fix false`. False, the default: step 3 already proved it (the new test passes, no other test broke, the symptom is gone), so declare it fixed and report those three results as the evidence. True: hold the verdict and ask the human to confirm. Either way, a fix missing any of step 3's three conditions is NEVER declared fixed, and the ledger is stripped only after the verdict stands.
 
 ## The 3-fix architecture wall
 
@@ -121,4 +137,4 @@ If a fix does not work:
 
 This loop is for defects, regressions, and test failures (the `bug` lane in WORKFLOW.md). A one-character obvious typo fix does not need it (tiny lane). After a confirmed fix, run `/kit:review` on the diff.
 
-Source: obra/superpowers `systematic-debugging` (four phases, iron law, 3-fix wall); glittercowboy/get-shit-done `gsd-debugger` (the evidence ledger, falsifiability); doraemonkeys/claude-code-debug-mode (`[DEBUG Hn]` tagged logs to a debug file, region-marker cleanup, human-confirm before victory); SuperClaude `/sc:troubleshoot` (fix gated behind confirm); mattpocock/skills `diagnose` (Phase 0: the feedback-loop-first discipline, the loop-construction catalog, the repro-rate guidance for non-deterministic bugs; SPEC-059). Classic lineage: David Agans, "Debugging: The 9 Indispensable Rules" (audit trail, change one thing, "if you didn't fix it, it ain't fixed"); Andreas Zeller, "Why Programs Fail" (delta debugging / minimal reproduction). See docs/specs/SPEC-013-debug-loop.md and ADR-0012.
+Source: obra/superpowers `systematic-debugging` (four phases, iron law, 3-fix wall); glittercowboy/get-shit-done `gsd-debugger` (the evidence ledger, falsifiability); doraemonkeys/claude-code-debug-mode (`[DEBUG Hn]` tagged logs to a debug file, region-marker cleanup, human-confirm before victory); SuperClaude `/sc:troubleshoot` (fix gated behind confirm); mattpocock/skills `diagnose` (Phase 0: the feedback-loop-first discipline, the loop-construction catalog, the repro-rate guidance for non-deterministic bugs). Classic lineage: David Agans, "Debugging: The 9 Indispensable Rules" (audit trail, change one thing, "if you didn't fix it, it ain't fixed"); Andreas Zeller, "Why Programs Fail" (delta debugging / minimal reproduction). See the debug-loop design spec under docs/specs/.

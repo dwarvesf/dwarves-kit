@@ -2,17 +2,27 @@
 adapter with fake transports; live runs are recorded in docs/proof-of-done.md.
 """
 
+import json
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import sync_core  # noqa: E402
 from sync_core import (  # noqa: E402
+    MAX_ARCHIVED_CLOSES,
+    MAX_BOARD_STATUS_FLIPS,
     Plan,
+    Row,
     apply_board,
     build_state,
     describe,
     extract_tags,
+    history_max_id,
     next_id,
     parse_board,
     parse_title,
@@ -93,6 +103,152 @@ def test_next_id_ignores_id_token_in_notes_prose():
     assert next_id(poisoned) == 15  # from the real ID-14 row, not the token
 
 
+HEADER = "| ID | Item | Notes & source | Status |\n|---|---|---|---|\n"
+
+
+def _git(repo, *args):
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                   cwd=repo, check=True, capture_output=True, text=True)
+
+
+def _board_repo(tmp, rows):
+    """A git repo whose committed board holds `rows`. Returns the board path."""
+    repo = Path(tmp)
+    _git(repo, "init", "-q", "-b", "master")
+    board = repo / "BACKLOG.md"
+    board.write_text(HEADER + "".join(
+        f"| ID-{n} | row {n} | notes | queued |\n" for n in rows))
+    _git(repo, "add", "BACKLOG.md")
+    _git(repo, "commit", "-qm", "board")
+    return board
+
+
+def test_next_id_skips_an_id_only_git_history_still_holds():
+    """The measured defect: the mint read the board file on disk and nothing
+    else, so any id missing from that copy read as free. Here ID-823 is
+    committed and then dropped from the working file (an archive pass, a
+    reverted row, a checkout behind origin). Minting from the file alone
+    hands out 823 a second time.
+
+    Not hypothetical: on 2026-09-09 the live ops-toolkit board's working copy
+    topped out at ID-822 while its history already held ID-823.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board_repo(tmp, [820, 821, 822, 823])
+        stale = HEADER + "".join(
+            f"| ID-{n} | row {n} | notes | queued |\n"
+            for n in (820, 821, 822))
+        board.write_text(stale)
+
+        assert next_id(stale) == 823           # file alone: reuses a taken id
+        assert history_max_id(board) == 823    # history knows better
+        assert next_id(stale, "ID", board) == 824
+
+
+def test_next_id_sees_an_id_taken_on_another_ref():
+    """The stale-checkout shape exactly: another session's row is committed on
+    a ref this checkout has not merged (origin/master after a fetch). It is
+    absent from HEAD and from the working file, so a file-only mint re-claims
+    it. `--all` reaches that ref, so the mint steps past it.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board_repo(tmp, [820, 821])
+        _git(board.parent, "checkout", "-qb", "other")
+        board.write_text(board.read_text()
+                         + "| ID-822 | other session | notes | queued |\n")
+        _git(board.parent, "commit", "-qam", "other session mints 822")
+        _git(board.parent, "checkout", "-q", "master")
+
+        text = board.read_text()
+        assert "ID-822" not in text            # this checkout never saw it
+        assert next_id(text) == 822            # file alone: collides
+        assert next_id(text, "ID", board) == 823
+
+
+def test_next_id_history_floor_is_prefix_scoped_and_row_shaped():
+    """The history floor inherits next_id's own two rules: a foreign prefix
+    never inflates this board's mint, and an id-shaped token in prose is not
+    a row. Otherwise the fix would reintroduce the ID-480 bug through git.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board_repo(tmp, [820])
+        board.write_text(board.read_text()
+                         + "| WS-909 | foreign prefix | notes | queued |\n"
+                         + "| ID-821 | real | mentions ID-99999999 in prose "
+                           "| queued |\n")
+        _git(board.parent, "commit", "-qam", "more rows")
+
+        assert history_max_id(board, "ID") == 821
+        assert history_max_id(board, "WS") == 909
+
+
+def test_history_max_id_returns_zero_outside_a_repo():
+    """A board outside git must still mint. No repo means no floor, not a
+    crash and not a refusal."""
+    with tempfile.TemporaryDirectory() as tmp:
+        board = Path(tmp) / "BACKLOG.md"
+        board.write_text(HEADER + "| ID-5 | row | notes | queued |\n")
+        assert history_max_id(board) == 0
+        assert next_id(board.read_text(), "ID", board) == 6
+
+
+def test_history_max_id_fetches_origin_once_per_repo(monkeypatch):
+    """ID-835: history_max_id must fetch origin before reading history, so a
+    clone that never fetched still sees an id another session minted straight
+    to origin. next_id can call history_max_id once per row it mints in one
+    sync run, so the fetch must be deduped per repo, not re-run per call."""
+    sync_core._fetched_repos.clear()
+    real_run = subprocess.run
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:2] == ["git", "fetch"]:
+            return subprocess.CompletedProcess(cmd, 0)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board_repo(tmp, [1])
+        history_max_id(board)
+        history_max_id(board)
+    fetches = [c for c in calls if c[:2] == ["git", "fetch"]]
+    assert len(fetches) == 1
+
+
+def test_history_max_id_survives_a_failed_fetch(monkeypatch):
+    """Offline runs (no network, no remote) must still answer from whatever
+    history the clone already holds, not raise or silently return 0."""
+    sync_core._fetched_repos.clear()
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:2] == ["git", "fetch"]:
+            raise subprocess.SubprocessError("no network")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board_repo(tmp, [820, 821])
+        assert history_max_id(board) == 821
+
+
+def test_apply_board_mint_clears_ids_only_history_holds():
+    """The sync intake path threads the board path through, so a spoke-born
+    row never lands on an id git already knows is taken."""
+    with tempfile.TemporaryDirectory() as tmp:
+        board = _board_repo(tmp, [820, 823])
+        stale = HEADER + "| ID-820 | row 820 | notes | queued |\n"
+        board.write_text(stale)
+        plan = Plan(board_add=[("r1", "new work", "", "queued")])
+
+        _, blind = apply_board(stale, plan)
+        assert blind["r1"] == "ID-821"  # free by the file, taken in history
+
+        _, assigned = apply_board(stale, plan, path=board)
+        assert assigned["r1"] == "ID-824"
+
+
 def test_next_id_and_title_and_tags():
     assert next_id(BOARD) == 14
     assert parse_title("ID-10 · Fix it") == ("ID-10", "Fix it")
@@ -125,6 +281,191 @@ def test_definitive_spoke_status_flips_board():
                   {"map": snap("ID-10", "r1", "Fix the frobnicator")})
     assert p.board_set_status == [("ID-10", "executing")]
     assert not p.src_set_status
+
+
+def _bulk_flip_case(n: int):
+    """n linked rows, each with a definitive spoke status ("shipped") that
+    disagrees with the snapshot ("queued") while the board itself is
+    unchanged: the shape that drives board_set_status entries."""
+    rows, items, smap = {}, [], {}
+    for i in range(n):
+        bid = f"ID-{100 + i}"
+        rid = f"r{i}"
+        rows[bid] = Row(bid, f"row {i}", "queued", i)
+        items.append(item(rid, f"{bid} · row {i}", status="shipped"))
+        smap[bid] = {"rid": rid, "title": f"row {i}", "notes": "",
+                     "status": "queued"}
+    return rows, items, {"map": smap}
+
+
+def test_bulk_flip_breaker_drops_the_whole_batch_over_cap():
+    rows, items, state = _bulk_flip_case(MAX_BOARD_STATUS_FLIPS + 1)
+    p = plan_sync(rows, items, state, app_name="hermes")
+    assert p.board_set_status == []
+    assert p.flips_refused == MAX_BOARD_STATUS_FLIPS + 1
+    assert any("hermes" in n and str(MAX_BOARD_STATUS_FLIPS + 1) in n
+              for n in p.notes)
+
+
+def test_bulk_flip_breaker_allows_exactly_the_cap():
+    rows, items, state = _bulk_flip_case(MAX_BOARD_STATUS_FLIPS)
+    p = plan_sync(rows, items, state, app_name="hermes")
+    assert len(p.board_set_status) == MAX_BOARD_STATUS_FLIPS
+    assert p.flips_refused == 0
+
+
+def test_bulk_flip_breaker_is_scoped_to_its_own_call():
+    """A refusal on one app's plan must not bleed into another app's plan;
+    plan_sync is a pure per-call function, so a second call with its own
+    (small) batch is unaffected by the first call's refusal."""
+    rows_a, items_a, state_a = _bulk_flip_case(MAX_BOARD_STATUS_FLIPS + 1)
+    p_a = plan_sync(rows_a, items_a, state_a, app_name="app-a")
+    assert p_a.flips_refused == MAX_BOARD_STATUS_FLIPS + 1
+
+    rows_b, items_b, state_b = _bulk_flip_case(3)
+    p_b = plan_sync(rows_b, items_b, state_b, app_name="app-b")
+    assert p_b.flips_refused == 0
+    assert len(p_b.board_set_status) == 3
+
+
+# --- CLI wiring: the exit code the breaker/duplicate refusal must actually
+# produce, not just the plan they build (nothing today failed if the
+# sys.exit(1) calls were deleted).
+
+
+class FakeTwoWaySource:
+    """Minimal two-way spoke: no adapter needed for these wiring checks, so
+    build one in-process rather than reaching for one adapter's real fake
+    transport (FakeSsh/FakeHttp/FakeGh) that has nothing to do with this."""
+
+    def __init__(self, name, items):
+        self.name = name
+        self.sync_fields = True
+        self._items = items
+
+    def read(self):
+        return self._items
+
+    def apply(self, plan, assigned, rows_after):
+        return {}
+
+
+def _flip_fixture(n: int, start: int = 100):
+    """n linked board rows + spoke items in the same over-cap shape as
+    _bulk_flip_case, but as on-disk board text + a state dict, for driving
+    sync_source()/main() rather than plan_sync() directly."""
+    lines = [HEADER]
+    smap: dict = {}
+    items = []
+    for i in range(n):
+        bid = f"ID-{start + i}"
+        rid = f"r{start + i}"
+        lines.append(f"| {bid} | row {start + i} | notes | queued |\n")
+        smap[bid] = {"rid": rid, "title": f"row {start + i}", "notes": "",
+                     "status": "queued"}
+        items.append(item(rid, f"{bid} · row {start + i}", status="shipped"))
+    return "".join(lines), items, {"map": smap}
+
+
+def test_wiring_over_cap_flips_exit_nonzero_board_unchanged(tmp_path):
+    """(a) a spoke proposing 11 flips: sync_source returns False (main()
+    turns that into exit 1) and the board file is left byte-for-byte."""
+    import backlog_sync
+    text, items, state = _flip_fixture(MAX_BOARD_STATUS_FLIPS + 1)
+    board = tmp_path / "BACKLOG.md"
+    board.write_text(text)
+    state_path = tmp_path / "hermes.state.json"
+    state_path.write_text(json.dumps(state))
+    ok = backlog_sync.sync_source(FakeTwoWaySource("hermes", items), board,
+                                  state_path, dry_run=False)
+    assert ok is False
+    assert board.read_text() == text
+
+
+def test_wiring_allow_flips_override_applies_all(tmp_path):
+    """(b) the same 11-flip run with --allow-flips 11 (threaded as
+    allow_flips): exits clean and the 11 rows ARE rewritten."""
+    import backlog_sync
+    n = MAX_BOARD_STATUS_FLIPS + 1
+    text, items, state = _flip_fixture(n)
+    board = tmp_path / "BACKLOG.md"
+    board.write_text(text)
+    state_path = tmp_path / "hermes.state.json"
+    state_path.write_text(json.dumps(state))
+    ok = backlog_sync.sync_source(FakeTwoWaySource("hermes", items), board,
+                                  state_path, dry_run=False, allow_flips=n)
+    assert ok is True
+    rows = parse_board(board.read_text())
+    assert all(rows[f"ID-{100 + i}"].status_kw == "shipped"
+              for i in range(n))
+
+
+def test_wiring_clean_run_at_cap_exits_zero(tmp_path):
+    """(c) flips at the cap (not over it) exit clean."""
+    import backlog_sync
+    n = MAX_BOARD_STATUS_FLIPS
+    text, items, state = _flip_fixture(n)
+    board = tmp_path / "BACKLOG.md"
+    board.write_text(text)
+    state_path = tmp_path / "hermes.state.json"
+    state_path.write_text(json.dumps(state))
+    ok = backlog_sync.sync_source(FakeTwoWaySource("hermes", items), board,
+                                  state_path, dry_run=False)
+    assert ok is True
+
+
+def test_wiring_duplicate_ids_refuse_before_any_source_runs(tmp_path,
+                                                            monkeypatch):
+    """(d) a board with duplicate row ids: main() exits non-zero, the board
+    is untouched, and no source is ever built (the duplicate check runs
+    before build_source, so a source stub that raises if called proves it
+    never fires)."""
+    import backlog_sync
+    text = (HEADER
+            + "| ID-10 | Fix the frobnicator | notes | queued |\n"
+            + "| ID-10 | dup row | notes | queued |\n")
+    board = tmp_path / "BACKLOG.md"
+    board.write_text(text)
+
+    def _must_not_be_called(name, args):
+        raise AssertionError("build_source ran after a duplicate-id refusal")
+    monkeypatch.setattr(backlog_sync, "build_source", _must_not_be_called)
+
+    with pytest.raises(SystemExit) as exc:
+        backlog_sync.main(["--apps", "hermes", "--backlog", str(board),
+                          "--state-root", str(tmp_path / "state")])
+    assert exc.value.code != 0 and exc.value.code is not None
+    assert board.read_text() == text
+
+
+def test_wiring_scope_exit_abort_still_reports_a_flip_refusal(tmp_path):
+    """(e) a plan that trips BOTH guards in one tick: the scope-exit cap
+    (>20 items leaving scope) and the bulk-flip breaker (11 flips). The
+    scope-exit abort path must not swallow the flip refusal (fix 2)."""
+    import backlog_sync
+    flip_text, flip_items, flip_state = _flip_fixture(
+        MAX_BOARD_STATUS_FLIPS + 1, start=200)
+    lines = [flip_text.rstrip("\n") + "\n"]
+    smap = dict(flip_state["map"])
+    items = list(flip_items)
+    n_exit = 21  # > the default --scope-exit-cap of 20
+    for i in range(n_exit):
+        bid = f"ID-{300 + i}"
+        rid = f"r{300 + i}"
+        lines.append(f"| {bid} | family row {i} | #family | queued |\n")
+        smap[bid] = {"rid": rid, "title": f"family row {i}", "notes":
+                     "#family", "status": "queued"}
+        items.append(item(rid, f"{bid} · family row {i}"))
+    text = "".join(lines)
+    board = tmp_path / "BACKLOG.md"
+    board.write_text(text)
+    state_path = tmp_path / "hermes.state.json"
+    state_path.write_text(json.dumps({"map": smap}))
+
+    ok = backlog_sync.sync_source(
+        FakeTwoWaySource("hermes", items), board, state_path, dry_run=False,
+        filt={"skip_tags": {"family"}})
+    assert ok is False
 
 
 def test_board_status_change_pushes_to_spoke():
@@ -343,15 +684,25 @@ def test_board_add_flattens_newline_titles():
 
 def test_cli_warns_on_duplicate_and_malformed_rows(capsys):
     import backlog_sync
-    backlog_sync.warn_duplicate_ids(
+    ok = backlog_sync.warn_duplicate_ids(
         BOARD
         + "| ID-10 | dup row | n | queued |\n"
         + "| ID-99 | missing status cell | notes only\n"
         + "| ID-98 | raw pipe | head -c 4 | wc | queued |\n")
     out = capsys.readouterr().out
-    assert "duplicate board rows for ID-10" in out
+    assert ok is False  # duplicates are a refusal, not just a warning
+    assert "ERROR: duplicate board rows for ID-10" in out
+    assert "refusing to sync, run: board dedupe <ID> for each" in out
     assert "malformed board rows" in out
     assert "ID-98" in out and "ID-99" in out
+
+
+def test_cli_warns_but_does_not_refuse_on_malformed_only(capsys):
+    import backlog_sync
+    ok = backlog_sync.warn_duplicate_ids(
+        BOARD + "| ID-99 | missing status cell | notes only\n")
+    capsys.readouterr()
+    assert ok is True  # a malformed row alone is not a refusal
 
 
 FAMILY_FILTER = {"skip_tags": {"family"}}
@@ -561,3 +912,269 @@ def test_renumber_relink_needs_an_unambiguous_match():
     it = item("r1", "[vps-mon] CRIT heartbeat-silent on air.upgrade-check")
     p = plan_sync(rows, [it], dead)
     assert "ID-10" in creates(p) and "ID-11" in creates(p)
+
+
+# --- archived rows close their spoke card -------------------------------------
+
+ARCHIVE = """# Backlog archive
+
+## Archived 2026-09-17
+
+### Section A
+
+| ID | Item | Notes & source | Status |
+|---|---|---|---|
+| ID-40 | Shipped thing | proof in PR #1 | shipped |
+| ID-41 | Dropped thing | not worth it | dropped |
+| ID-42 | Half-written row | someone edited by hand | queued |
+"""
+
+
+def _archived_case(bid, rid="r1", done=False, state_extra=None):
+    """A card linked to `bid` whose row has left the active board."""
+    rows = parse_board(BOARD)
+    state = {"map": {bid: {"rid": rid, "title": f"{bid} work", "notes": "",
+                           "status": "executing"}}}
+    if state_extra:
+        state["map"][bid].update(state_extra)
+    it = item(rid, f"{bid} · {bid} work", done=done)
+    return rows, [it], state
+
+
+def test_archived_shipped_row_closes_its_card():
+    rows, items, state = _archived_case("ID-40")
+    p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+    assert p.src_set_status == [("r1", "shipped")]
+    assert not p.board_set_status and not p.tombstone
+
+
+def test_archived_dropped_row_closes_its_card():
+    rows, items, state = _archived_case("ID-41")
+    p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+    assert p.src_set_status == [("r1", "dropped")]
+
+
+def test_absent_from_board_and_archive_never_closes():
+    """Absence is not evidence. A truncated, mis-parsed, or half-merged board
+    read would otherwise mass-complete every linked card on every spoke."""
+    rows, items, state = _archived_case("ID-77")
+    p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+    assert not p.src_set_status
+    assert any("orphan item" in n for n in p.notes)
+
+
+def test_archived_row_with_an_open_status_never_closes():
+    rows, items, state = _archived_case("ID-42")
+    p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+    assert not p.src_set_status
+
+
+def test_missing_archive_file_closes_nothing_and_does_not_crash():
+    rows, items, state = _archived_case("ID-40")
+    assert not plan_sync(rows, items, state).src_set_status
+    assert not plan_sync(rows, items, state, archived={}).src_set_status
+
+
+def test_empty_board_with_a_full_state_map_plans_zero_closes():
+    """The mass-complete guard. Every linked row vanishes at once (a truncated
+    or half-merged BACKLOG.md); none of them reaches the archive, so not one
+    card closes."""
+    state = {"map": {}}
+    items = []
+    for i in range(50):
+        bid, rid = f"ID-{200 + i}", f"r{i}"
+        state["map"][bid] = {"rid": rid, "title": f"row {i}", "notes": "",
+                             "status": "executing"}
+        items.append(item(rid, f"{bid} · row {i}"))
+    p = plan_sync({}, items, state, archived=parse_board(ARCHIVE))
+    assert p.src_set_status == []
+    assert p.board_set_status == [] and p.tombstone == []
+
+
+def test_archived_close_respects_tombstones_scope_and_done_cards():
+    rows, items, state = _archived_case("ID-40")
+    tombstoned = dict(state, tombstones=["ID-40"])
+    assert not plan_sync(rows, items, tombstoned,
+                         archived=parse_board(ARCHIVE)).src_set_status
+
+    _r, scoped_items, scoped = _archived_case(
+        "ID-40", state_extra={"scoped_out": True})
+    assert not plan_sync(rows, scoped_items, scoped,
+                         archived=parse_board(ARCHIVE)).src_set_status
+
+    _r, done_items, done_state = _archived_case("ID-40", done=True)
+    assert not plan_sync(rows, done_items, done_state,
+                         archived=parse_board(ARCHIVE)).src_set_status
+
+
+def test_active_row_behavior_is_unchanged_by_an_archive():
+    """An id with a live row is planned from the row, never from the archive,
+    even when the archive still carries a stale copy of it."""
+    archive = ARCHIVE.replace("| ID-40 |", "| ID-10 |")
+    items = [item("r1", "ID-10 · Fix the frobnicator", done=True)]
+    state = {"map": snap("ID-10", "r1", "Fix the frobnicator")}
+    p = plan_sync(parse_board(BOARD), items, state,
+                  archived=parse_board(archive))
+    assert p.board_set_status == [("ID-10", "shipped")]
+    assert not p.src_set_status
+
+
+def test_read_archive_tolerates_a_missing_file():
+    """Most repos have no archive file until their first archive pass."""
+    import backlog_sync
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = Path(tmp) / "BACKLOG-archive.md"
+        assert backlog_sync.read_archive(missing, "ID") == {}
+        assert backlog_sync.read_archive(None, "ID") == {}
+        missing.write_text(ARCHIVE)
+        assert set(backlog_sync.read_archive(missing, "ID")) == {
+            "ID-40", "ID-41", "ID-42"}
+
+
+def test_archive_lookup_matches_the_archivers_status_extraction():
+    """The consumer archiver moves a row on the LEADING ALPHA RUN of its
+    status cell, so `shipped:` and `shipped/dropped` reach the archive. A
+    lookup splitting on whitespace read those as not closed and left the card
+    open forever, which is the very bug this branch fixes."""
+    archive = ARCHIVE.replace("| ID-40 | Shipped thing | proof in PR #1 | shipped |",
+                              "| ID-40 | Shipped thing | proof | shipped: |\n"
+                              "| ID-43 | Slashed | proof | shipped/dropped |\n"
+                              "| ID-44 | Noted | proof | shipped [#12] |")
+    parsed = parse_board(archive)
+    for bid in ("ID-40", "ID-43", "ID-44"):
+        rows, items, state = _archived_case(bid)
+        p = plan_sync(rows, items, state, archived=parsed)
+        assert p.src_set_status == [("r1", "shipped")], bid
+
+
+def _close_case(n: int):
+    """n linked cards whose rows all sit in the archive as shipped."""
+    state, items, archive = {"map": {}}, [], [HEADER]
+    for i in range(n):
+        bid, rid = f"ID-{300 + i}", f"r{i}"
+        state["map"][bid] = {"rid": rid, "title": f"row {i}", "notes": "",
+                             "status": "executing"}
+        items.append(item(rid, f"{bid} · row {i}"))
+        archive.append(f"| {bid} | row {i} | proof | shipped |\n")
+    return items, state, parse_board("".join(archive))
+
+
+def test_archived_closes_at_the_cap_still_plan():
+    items, state, archive = _close_case(MAX_ARCHIVED_CLOSES)
+    p = plan_sync({}, items, state, archived=archive)
+    assert len(p.src_set_status) == MAX_ARCHIVED_CLOSES
+    assert p.closes_refused == 0
+
+
+def test_archived_closes_one_over_the_cap_plan_none():
+    """Drop the whole batch, never a subset: a bulk archive pass is a change
+    to review, and a half-applied one cannot be read back."""
+    n = MAX_ARCHIVED_CLOSES + 1
+    items, state, archive = _close_case(n)
+    p = plan_sync({}, items, state, archived=archive, app_name="reminders")
+    assert p.src_set_status == []
+    assert p.closes_refused == n
+    assert any(f"refused {n} archive-driven closes on reminders" in note
+               for note in p.notes)
+    assert any("--allow-archived-closes" in note for note in p.notes)
+
+
+def test_allow_closes_override_plans_the_whole_batch():
+    n = MAX_ARCHIVED_CLOSES + 1
+    items, state, archive = _close_case(n)
+    p = plan_sync({}, items, state, archived=archive, allow_closes=n)
+    assert len(p.src_set_status) == n and p.closes_refused == 0
+
+
+def test_an_id_in_both_the_archive_and_the_active_board_never_closes():
+    """The union-merge duplicate: an archive pass lands the row in the archive
+    while a merge keeps it on the active board too. The active row wins, so
+    the card follows the row and no archive close is planned."""
+    archive = ARCHIVE.replace("| ID-40 |", "| ID-10 |")
+    items = [item("r1", "ID-10 · Fix the frobnicator")]
+    state = {"map": snap("ID-10", "r1", "Fix the frobnicator")}
+    p = plan_sync(parse_board(BOARD), items, state,
+                  archived=parse_board(archive))
+    assert not p.src_set_status and p.closes_refused == 0
+
+
+def test_a_duplicate_id_inside_the_archive_takes_the_first_occurrence():
+    archive = ARCHIVE + "| ID-40 | Shipped thing | later copy | queued |\n"
+    rows, items, state = _archived_case("ID-40")
+    p = plan_sync(rows, items, state, archived=parse_board(archive))
+    assert p.src_set_status == [("r1", "shipped")]
+
+
+def _unmapped(bid, title, done=False, status=None):
+    """A card for an archived row AFTER the first tick: build_state dropped
+    its map entry, so the title prefix is its only link to the row."""
+    it = item("r1", f"{bid} · {title}", done=done, status=status)
+    return parse_board(BOARD), [it], {"map": {}}
+
+
+def test_done_card_for_an_archived_closed_row_is_quiet():
+    """Finished on both sides: nothing to write and nothing to report. This
+    was the ~500 orphan notes per tick on the ops-toolkit Notion spoke."""
+    for bid, title, kw in (("ID-40", "Shipped thing", "shipped"),
+                           ("ID-41", "Dropped thing", "dropped")):
+        rows, items, state = _unmapped(bid, title, done=True, status=kw)
+        p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+        assert p.notes == [] and not p.src_set_status, bid
+
+
+def test_open_card_for_an_archived_row_closes_after_the_map_entry_is_gone():
+    """The first-tick close is not the only chance: a refused or missed
+    close used to leave the card open forever once its map entry dropped."""
+    rows, items, state = _unmapped("ID-40", "Shipped thing")
+    p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+    assert p.src_set_status == [("r1", "shipped")]
+
+
+def test_prefix_only_close_needs_the_archive_title_to_agree():
+    rows, items, state = _unmapped("ID-40", "Some other work")
+    p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+    assert not p.src_set_status
+    assert any("orphan item" in n for n in p.notes)
+
+
+def test_true_orphans_keep_their_note():
+    """No archive row, or an archive row still open: the note is the signal."""
+    for bid, done in (("ID-77", True), ("ID-77", False), ("ID-42", True)):
+        rows, items, state = _unmapped(bid, "Half-written row", done=done)
+        p = plan_sync(rows, items, state, archived=parse_board(ARCHIVE))
+        assert not p.src_set_status, bid
+        assert sum("orphan item" in n for n in p.notes) == 1, bid
+
+
+def test_prefix_only_closes_share_the_archive_close_cap():
+    n = MAX_ARCHIVED_CLOSES + 1
+    items, _state, archive = _close_case(n)
+    p = plan_sync({}, items, {"map": {}}, archived=archive)
+    assert p.src_set_status == [] and p.closes_refused == n
+
+
+def test_resolve_archive_takes_a_relative_path_from_the_board_directory():
+    """A launchd tick runs from an arbitrary cwd, so a cwd-relative archive
+    reads empty, or reads another repo's archive that shares the prefix."""
+    import backlog_sync
+    board = Path("/repo/_meta/BACKLOG.md")
+    assert backlog_sync.resolve_archive(board, None) == \
+        Path("/repo/_meta/BACKLOG-archive.md")
+    assert backlog_sync.resolve_archive(board, Path("archive/closed.md")) == \
+        Path("/repo/_meta/archive/closed.md")
+    absolute = Path("/elsewhere/closed.md")
+    assert backlog_sync.resolve_archive(board, absolute) == absolute
+
+
+def test_read_archive_degrades_on_an_unreadable_path(capsys):
+    """A directory or a binary file must cost the archive evidence, never the
+    whole sync run."""
+    import backlog_sync
+    with tempfile.TemporaryDirectory() as tmp:
+        a_dir = Path(tmp) / "BACKLOG-archive.md"
+        a_dir.mkdir()
+        assert backlog_sync.read_archive(a_dir, "ID") == {}
+        binary = Path(tmp) / "binary.md"
+        binary.write_bytes(b"| ID-40 | x | y | shipped |\n\xff\xfe\x00")
+        assert backlog_sync.read_archive(binary, "ID") == {}
+    assert capsys.readouterr().out.count("archive: cannot read") == 2

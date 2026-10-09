@@ -1,5 +1,5 @@
 ---
-description: "Adopt the current (or a target) repo into the dwarves-kit operate-contract: inject AGENTS.md + a CLAUDE.md loader + a WORKFLOW pointer + the proof marker, idempotently, and wire the lane/loop-type/proof classifiers so the ship-gate engages."
+description: "Adopt the current (or a target) repo into the dwarves-kit operate-contract: write a small AGENTS.md pointer (never over a repo's own file) + a CLAUDE.md loader + a WORKFLOW pointer + the proof marker, idempotently, and wire the lane/loop-type/proof classifiers so the ship-gate engages."
 ---
 
 You are adopting a repo into the dwarves-kit operating layer. This installs the operate-contract
@@ -8,8 +8,9 @@ coding, and the ship-gate engages on push.
 
 ## Run
 
-`$ARGUMENTS` may name a target dir (default: the repo root), `--check` (status only), or
-`--with <a,b,c>` (seed these modules `true` in a FRESH `.kit.toml`; ignored once one exists).
+`$ARGUMENTS` may name a target dir (default: the repo root), `--check` (status only),
+`--with <a,b,c>` (seed these modules `true` in a FRESH `.kit.toml`; ignored once one exists),
+or `--single-source` (see below).
 
 1. Resolve the target: default `.` (`git rev-parse --show-toplevel`).
 2. Run the driver (idempotent, non-destructive):
@@ -23,22 +24,41 @@ coding, and the ship-gate engages on push.
 
 ## What adoption installs
 
-- `AGENTS.md` -- the operate-contract (read-first).
+- `AGENTS.md` -- a small pointer (about 1KB: four rules plus where the full contract lives), not a
+  copy of the 18KB contract. A repo's own `AGENTS.md` is never overwritten; an unmodified old kit
+  copy is replaced only by `--refresh --swap-agents`, and an edited file gets a drift line.
 - a `CLAUDE.md` loader pointer (Claude Code auto-loads CLAUDE.md, not AGENTS.md).
 - `WORKFLOW.md` -- a pointer to the installed kit's lane x phase matrix (not a 49KB copy).
 - `docs/verification/README.md` -- the proof marker that makes the ship-gate engage.
-- `.kit.toml` -- an OPT-IN starter override of the kit-root defaults (SPEC-192). Created
+- `.kit.toml` -- an OPT-IN starter override of the kit-root defaults. Created
   only on a fresh adopt (never overwritten afterward); `--with` seeds the named modules
   `true` instead of inheriting the kit-root default. Edit `[modules]` any time and re-run
-  `/kit:adopt` (or `--refresh`) to re-wire.
+  `/kit:adopt` (or `--refresh`) to re-wire. Its `[gate]` block is where the blocking quality
+  gates are turned on for this repo (they are OFF by default): adopt seeds `proof_of_done`,
+  `lane_gates`, `understanding_gate`, and `commit_format` with the values that resolved at adopt
+  time and a comment explaining each; set one to `true`, commit, and it applies from the next
+  hook fire (no re-adopt). Safety gates have no key. Detail: `lib/gate/README.md` "Turning a gate on".
 - `.claude/settings.json` hook entries for this project's currently-enabled hook-bearing
   modules (`board`, `session`, `advisor`, `cosmetic`) -- a targeted jq MERGE, re-wired on
   every adopt run from the project's CURRENT `.kit.toml`, never a wholesale file rewrite.
   Command/skill modules (`queue`, `stats`, `quiz_gate`, `weekend_batch`, `bridge`) need no
   settings.json entry.
 
+To adopt several repos at once, use `bin/wrap adopt <repo>...` instead of running the driver per repo. It dry-runs by default, and with `--apply` it opens and lands one adoption PR per repo. See the `adopt` bullet in `commands/wrap.md`.
+
 The classifiers (`lane-classify`, `task-type-classify`, `proof-gate`) run from the installed kit;
 adoption wires the contract to reference them. It never copies the engine.
+
+## `--single-source`
+
+For a repo that wants to keep exactly one agent guide instead of a CLAUDE.md/AGENTS.md pair.
+An existing `CLAUDE.md` (and no `AGENTS.md`) folds into `AGENTS.md` via `git mv`; `CLAUDE.md`
+becomes a one-line `@AGENTS.md` import (still auto-loaded by Claude Code, still importing the
+single source), and the operate-contract block lands in `AGENTS.md` instead of `CLAUDE.md`.
+Already in that shape: a no-op. Both files exist and genuinely differ, or neither exists:
+refuses (exit 1) and writes nothing, so the operator merges by hand. The root-only knob
+`adopt.single_source` (default `false`) turns this mode on without the flag; `--no-single-source`
+overrides a `true` knob back off.
 
 ## Overlays and seams
 

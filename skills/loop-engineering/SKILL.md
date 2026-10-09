@@ -1,15 +1,21 @@
 ---
 name: loop-engineering
-description: Use when the user wants to design or add a new bounded loop to the kit's own SDLC orchestration ("let's build a loop", "design a new loop for the orchestrator", "loop engineering", "make this a bounded loop", "is this worth a loop"), or mentions the Karpathy loop / autoresearch / hill-climb / search-and-select prompt or parameter tuning. Walks the gate (should this even be a loop) then the anatomy (artifact / scanner / reviser / stop condition), routing to one of three shapes: bounded-revise engine, campaign/worklist, or bounded search-select. NOT for a one-off in-session Stop-hook goal (use goal-craft), NOT for the debug loop (already exists, use /kit:debug), NOT for building the loop's actual code once the shape is agreed (just build it).
+description: Use to design or add a new bounded loop to the kit's SDLC orchestration ("design a new loop", "is this worth a loop"), or mentions the Karpathy loop / autoresearch / hill-climb / search-and-select prompt or parameter tuning. NOT for a one-off in-session Stop-hook goal (use goal-craft), NOT for the debug loop (already exists, use /kit:debug), NOT for building the loop's actual code.
 disable-model-invocation: false
 ---
 
 # Loop engineering
 
+## Scope and triggers
+
+Also fires on "let's build a loop", "loop engineering", "make this a bounded loop", or a prompt/parameter tuning loop.
+
+Walks the gate (should this even be a loop) then the anatomy (artifact / scanner / reviser / stop condition), routing to one of three shapes: bounded-revise engine, campaign/worklist, or bounded search-select.
+
 ## Overview
 
 The kit runs 3 first-party bounded loops: Goal, Debug, Execute. It also runs a bounded-revise
-side-flow, `test-plan-review-team` (SPEC-203/204). This skill extracts the reusable shape from
+side-flow, `test-plan-review-team`. This skill extracts the reusable shape from
 that fourth loop. Use it to design a new loop against a known pattern, instead of starting from
 scratch.
 
@@ -56,6 +62,10 @@ skill invents no new one:
 If any of these fail, the idea is not a loop. It may still work as a one-shot side-flow, like
 `kit-health` or `absorb`. A side-flow is simpler and does not need this skill.
 
+**One stop condition covers every shape.** A loop that repeats an unchanged move, same diff,
+same command, same failure, N times must stop and report. This is the Ralph Wiggum failure, a
+loop retrying one wrong move forever. Wire it alongside the shape's own convergence rule.
+
 ## Step 2: Pick the shape
 
 Three shapes exist. Do not conflate them. The routing question: does the loop make ONE thing
@@ -90,6 +100,10 @@ BEST VARIANT of one thing (search-select)?
   reviser must be distinct from every scanner. The convergence rule tracks severity, not raw
   count. A flat K still counts as progress if the worst severity dropped. See
   `test-plan-review-team.md` Step 4.3 for the exact wording.
+
+  Track cost per accepted change on the loop's scorecard: total spend over changes merged,
+  per loop, never tokens per run. This is the number that catches a loop finishing fast but
+  expensive per merged change, the failure a round cap alone cannot see.
 
   **The scan step runs in two tiers. It does not dispatch all N lenses every round.**
   `docs/WORKFLOW.md` already states a cheap-first verification-cost-routing principle. This
@@ -171,7 +185,7 @@ answers the same five for itself.
 - A new campaign wrapper usually becomes a `/kit:<name>` command. That command invokes the Goal
   loop machinery. It does not become a new engine.
 - An idea with no commitment yet goes into `_meta/BACKLOG.md`'s "v2 candidates" tier. The
-  entries already logged there, feature-list reconciliation, doc-drift, agent-effectiveness,
+  entries already logged there, feature-list reconciliation, doc-drift, kit:agent-effectiveness,
   dependency patch, and the test-plan backfill campaign, show what Step 1 and Step 2 output
   looks like.
 

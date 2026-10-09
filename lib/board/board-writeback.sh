@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# board-writeback.sh -- git<->Hermes kanban bridge, the WRITEBACK leg (SPEC-149, runner-fastpath
-# sub-goal 08). Consumes SPEC-147's mirror snapshot as its bearing surface; reuses
+# board-writeback.sh -- git<->Hermes kanban bridge, the WRITEBACK leg (runner-fastpath
+# sub-goal 08). Consumes the mirror snapshot as its bearing surface; reuses
 # lib/board/board-mirror.sh's extract/hash/native-state machinery by SOURCING it (not re-forking),
 # the same delegation discipline board-mirror.sh itself uses for lib/board/parse-board.sh.
 #
 # v1 scope (per the sub-goal contract): STATUS MOVES ONLY, BACKLOG.md rows only (no mega-goal
 # cards, no new-card writeback, no note edits). A Hermes-side card move applies to git ONLY if the
-# row's row_hash still equals the value recorded at mirror time -- otherwise the edit is SKIPPED,
+# row's row_hash still equals the value recorded at mirror time, AND the card has actually moved
+# off the column the mirror created it in (CREATE-STATE RULE, see `_created_native`), AND a
+# terminal state the card carries was written by a human, not by the mirror's own COMPLETE op
+# (MIRROR-TERMINAL RULE, see `_mirror_terminal`) -- otherwise
+# the edit is SKIPPED,
 # reported, and the row is left for the next `board mirror` run to refresh from git (CONFLICT
 # RULE, load-bearing: git wins, always). Every apply lands on a fresh `chore/board-sync` branch
 # (built in an ISOLATED `git worktree`, never the caller's own checkout -- see "Why a worktree"
@@ -45,7 +49,7 @@
 #                                                                    per repo group to stderr.
 #
 # Changeset format (one NDJSON object per row `diff` validated):
-#   {"origin":"ops-toolkit:ID-042","repo":"ops-toolkit","id":"ID-042","hermes_id":"t_...",
+#   {"origin":"ops-toolkit:ID-nnn","repo":"ops-toolkit","id":"ID-nnn","hermes_id":"t_...",
 #    "board":"ops-toolkit","backlog_file":"/abs/path/_meta/BACKLOG.md","repo_root":"/abs/path",
 #    "current_status":"queued","target_status":"claimed","hermes_status":"ready",
 #    "row_hash":"<sha256, PASSED THROUGH from the snapshot, unchanged>"}
@@ -61,9 +65,18 @@
 #   ready   -> claimed  (the honest nearest-available "picked up" state -- NOT speccing/validated/
 #                        executing; a writeback cannot know which of those four the operator
 #                        "meant", and `claimed` is the least presumptuous of the four)
-#   blocked -> parked   (the exact inverse; parked is 1:1 with blocked on the forward map too)
+#   blocked -> NO-OP    (BLOCKED RULE: a card a human moved to `blocked` has no git counterpart,
+#                        so writeback SKIPS it and never writes a git row. `blocked` means someone
+#                        cannot proceed right now; `parked` means deferred until a trigger, and it
+#                        drops the row out of `board next` with no record of the blocker. The
+#                        forward map still sends `parked` to `blocked`, which is why
+#                        `_reverse_native blocked` keeps returning `parked` as the declared inverse;
+#                        the diff loop refuses to act on it before the map is consulted.)
 #   done    -> shipped  (the safe default over `dropped`: a card marked done in Hermes is read as
-#                        "finished", not "abandoned"; `dropped` has no writeback path in v1)
+#                        "finished", not "abandoned"; `dropped` has no writeback path in v1 --
+#                        but ONLY when a human completed it: a `done` whose result text is the
+#                        mirror's own is the disappeared-row path reporting back, and the diff
+#                        loop skips it before this map is consulted, see `_mirror_terminal`)
 #   (todo, running, or any other value hermes reports) -> UNMAPPED (empty), rejected as an illegal
 #     target status. These two are never write-targets in the forward direction either (see
 #     board-mirror.sh's Hermes-CLI-reality header note), so seeing one live would mean either a
@@ -129,6 +142,38 @@ _reverse_native() {
     done)    printf 'shipped\n' ;;
     *)       return 1 ;;
   esac
+}
+
+# _card_show <board> <hermes-id> -- the card's `hermes kanban show --json` document (task,
+# events, runs), fetched ONCE per candidate row: the card's own record is what answers BOTH
+# provenance checks below (which column the mirror created it in, and who wrote its terminal
+# state). Empty when hermes cannot answer (card gone, a CLI change): each derived check then
+# degrades independently, the same posture the pre-existing `_created_native` already took.
+_card_show() {
+  "$HERMES_BIN" kanban --board "$1" show "$2" --json 2>/dev/null || true
+}
+
+# _created_native <show-json> -- the column the mirror's own `create` landed this card in, read
+# from the card's own `created` event. Empty when the document carries no such event: the caller
+# then falls back to the snapshot comparison alone, which is the pre-existing behavior.
+_created_native() {
+  printf '%s' "$1" | jq -r 'first((.events // [])[] | select(.kind=="created") | .payload.status) // empty' 2>/dev/null || true
+}
+
+# _mirror_terminal <show-json> -- exit 0 when the card's terminal state was produced by the
+# MIRROR ITSELF, not by a human. The mirror's only path to `done` was its old COMPLETE op (it now
+# archives instead, so this guard only matters for cards completed before that change), which ran
+# `kanban complete <id> --result "board-mirror: origin removed from <repo> board"`
+# (board-mirror.sh's cmd_plan); hermes stores that --result verbatim on the task (.task.result)
+# and stamps its first line on the `completed` event's payload.summary. A `done` card carrying
+# the `board-mirror:` prefix in EITHER place is the disappeared-row path reporting back -- the
+# mirror saw the git row vanish (a stale feed, a transient extract failure) and completed the
+# card -- so writeback must not read it as a human finishing the work and ship the live row.
+_mirror_terminal() {
+  printf '%s' "$1" | jq -e '
+    ((.task.result // "") | startswith("board-mirror:")) or
+    ((.events // []) | map(select(.kind=="completed") | (.payload.summary // "") | startswith("board-mirror:")) | any)
+  ' >/dev/null 2>&1
 }
 
 # _wb_skip <origin> <reason> -- uniform skip-log line to stderr (mirrors parse-board.sh's
@@ -245,6 +290,47 @@ cmd_diff() {
       fi
       if [ "$live_status" = "$hermes_status_snap" ]; then
         continue   # no Hermes-side move at all; not noteworthy, not a skip
+      fi
+
+      # One `show` per candidate row, fetched here: the card's own record answers BOTH provenance
+      # checks below (the column the mirror created it in, and who wrote its terminal state).
+      local card_json created_status
+      card_json="$(_card_show "$board" "$hermes_id")"
+
+      # --- THE create-state rule: the snapshot's `hermes_status` records the column the mirror
+      # INTENDED, which is not always the column the card is in. A mirror CHANGE op only posts a
+      # comment (board-mirror.sh builds its CHANGE argv as `kanban comment`), so it never moves
+      # the card, yet it records the new target as if it had. A disagreement here is therefore not
+      # yet evidence that anyone moved anything. Ask the card where the mirror created it: a card
+      # still sitting in its create column was never moved, and writing it back would walk the git
+      # row backwards to a state no human chose (8 such rows across 4 repos on the first live
+      # dry-run). ---
+      created_status="$(_created_native "$card_json")"
+      if [ -n "$created_status" ] && [ "$live_status" = "$created_status" ]; then
+        _wb_skip "$origin" "card still sits in its mirror-created column '$created_status' (never moved; snapshot recorded intent '$hermes_status_snap')"
+        n_skipped=$((n_skipped + 1)); continue
+      fi
+
+      # --- THE blocked rule: a card a human moved to `blocked` has NO git counterpart. `blocked`
+      # says someone cannot proceed right now; `parked` says deferred until a trigger, and a parked
+      # row leaves `board next` with no record of the blocker. Writing one onto the other loses the
+      # reason and silently shrinks the cross-repo queue. Skip the row and leave git alone. ---
+      if [ "$live_status" = "blocked" ]; then
+        _wb_skip "$origin" "card moved to 'blocked', which has no git counterpart (blocked is not parked; writeback leaves the row alone)"
+        n_skipped=$((n_skipped + 1)); continue
+      fi
+
+      # --- THE mirror-terminal rule: a `done` card whose completion was written by the MIRROR
+      # ITSELF is the disappeared-row path reporting back, not a human finishing the work. The
+      # mirror's COMPLETE op stamps `kanban complete --result "board-mirror: origin removed from
+      # <repo> board"`, and the marker survives on the card (`.task.result`, plus the `completed`
+      # event's payload.summary) long after the snapshot re-points at the card with an intended
+      # column -- which is exactly what makes live=done vs snapshot=<intent> LOOK like a human
+      # move. Reading it as one writes `shipped` onto a row that is still live in git (the two
+      # phantom `shipped` proposals on the live dry-run). Skip it and leave git alone. ---
+      if [ "$live_status" = "done" ] && _mirror_terminal "$card_json"; then
+        _wb_skip "$origin" "card's 'done' state is mirror-originated (completion result carries the 'board-mirror:' marker; not a human move)"
+        n_skipped=$((n_skipped + 1)); continue
       fi
 
       local target_status

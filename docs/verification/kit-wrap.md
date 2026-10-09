@@ -49,3 +49,119 @@ Command: `bash lib/gate/negctl.sh <throwaway> "bash tests/test-wrap.sh" "<sed th
 Exit: 0 green before; 1 under mutation; 0 after restore
 Output (excerpt): negctl `Verdict: PASS`; under mutation the worktree-copy case and the main-copy-untouched case go RED
 Verdict: RED-as-expected
+
+## Worktree sweep, main checkout, derived report (#523 6b2eca8, #524 3c00c57, #525 932b280, backfilled at docs/wrap-backfill)
+
+Three PRs changed `commands/wrap.md` and its specs only, with no `lib/` change. Their claims split into
+two classes and this entry keeps them apart rather than implying one proof covers both.
+
+### Class 1: mechanical, proven
+
+Command: `bash tests/test-wrap.sh && bash tests/test-config-registry.sh && bash tests/test-meta.sh`
+Exit: 0 for each suite
+Output (excerpt): `test-wrap: all 224 passed` (205 before this batch, 15 knob cases from #526, 4 resolver
+cases added here); config-registry `23/23 passed`; `Passed: 840 / 840`
+Verdict: PASS
+
+The resolver recipe step 5 prescribes is now asserted directly: from a worktree,
+`git rev-parse --path-format=absolute --git-common-dir` minus `/.git` resolves to the main checkout,
+that checkout sits on the default branch (so `apply` reaches its pull path), and the naive `$PWD`
+would have yielded the feature branch instead.
+
+### Class 1b: live run (ops-toolkit, 2026-09-08)
+
+Command: `bash bin/wrap apply <consumer repo>` then the same with `--apply --worktrees`
+Exit: 0
+Output (excerpt): without the flag, `SKIP <path>: --worktrees not given` for 9 worktrees and
+`SKIP <branch>: held by a worktree` for 8 branches. With it, 9 `[APPLY] remove worktree` lines, then
+the held branches delete as `squash-merged into main, tip matches the PR head`, then
+`[APPLY] pull --ff-only (checkout on main)`.
+End state, verified by `git worktree list` and `git branch`: 9 worktrees to 0 (one foreign, detached and
+locked, correctly skipped); 15 branches to 5, the 4 non-default survivors each held for a named reason
+(unpushed commits, or no merged PR).
+Verdict: PASS. This is the negative control for #523's central claim: the same command on the same
+repo, one flag apart, with opposite outcomes.
+
+### Class 2: model-obedience, NOT proven and not provable by a test
+
+These are instructions in a prompt file. A test can assert the token is present in `commands/wrap.md`,
+which proves the text shipped, not that a run obeys it. Recording them as proven would be false.
+
+- #523: `Left alone` is derived from the closing `wrap scan` rather than narrated from intent.
+- #676: `Left alone` lists only the pass's own residue plus a per-repo count of the rest; `wide` restores the full listing.
+- #677: `Shipped`, `Left alone`, and `FYI` are rendered as tables with the fixed header rows; `Built` keeps the lint-parsed shape.
+- #524: an item reaches `Needs you` only through the admission test, and everything failing it is run
+  first and reported past tense.
+- #525: a precedent hit is wired into the tool it named, a clear-shaped miss is built, and only a
+  judgment-scoped candidate stages.
+
+What would close the gap: a recorded `/kit:wrap` transcript over a fixture repo carrying a green own PR,
+a stale worktree, and a candidate with a precedent hit, asserted against the resulting git state rather
+than against the report text. That fixture does not exist; building it is the honest next step, not a
+line in this file.
+
+## Needs you admission test, mechanised (9f28db9)
+
+The 2026-09-08 entry above recorded #524's admission test as NOT proven, because a test can
+assert the rule shipped, not that a run obeys it. `lib/wrap/report-lint.sh` closes the half of
+that gap which is mechanical: it judges the report's PHRASING, which is checkable, and leaves
+reversibility, which is not, to the rule itself.
+
+Command: `bash tests/test-wrap.sh && bash tests/test-meta.sh && bash tests/test-bin-forwarders.sh && bash tests/test-docs-wiring.sh`
+Exit: 0 for each suite
+Output (excerpt): `test-wrap: all 234 passed` (224 before, 10 lint cases); `Passed: 840 / 840`;
+`test-bin-forwarders: all 41 passed`; docs-wiring `25/25 passed`
+Verdict: PASS
+
+Case 1 is the original defect verbatim, `a. REVIEW then merge #523. Say go and I merge it.`,
+the line this session's own wrap report actually printed while the admission test was prose.
+It now exits 1. The remaining cases pin the boundaries: `NOTHING` passes, the same sentence in
+`What happened` is never judged, a stated blocker passes, a self-runnable command with no
+blocker warns rather than fails, a stated blocker clears that warn, a report with no `Needs you`
+block is clean, and a missing file exits 2.
+
+## NEGATIVE CONTROL (9f28db9)
+
+Command: `bash lib/gate/negctl.sh . "bash tests/test-wrap.sh" "<sed that blanks PERMISSION_RE>"`
+Exit: 0 green before; 1 under mutation; 0 after restore
+Output (excerpt): `Verdict: PASS`
+Verdict: RED-as-expected.
+
+## Still unproven after this
+
+- #525's build routing in step 7b. No lint can see whether a precedent hit was wired into the
+  tool it named; only the resulting commit would show it, and that commit's absence is
+  indistinguishable from "there were no candidates this session".
+- Whether a run follows step 5's ORDER. The lint reads the report, not the sequence that
+  produced it.
+
+## FYI admission test (f4d148f)
+
+The `Needs you` lane got an admission test in #524; `FYI` did not, and the gap showed the
+first time the operator read one. That report's `FYI` carried a staged candidate and two
+unproven claims, which ARE work to develop further, under a contract that called the section
+"never a task". Both readings were defensible, which means the contract was wrong.
+
+Command: `bash tests/test-wrap.sh && bash tests/test-meta.sh && bash tests/test-docs-wiring.sh && bash tests/test-command-emit-sweep.sh && bash tests/test-no-personal-paths.sh`
+Exit: 0 for each suite
+Output (excerpt): `test-wrap: all 236 passed` (234 before, 2 pins); `All meta tests passed.`;
+docs-wiring `25/25 passed`; command-emit-sweep and no-personal-paths green
+Verdict: PASS
+
+Two pins, deliberately paired: one asserts the new rule is present, the other asserts the old
+"never a task" wording is GONE. A pin on presence alone would stay green if both wordings
+shipped side by side, which is the drift this replaces.
+
+## NEGATIVE CONTROL (f4d148f)
+
+Command: `bash lib/gate/negctl.sh . "bash tests/test-wrap.sh" "<sed downcasing NAMES ITS HOME>"`
+Exit: 0 green before; 1 under mutation; 0 after restore
+Output (excerpt): `Verdict: PASS`
+Verdict: RED-as-expected.
+
+## What this does not enforce
+
+That every `FYI` follow-up bullet actually names a path. `report-lint.sh` judges the `Needs you`
+block only. A lint over `FYI` would need to tell a state-change bullet, which owes no path, from
+a follow-up bullet, which does, and that classification is the judgment the rule asks a writer
+to make. Left as prose deliberately, not overlooked.

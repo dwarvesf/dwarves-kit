@@ -1,5 +1,6 @@
 """Source-agnostic core of backlog-sync: board parsing/writing, the three-way
-planner, snapshot state. Pure logic, no I/O. See docs/specs/SPEC-001.
+planner, snapshot state. Pure logic apart from `history_max_id`, the one git
+read the ID mint needs to stay correct.
 
 Normalized spoke item: {rid, title, done, body, status} where status is a
 board keyword when the adapter can state it definitively, else None (then
@@ -7,11 +8,36 @@ done=True reads as a `shipped` proposal). Identity: `ID-NNN` title prefix,
 plus the per-spoke rid recorded in the snapshot.
 """
 
+import contextlib
+import fcntl
+import hashlib
+import os
 import re
+import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 
 ACTIVE_STATUSES = {"queued", "claimed", "speccing", "validated", "executing"}
+# Status keywords an archive row may carry for its spoke card to be closed,
+# and the extraction that reads one. Both match the archive tooling
+# (`_meta/scripts/board-archive`), which moves a row on the LEADING ALPHA RUN of its
+# status cell, so `shipped:` and `shipped/dropped` archive like `shipped`. A
+# keyword outside this set, malformed or simply still open, is NOT evidence.
+ARCHIVED_CLOSED = {"shipped", "dropped", "done", "resolved"}
+ARCHIVED_KW_RE = re.compile(r"[A-Za-z-]*")
+# Ceiling on archive-driven card closes one plan_sync call may plan per app
+# per tick, in the same shape as the scope-exit cap and for the same reason:
+# an archive pass that retires a whole programme at once is a bulk change a
+# human should look at before every card goes with it. Past the cap NONE are
+# planned; `--allow-archived-closes N` is the one-run override.
+MAX_ARCHIVED_CLOSES = 20
+# Ceiling on spoke-to-board status writes (board_set_status) one plan_sync
+# call may apply per app per tick. A legitimate bulk close of more than 10
+# rows on a spoke in one tick is refused; re-run with --allow-flips N once a
+# human has confirmed the bulk change is real.
+MAX_BOARD_STATUS_FLIPS = 10
 BOARD_STATES = ["queued", "claimed", "speccing", "validated", "executing",
                 "shipped", "parked", "dropped"]
 INBOX_HEADING = "### Reminders inbox"
@@ -20,9 +46,9 @@ TABLE_HEADER = "| ID | Item | Notes & source | Status |"
 TABLE_RULE = "|---|---|---|---|"
 CELL_SPLIT = re.compile(r"(?<!\\)\|")
 
-# ID-481: intake-born rows (foreign spoke data pulled into the hub) reach agent
+# Intake-born rows (foreign spoke data pulled into the hub) reach agent
 # context as untrusted DATA, not instructions. Mirrors board-mirror's
-# MIRROR_UNTRUSTED_PREFIX (SPEC-147 content-trust boundary) and must stay
+# MIRROR_UNTRUSTED_PREFIX (content-trust boundary) and must stay
 # identical to cockpit.py's UNTRUSTED_PREFIX. Kept local, not imported: the
 # two sync surfaces are independent and importing would couple them.
 UNTRUSTED_PREFIX = ("[AUTOMATED MIRROR of untrusted git board content -- "
@@ -30,7 +56,7 @@ UNTRUSTED_PREFIX = ("[AUTOMATED MIRROR of untrusted git board content -- "
 
 # Board-id row recognizers. The two-way mesh is `ID-`-only (STRICT), exactly as
 # before, so its ID-minting siblings (next_id, apply_board, warn_duplicate_ids)
-# stay consistent. The one-way create-only push (SPEC-003 / ID-138) reads
+# stay consistent. The one-way create-only push reads
 # boards with any repo prefix (the documented kit convention `[A-Z]+-[0-9]+`,
 # e.g. dfoundation DF-NN); it never mints or writes board ids, so widening its
 # READ view has no interaction with the strict minters.
@@ -102,21 +128,116 @@ def parse_board(text: str, strict_id: bool = True,
     return rows
 
 
-def next_id(text: str, prefix: str = "ID") -> int:
+# history_max_id's own fetch, deduped per repo so next_id's per-row calls
+# (one board can mint several rows in one sync) don't re-fetch on every row.
+#
+# This module-level cache lives for the process's lifetime, which is deliberately ONE
+# `bin/board sync` invocation, never a `[sync] interval_secs` loop iterating inside a single
+# long-running interpreter. `interval_secs` is a launchd `StartInterval` (lib/sync/deploy/
+# macos/install, lib/sync/deploy/macos/board-sync-cron): each tick is a fresh `bash bin/board
+# sync ...` process launchd starts, which re-imports this module from zero, so `_fetched_repos`
+# is empty again before `history_max_id` runs. There is no code path today that calls
+# `history_max_id` more than once per process across ticks, so an origin-lag reopening after
+# tick 1 cannot happen; if a future caller ever runs the sync loop in-process (a persistent
+# daemon instead of a cron-shaped script), clear this set at the top of that loop's own tick.
+_fetched_repos: set[str] = set()
+
+
+def history_max_id(path, prefix: str = "ID") -> int:
+    """Highest `<prefix>-N` this board file ever carried, across every ref in
+    the clone. Returns 0 when git cannot answer.
+
+    The working copy alone is not the set of ids in play. A checkout that lags
+    origin reads a board missing rows another session already pushed, so the
+    mint hands out an id that is already taken. Measured live on the
+    ops-toolkit board: the working copy topped out one id below what history
+    already held, so the very next mint would have collided. The same
+    lag lets a `--all` scan miss an id another session minted straight to
+    origin without this clone ever fetching it, so this function fetches
+    origin (best-effort, 10s, once per repo per process) before reading
+    history; a fetch failure (offline, no remote) is swallowed and the scan
+    proceeds on whatever refs the clone already has.
+
+    `--all` reaches remote-tracking refs, so a stale working TREE stops
+    mattering once the clone has fetched. `-p` reaches rows later deleted or
+    archived out of the file, which a tip-only scan misses. The line shape is
+    the same row-anchored one `next_id` uses, after the diff marker, so a
+    `<prefix>-N` token sitting in prose or a notes cell still never counts.
+    """
+    p = Path(path)
+    repo = str(p.parent)
+    if repo not in _fetched_repos:
+        _fetched_repos.add(repo)
+        try:
+            subprocess.run(["git", "fetch", "--quiet", "origin"], cwd=repo,
+                            capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass  # offline or no origin: fall through, scan what we have
+    try:
+        r = subprocess.run(
+            ["git", "log", "-p", "--all", "--format=", "--", p.name],
+            cwd=str(p.parent), capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if r.returncode != 0:
+        return 0
+    hit = re.compile(r"^[-+ ]?\| " + re.escape(prefix) + r"-(\d+) \|", re.M)
+    return max((int(m) for m in hit.findall(r.stdout)), default=0)
+
+
+def board_lock_path(path) -> str:
+    """The one lock-file address every writer of a given board shares.
+
+    `add-backlog` established this address (tmpdir + md5 of the board's
+    realpath); every new minter must reuse it verbatim or the locks do not
+    exclude each other. The file lives OUTSIDE the repo on a stable inode:
+    writers that replace the board atomically (mkstemp + os.replace) could
+    otherwise strand a waiter flock'ed on an inode the winner already
+    unlinked, and a lock file beside the board would dirty the checkout.
+    """
+    return os.path.join(
+        tempfile.gettempdir(),
+        "board-%s.lock" % hashlib.md5(
+            os.path.realpath(path).encode()).hexdigest())
+
+
+@contextlib.contextmanager
+def board_lock(path):
+    """Exclusive cross-process lock over a board's mint+append critical
+    section: read the file, mint the id, write the row, release.
+
+    The id is derived inside the hold, never before it, so a contender can
+    never mint from a stale read. Blocking flock, not LOCK_NB: a minter
+    waits rather than fails, because dropping an item on contention is
+    worse than a second of wait. Two sessions racing read-max/append used
+    to mint the same id, and the union merge then landed both rows on
+    main (the ops-toolkit 960-967 collision, repaired by hand).
+    """
+    with open(board_lock_path(path), "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
+def next_id(text: str, prefix: str = "ID", path=None) -> int:
     """Mint one past the highest id in play, from PARSED row ids -- never from
-    a bare regex over the raw text (ID-480): a token anywhere in the text (a
+    a bare regex over the raw text: a token anywhere in the text (a
     notes cell, a prose paragraph, a quoted log line) used to count the same
     as a real row, so one oversized token could push every future mint past
     it permanently. The raw-text floor stays, narrowed to row-SHAPED lines
     (`| <prefix>-N |` at line start) so a row that fails to fully parse
     (test_next_id_skips_id_in_malformed_row) still blocks id reuse, while
     prose elsewhere never does.
+
+    Pass `path` (the board file on disk) and the git history of that file
+    raises the floor too. Every caller that has a real file passes it; the
+    text-only form stays for pure unit tests and callers holding no file.
     """
     row_nums = [int(rid.rsplit("-", 1)[1])
                 for rid in parse_board(text, prefix=prefix)]
     line_re = re.compile(r"^\| " + re.escape(prefix) + r"-(\d+) \|", re.M)
     line_nums = [int(m) for m in line_re.findall(text)]
-    return max(row_nums + line_nums, default=0) + 1
+    hist = [history_max_id(path, prefix)] if path is not None else []
+    return max(row_nums + line_nums + hist, default=0) + 1
 
 
 def escape(cell: str) -> str:
@@ -174,6 +295,9 @@ class Plan:
     scope_reenter: list = field(default_factory=list)   # [(bid, rid)] back in scope
     conflicts: list = field(default_factory=list)      # [str] report lines
     notes: list = field(default_factory=list)          # [str] report lines
+    flips_refused: int = 0  # count of board_set_status entries the bulk-flip
+                            # breaker dropped this tick; 0 means none refused
+    closes_refused: int = 0  # same, for archive-driven spoke closes
 
     def empty(self) -> bool:
         return not any((self.src_create, self.src_set_title, self.src_set_body,
@@ -220,13 +344,28 @@ def intake_ok(body: str, filt: dict | None) -> bool:
 
 
 def plan_sync(rows: dict, items: list, state: dict,
-              sync_fields: bool = True, filt: dict | None = None) -> Plan:
+              sync_fields: bool = True, filt: dict | None = None,
+              app_name: str = "spoke", allow_flips: int = 0,
+              archived: dict | None = None, allow_closes: int = 0) -> Plan:
     """Three-way merge between board rows, spoke items, and the snapshot.
 
-    `filt` is this app's audience filter (SPEC-002 P1): {only_tags, skip_tags,
+    `filt` is this app's audience filter (P1): {only_tags, skip_tags,
     intake}. Out-of-scope linked pairs are FROZEN (no status/field flow either
     way); the transition out emits a scope-exit (close on the app), the
     transition back re-syncs from the board.
+
+    `app_name` names the spoke in the bulk-flip refusal note below; it has no
+    effect on the merge itself. `allow_flips` is the one-run override for the
+    bulk-flip breaker (mirrors `plan_sync`'s scope-exit `cap`/`allow` pair):
+    the breaker refuses only past `max(MAX_BOARD_STATUS_FLIPS, allow_flips)`,
+    so the default (0) leaves the constant in charge.
+
+    `archived` is the archive board parsed the same way `rows` is, keyed by
+    board id. A linked id with no active row closes on the spoke only when
+    that id appears there with a closed status. Absence is never evidence: a
+    truncated or half-merged board file would otherwise read as "every linked
+    row is gone" and close every card on every spoke. `allow_closes` is the
+    one-run override for the archive-close cap, mirroring `allow_flips`.
     """
     p = Plan()
     smap = state.get("map", {})
@@ -236,6 +375,7 @@ def plan_sync(rows: dict, items: list, state: dict,
     # link spoke items to board ids: snapshot map first, then title prefix
     linked: dict[str, dict] = {}
     collided: set[str] = set()  # bids with a title-mismatched spoke item
+    unrowed: list[tuple] = []   # (bid, item, entry) linked, row left the board
     for bid, entry in smap.items():
         it = by_rid.get(entry.get("rid", ""))
         if it is None:
@@ -253,12 +393,15 @@ def plan_sync(rows: dict, items: list, state: dict,
                      if b not in smap
                      and titles_agree(entry.get("title", ""), r.item)]
             if len(cands) != 1:
+                unrowed.append((bid, it, entry))
                 continue
             bid = cands[0]
         if bid in linked:
             continue
         linked[bid] = it
     claimed_rids = {it["rid"] for it in linked.values()}
+    unrowed_rids = {it["rid"] for _b, it, _e in unrowed}
+    orphan_rids: set[str] = set()
     for it in items:
         if it["rid"] in claimed_rids:
             continue
@@ -278,7 +421,12 @@ def plan_sync(rows: dict, items: list, state: dict,
             linked[bid] = it
             claimed_rids.add(it["rid"])
         else:
-            p.notes.append(f"orphan item (no board row): {it['title']!r}")
+            # resolved against the archive below, with the snapshot-linked
+            # leftovers: build_state drops a map entry once its row leaves
+            # the board, so after one tick the title prefix is the only link
+            orphan_rids.add(it["rid"])
+            if it["rid"] not in unrowed_rids:
+                unrowed.append((bid, it, None))
 
     for bid, row in rows.items():
         active = row.status_kw in ACTIVE_STATUSES
@@ -389,6 +537,42 @@ def plan_sync(rows: dict, items: list, state: dict,
         if snapd.get("notes") != row.notes:
             p.src_set_body.append((it["rid"], row.notes))
 
+    # Archived rows: the row left the board, so the loop above never visits it
+    # and its card stays open forever (measured live: orphan Reminders cards
+    # went 23 -> 69 in four days after one archive pass). Close the card, but
+    # only against a row found in the archive carrying a closed status. An id
+    # missing from both files stays open and keeps its orphan note. A done
+    # card whose row sits in the archive closed is settled on both sides: no
+    # write and no note (it was ~500 notes per tick on one Notion spoke).
+    closes = []
+    for bid, it, entry in unrowed:
+        arch = (archived or {}).get(bid)
+        kw = ARCHIVED_KW_RE.match(arch.status_kw).group(0).lower() if arch else ""
+        if kw in ARCHIVED_CLOSED and it["done"]:
+            continue
+        if it["rid"] in orphan_rids:
+            p.notes.append(f"orphan item (no board row): {it['title']!r}")
+        if bid in tombstones or (entry or {}).get("scoped_out") or it["done"]:
+            continue
+        if kw not in ARCHIVED_CLOSED or not in_scope(arch, filt):
+            continue
+        if entry is None and not titles_agree(parse_title(it["title"])[1],
+                                              arch.item):
+            continue  # linked by title prefix alone: the text must agree too
+        closes.append((bid, it["rid"], kw))
+    close_cap = max(MAX_ARCHIVED_CLOSES, allow_closes)
+    if len(closes) > close_cap:
+        p.closes_refused = len(closes)
+        p.notes.append(
+            f"refused {len(closes)} archive-driven closes on {app_name} "
+            f"(cap {close_cap}): a bulk archive pass is a change to review, "
+            f"not evidence per card; re-run with --allow-archived-closes "
+            f"{len(closes)} once it is confirmed")
+    else:
+        for bid, rid, kw in closes:
+            p.src_set_status.append((rid, kw))
+            p.notes.append(f"{bid}: archived {kw}; closing on {app_name}")
+
     # brand-new spoke items (no ID prefix, not done) -> new board rows
     existing_items = {r.item for r in rows.values()}
     for it in items:
@@ -408,6 +592,22 @@ def plan_sync(rows: dict, items: list, state: dict,
         kw = it.get("status") if it.get("status") in ACTIVE_STATUSES else "queued"
         p.board_add.append((it["rid"], it["title"].strip(),
                             (it.get("body") or "").strip(), kw))
+
+    # Bulk-flip circuit breaker: a spoke reporting more than the cap's worth
+    # of status writes in one tick is not evidence of real work, it is a spoke
+    # side-effect (a bulk close script, a status-mapping bug) masquerading as
+    # 66-71 individually-earned closes (measured live: a bulk `hermes kanban
+    # complete` closed 71 sync-owned cards in one tick). Drop the whole batch,
+    # never a partial subset, so a mis-mapped run cannot half-apply either.
+    flip_cap = max(MAX_BOARD_STATUS_FLIPS, allow_flips)
+    if len(p.board_set_status) > flip_cap:
+        n = len(p.board_set_status)
+        p.board_set_status = []
+        p.flips_refused = n
+        p.notes.append(
+            f"refused {n} board status flips from {app_name} "
+            f"(cap {flip_cap}): a bulk change on the spoke is not evidence; "
+            f"if it is real, re-run with --allow-flips {n}")
     return p
 
 
@@ -427,7 +627,7 @@ def bound_page_id(notes: str) -> str | None:
 
 def plan_create_only(rows: dict, state: dict, skip_kw: set | None = None,
                      filt: dict | None = None) -> Plan:
-    """One-way, insert-only plan for a write-only sink (SPEC-003).
+    """One-way, insert-only plan for a write-only sink.
 
     Emits a `src_create` for every in-scope board row NOT already recorded in
     the local sync-state map, skipping rows whose status is in `skip_kw`
@@ -463,7 +663,7 @@ INTAKE_CAP = 25  # rows one pull run may add; a bulk tick is a mistake, not work
 
 
 def plan_pull_only(text: str, items: list, cap: int = INTAKE_CAP) -> Plan:
-    """One-way, insert-only INTAKE plan for a read-only source (SPEC-004).
+    """One-way, insert-only INTAKE plan for a read-only source.
 
     Emits one `board_add` per source item whose identity marker is not already
     present in the board, and nothing else: no `src_*` action (the source is
@@ -505,9 +705,13 @@ def plan_pull_only(text: str, items: list, cap: int = INTAKE_CAP) -> Plan:
 # --- board apply -------------------------------------------------------------
 
 
-def apply_board(text: str, plan: Plan,
-                prefix: str = "ID") -> tuple[str, dict[str, str]]:
-    """Apply board-side actions. Returns (new_text, {rid: assigned_board_id})."""
+def apply_board(text: str, plan: Plan, prefix: str = "ID",
+                path=None) -> tuple[str, dict[str, str]]:
+    """Apply board-side actions. Returns (new_text, {rid: assigned_board_id}).
+
+    `path` is the board file this text came from; it raises the mint floor to
+    include ids only git history knows about (see `history_max_id`).
+    """
     lines = text.splitlines(keepends=True)
     rows = parse_board(text, prefix=prefix)
 
@@ -531,19 +735,19 @@ def apply_board(text: str, plan: Plan,
 
     assigned: dict[str, str] = {}
     if plan.board_add:
-        nid = next_id(text, prefix)
+        nid = next_id(text, prefix, path)
         new_rows = []
         for rid, title, body, kw in plan.board_add:
             bid = f"{prefix}-{nid}"
             nid += 1
             assigned[rid] = bid
             title = " ".join(title.split())  # newlines would break the table row
-            # #inbox quarantine (SPEC-002): intake-born rows stay off shared
+            # #inbox quarantine: intake-born rows stay off shared
             # apps (their filters skip #inbox) until first human triage
             provenance = f"added from spoke {date.today().isoformat()} #inbox"
             cell = " ; ".join(l.strip() for l in body.splitlines() if l.strip())
             notes = f"{cell} ; {provenance}" if cell else provenance
-            # ID-481: flag intake-born rows as untrusted data so they reach
+            # Flag intake-born rows as untrusted data so they reach
             # agent context marked DATA, not instructions. The title is
             # deliberately NOT tagged: it carries the minted id + item that
             # titles_agree()/re-linking compare, so a prefix would break the

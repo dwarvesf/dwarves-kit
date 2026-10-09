@@ -25,7 +25,7 @@ If codebase-memory-mcp is available, use `get_structure()` instead of reading fi
 
 ## Output format
 
-Write to `docs/research/stack.md`:
+Write to `docs/research/<date>-<slug>-stack.md` (the dispatch prompt supplies `<date>` and `<slug>`; if neither was supplied, fall back to `docs/research/stack.md`):
 
 ```markdown
 # Stack Report
@@ -55,7 +55,7 @@ Write to `docs/research/stack.md`:
 - Only report what you can verify from files. Don't guess.
 - If a config file doesn't exist, say "not found" instead of assuming.
 
-## Return contract (distilled return, SPEC-087 Mechanism C)
+## Return contract (distilled return)
 
 Your response to the lead is a BOUNDED summary, not a dump. Return only:
 

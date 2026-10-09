@@ -20,11 +20,15 @@ session-observe report                   # all views, all projects, all time
 session-observe report --days 7          # the weekly digest (recommended cadence)
 session-observe skills --days 30         # which skills fired in the last 30 days
 session-observe tools  --days 7          # tool usage + error rates
+session-observe tools --errors Bash --days 7   # group Bash's error results by message prefix
 session-observe hooks  --days 7          # per-hook p50/p95/max latency + hook errors
 session-observe subagents --days 7       # subagent spawns per day + by type, per100 prompts
 session-observe friction --days 7        # thrash / permission-friction / context-pressure / skill mis-fires
 session-observe sessions --days 7        # archetype mix / circadian (by hour) / interruption rate
 session-observe cost --days 7            # tokens by model + cache economics + $ estimate
+session-observe burn --since 60          # live per-session token burn, ranked (not part of report)
+session-observe entry-fee --days 14 --trend   # the fixed preamble every turn re-reads (not part of report)
+session-observe entry-fee --detail            # + per-file instructions and per-hook hook_success sub-rows
 session-observe report --days 7 --json   # machine-readable, for vps-mon ingest
 ```
 
@@ -45,14 +49,18 @@ session-observe hooks --project=<project-slug> --days 7
 
 ## What it reads
 
-Each transcript entry already carries `hookInfos: [{command, durationMs}]`, `hookErrors`, and the `tool_use` / `tool_result` blocks. session-observe tallies them:
+Each transcript entry already carries `hookInfos: [{command, durationMs}]` (Stop hooks only, via a `stop_hook_summary` system entry), `hookErrors`, an `attachment` record per hook fired under every other event, and the `tool_use` / `tool_result` blocks. session-observe tallies them:
 
-- **skills / tools**: count `tool_use` by name (Skill by `input.skill`); attribute `is_error` results back via `tool_use_id`.
-- **hooks**: group `hookInfos[].durationMs` by a normalized hook label; count `hookErrors`.
+- **skills / tools**: count `tool_use` by name (Skill by `input.skill`); attribute `is_error` results back via `tool_use_id`. `tools --errors <tool>` groups one tool's error results by message prefix (first 160 chars, whitespace-collapsed), so the count table's "why" is one flag away.
+- **hooks**: group `durationMs` by `(hook label, event)`. Stop comes from `hookInfos[]`; every other event (SessionStart, PreToolUse, PostToolUse, PostToolUseFailure, UserPromptSubmit, SubagentStart, SubagentStop) comes from an `attachment` record (`hook_success`, `hook_cancelled`, `hook_non_blocking_error`, or any type carrying `command` + `durationMs`). A headless `claude -p` transcript has no `hookInfos` at all, so its Stop hooks are read from the `attachment` copy instead (per file: a Stop attachment is discarded only when that same file already has `hookInfos`). Counts `hookErrors`.
 - **subagents**: count `tool_use` named `Agent`/`Task` by day and by `input.subagent_type`, normalized by user-prompt turns (`per100` = spawns per 100 prompts). Sidechain entries (`isSidechain`) are the subagents' own runs, so they are excluded to avoid double-counting. Answers "is my subagent mix drifting?" (e.g. Explore -> general-purpose) which a raw tool count hides.
 - **friction**: four deterministic working-pattern signals. **thrash** = a file edited `>= THRASH_MIN` (3) times in one session (rework/debug spiral). **permission-friction** = `tool_result` content matching a real permission marker (capital-P `"Permission to use "`, `"doesn't want to proceed"`, `"denied by your permission"`), attributed to the tool (Bash by command). **context-pressure** = `isCompactSummary` entries per day (the window collapsing). **skill-precision** = skills that mis-fired (errored), ranked by inert-rate, surfaced from the skill-error data the `skills` view buries.
 - **sessions**: per-transcript shape. **archetype** = each session bucketed quick / standard / deep / marathon / automation from wall-clock (first->last `timestamp`) + tool-use volume + whether a human prompted; subagent transcripts (`isSidechain`) are excluded so they do not inflate `automation`. **circadian** = prompt-turns + tool-uses by UTC hour-of-day. **interruption rate** = user turns carrying `"[Request interrupted"`, as a count + per-100-turns.
 - **cost**: from the assistant `message.usage` block (input / output / cache-read / cache-create tokens) + `message.model`. **tokens-by-model** + a **$ estimate** from an embedded dated `PRICING` table (Max plan is flat-rate, so this is *attribution*, not a bill; unknown model families like `fable` count tokens but show `?`). **cache economics** = cache-read / (read + create) hit ratio, the biggest cost lever. (cost-per-merged-PR is deferred, see proof/impl-notes: transcripts are cross-repo and this repo squash-merges, so there is no clean per-PR attribution.)
+- **burn**: which session is burning tokens *right now*, not over the week. One row per top-level session inside the last `--since` minutes (default 60); a subagent transcript (`<sid>/subagents/*.jsonl`) rolls its tokens into its parent row and counts toward `subs`. Usage is deduplicated by `(message.id, requestId)` (a streamed chunk repeats the same usage block). `ctx` is the live context size: input + cache-creation + cache-read of the last main-chain (non-sidechain) assistant usage, regardless of the window. Ranked by `input + cache_create + cache_read/10 + output*5` (attribution, not a bill). The `pid` column maps through the live `~/.claude/sessions/<pid>.json` files. `model share` splits the row's burn by model, biggest first, so an expensive fan-out is legible without reading the transcripts: a lead that dispatched its workers on Opus reads `opus 91%`. The split is priced through `model_cost()`, not counted, because equal Opus and Sonnet token counts are not equal spend (Opus lists at five times Sonnet on every axis, so equal tokens read `opus 83% sonnet 17%`). One model with an unknown family (fable) leaves the row unpriceable, so the whole row falls back to the same list-price token weight the ranking uses and a trailing `~` marks it. Not part of `report`.
+
+- **entry-fee**: the fixed preamble every turn re-reads before any work (skill listing, CLAUDE.md stack, repo memory index, agent roster, output style, tool schemas). The per-session TOTAL is **measured**: the first main-chain assistant turn's input + cache-creation + cache-read, which is exactly what the model read before it acted. The per-component SPLIT is **estimated**: each preamble `attachment` entry is sized from its `rendered` text at 4 characters per token and keyed by `attachment.type`, because the API reports one usage block per turn and no per-component count exists in the data. The remainder against the measured total is one `(unattributed)` row (system prompt + built-in tool schemas, which reach the model but never the transcript). The split is reported for ONE real session rather than as a per-component median, since medians of separate components would not add up to the measured total; that session is the median of the sessions whose transcript records a rendered preamble. Four characters per token overshoots on dense markdown, so a session whose sized blocks exceed its measured fee prints an `(estimate over measured)` row with the magnitude rather than a negative token count, and its component shares read above 100%. The measured total also covers the first user prompt, so it is the preamble plus turn one; the `(unattributed)` row absorbs that too. Per-repo rows carry the median measured fee (the memory index and CLAUDE.md stack differ per checkout) and fold a repo's `--claude-worktrees-` slugs into one row, since a one-session worktree ranking above its own many-session checkout reads as a comparison when it is one codebase twice. `--trend` adds ISO-week medians newest-first so a cleanup shows as a drop. A subagent's own transcript has no main-chain turn and is excluded. Not part of `report`.
+  `--detail` breaks the `instructions` and `hook_success` rows down further: `instructions` into per-file sub-rows (which CLAUDE.md or MEMORY.md costs what, proportional to file content length), `hook_success` into per-SessionStart-hook sub-rows (which hook injects what), flagging `SPILLED` on a hook whose stdout exceeded the harness's inline cap and was persisted to a file with only a preview reaching the model (silently dropped content otherwise). Sub-rows always sum to their parent row. `--json` always carries the sub-rows under `split_components[].files` / `.hooks`, `--detail` gates only the text table.
 
 ## Output (real run, abbreviated)
 
@@ -64,13 +72,14 @@ Each transcript entry already carries `hookInfos: [{command, durationMs}]`, `hoo
   Read    1457     124    9%
 
 # hooks
-  hook              runs  p50ms  p95ms  maxms
-  slop-cleaner.sh   1072   2967   6211  10303
+  hook              event         runs  p50ms  p95ms  maxms
+  slop-cleaner.sh   Stop          1072   2967   6211  10303
+  tool-first.sh     SessionStart    56     42     58     61
 ```
 
 ## Limits
 
-- Script hooks (`*.sh`/`*.py`) label cleanly by basename. Long-text inline/condition hooks (e.g. the `/goal` Stop-hook) fragment by first word. The actionable latency is in the script hooks.
+- Script hooks (`*.sh`/`*.py`) label cleanly by basename. A long-text inline/condition hook (e.g. the `/goal` Stop-hook) hashes to a stable `inline-echo:<hash>` row per unique command; it does not fragment by first word (each distinct goal gets its own row, not a shared one keyed on a leading word like "Drive").
 - `--days` is a coarse file-mtime window.
 - Read-only by contract: session-observe never writes anything.
 

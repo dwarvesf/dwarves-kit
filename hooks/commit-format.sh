@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
+# commit-format.sh -- PreToolUse hook that blocks git commit subjects lacking a Conventional Commits type, over 72 chars, or carrying spec markers.
 # commit-format.sh, PreToolUse hook, matcher: Bash
 # Lints the git commit SUBJECT (first -m line only): Conventional Commits type,
 # <=72 chars, and no spec/ticket/phase markers in the subject. Subsequent -m
 # body args and -F bodies are ignored, so a long body never trips the length
 # check. Editor commits, --no-edit, and merge/fixup/squash/revert subjects pass
 # through (no subject to lint, or tool-generated).
-# Source: GSD gsd-validate-commit.sh (adapted to bash+jq). SPEC-014. Exit 2 = block.
+# Source: GSD gsd-validate-commit.sh (adapted to bash+jq). Exit 2 = block.
 
 set -uo pipefail
 INPUT=$(cat 2>/dev/null) || exit 0
@@ -15,6 +16,20 @@ CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null) |
 
 # Only git commits.
 printf '%s' "$CMD" | grep -qE '\bgit\b.*\bcommit\b' || exit 0
+
+# Off by config? `[gate] commit_format = false` in the project's gate config (or the operator
+# overlay), resolved by lib/gate/gate-policy.sh; this hook reads no config itself.
+# Only exit 1 from the reader means off; a broken reader means on.
+POLICY="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-policy.sh"
+if [ -f "$POLICY" ]; then
+  PRC=0; bash "$POLICY" enabled commit_format "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || PRC=$?
+  if [ "$PRC" -eq 1 ]; then
+    LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+    mkdir -p "$LOG_DIR" 2>/dev/null || true
+    printf '%s | OFF-BY-CONFIG | commit_format | %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(pwd)" >> "$LOG_DIR/commit-format.log" 2>/dev/null || true
+    exit 0
+  fi
+fi
 
 # Extract the FIRST -m / --message subject. No subject -> editor/--no-edit/-F: skip.
 SUBJ=""
@@ -33,9 +48,9 @@ esac
 block() {  # $1 = why
   local LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
   mkdir -p "$LOG_DIR" 2>/dev/null && printf '%s | BLOCKED | %s | %s\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$(printf '%s' "$SUBJ" | head -c 80)" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "subject omitted" \
     >> "$LOG_DIR/commit-format.log" 2>/dev/null || true
-  jq -cn --arg r "commit-format: $1 Subject: \"$(printf '%s' "$SUBJ" | head -c 80)\". Rules: Conventional Commits type, <=72 chars, no SPEC-/TASK-/phase markers in the subject (put those in the body)." \
+  jq -cn --arg r "commit-format: $1 The subject is omitted from hook output. Rules: Conventional Commits type, <=72 chars, no SPEC-/TASK-/phase markers in the subject (put those in the body)." \
     '{decision:"block",reason:$r}'
   exit 2
 }

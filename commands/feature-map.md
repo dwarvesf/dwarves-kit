@@ -1,5 +1,5 @@
 ---
-description: "Build or refresh a source-cited, agent-checkable feature inventory for ANY target project you point it at: per-module spec + a top-level checklist. Works standalone (what does this codebase do) or as a migration source of truth (what needs porting). Refresh mode is an audit-loop instance, sibling to the maintainer-only kit:topology-drift (which audits this kit's own registry, not a target project)."
+description: "Build or refresh a source-cited, agent-checkable feature inventory for ANY target project you point it at: per-module spec + a top-level checklist. Works standalone (what does this codebase do) or as a migration source of truth (what needs porting). Refresh mode is an audit-loop instance, sibling to kit:topology-drift (maintainer-only, audits this kit's own registry)."
 ---
 
 Formalizes a pattern already run by hand at least 4 times (dfoundation's
@@ -7,6 +7,10 @@ Formalizes a pattern already run by hand at least 4 times (dfoundation's
 7-section template every time, plus `ENDGAME-CHECKLIST.md` as the rollup ledger).
 Same dispatch idiom as `/kit:spec`'s Step 2 research fan-out. Generic: point it at
 ANY project. A named port/migration target is one use case, not a requirement.
+
+## Scope and triggers
+
+`kit:topology-drift` audits this kit's OWN registry, never a target project you point this command at.
 
 ## Relationship to the audit-loop pattern
 
@@ -16,7 +20,7 @@ Step 6 (Refresh mode) below is an instance of `docs/patterns/audit-loop.md`:
 |---|---|
 | Item set | every module row in the checklist (Step 4's output), enumerated at Step 2 |
 | Contract | the module's spec (`docs/specs/<module>.md`) still matches the live source across every given location |
-| Evidence class | a fresh `research-features` re-read of the source, `file:line` cited, diffed against the existing spec |
+| Evidence class | a fresh `kit:research-features` re-read of the source, `file:line` cited, diffed against the existing spec |
 | Apply mechanics | match = leave status untouched (OK); drift = `NEEDS REVIEW` on the checklist row (FIX proposed, never silent); the operator decides |
 
 The FIRST run against a module isn't an audit (there's nothing to reconcile yet,
@@ -45,7 +49,7 @@ If not already clear from the conversation, ask:
   multiple locations, not one module per repo.)
 - Is there a named port/migration target (a system this is moving to), or is this a
   plain inventory run (understand/document what the project does, no target)? This
-  decides whether `research-features` writes a Parity contract (port) or a Behavior
+  decides whether `kit:research-features` writes a Parity contract (port) or a Behavior
   contract (inventory) -- see `agents/research-features.md` section 5.
 - Output location for specs (default `docs/specs/`) and for the top-level checklist
   (default `docs/CHECKLIST.md`; a migration run may prefer a name like
@@ -58,7 +62,7 @@ top-level packages, cron registrations) -- across ALL locations, not just the fi
 one named. Show it, get confirmation -- don't guess silently on scope this
 consequential, and don't silently assume a module lives in only one repo.
 
-### Step 3: Dispatch `research-features` per module, in parallel
+### Step 3: Dispatch `kit:research-features` per module, in parallel
 
 Each dispatch gets the FULL location set (every tagged repo + named surface from
 Step 1), not just whichever one the module "mostly" lives in -- the agent decides
@@ -75,7 +79,7 @@ what).
 #### Mode B (inline fallback)
 
 If not installed, dispatch a general-purpose read-only subagent per module with the
-`research-features` prompt embedded (same 8-item findings list, same `file:line`
+`kit:research-features` prompt embedded (same 8-item findings list, same `file:line`
 citation rule -- see `agents/research-features.md` for the exact template if present,
 otherwise use the shape below):
 
@@ -126,7 +130,7 @@ questions rolled up. Ask: "Approve, or adjust scope?"
 
 ### Step 6: Refresh mode
 
-Re-running against a module that already has a spec: dispatch `research-features`
+Re-running against a module that already has a spec: dispatch `kit:research-features`
 again, diff the new Scope/section-5 output against the existing file. Match = leave
 status untouched. Drift = flag it in the checklist (`NEEDS REVIEW`) and let the
 operator decide whether the spec (or, if porting, the port itself) needs updating --

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Two-way sync between a kit kanban BACKLOG.md (hub) and its spokes: Apple
-Reminders, a Notion board, the Hermes kanban. See docs/specs/SPEC-001.
+Reminders, a Notion board, the Hermes kanban.
 
 Front door: `board sync` (bin/board), which any adopted repo's `_meta/board`
 shim already forwards to with the right --backlog-file. Spokes plug in per
-repo via the `[sync]` section of `.kit.toml` (ADR-0034 config layer); the
+repo via the `[sync]` section of `.kit.toml` (config layer); the
 `cmd_sync` shim in lib/board/board.sh resolves those keys through
 lib/config/kit-config.sh (the ONE TOML reader) and hands this engine plain
 flags. This file reads no config file, by design.
@@ -26,13 +26,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sync_core import (ID_TOKEN, apply_board, build_state, describe,  # noqa: E402
-                       detect_prefix, parse_board, plan_create_only,
-                       plan_pull_only, plan_sync)
+from sync_core import (ID_TOKEN, apply_board, board_lock, build_state,  # noqa: E402
+                       describe, detect_prefix, parse_board,
+                       plan_create_only, plan_pull_only, plan_sync)
 
 # apps that push one-way and read boards with any repo prefix (not just ID-)
 CREATE_ONLY_APPS = {"notion-taskboard"}
-# apps that only READ a foreign board and intake into the hub (SPEC-004)
+# apps that only READ a foreign board and intake into the hub
 PULL_ONLY_APPS = {"notion-taskboard-pull"}
 from sources.github import GitHubSource  # noqa: E402
 from sources.hermes import HermesSource  # noqa: E402
@@ -59,25 +59,35 @@ def atomic_write(path: Path, text: str) -> None:
         raise
 
 
-def warn_duplicate_ids(text: str, strict_id: bool = True) -> None:
+def warn_duplicate_ids(text: str, strict_id: bool = True) -> bool:
+    """Print row-hygiene warnings; return False when the board must be
+    refused outright (duplicate ids), True when it is safe to sync.
+
+    A duplicate id means two rows are fighting over the same identity: which
+    one is "first" depends on line order, not intent, so silently picking one
+    (the old "first occurrence wins" behavior) can flip or create the wrong
+    row underneath the operator. Refuse the whole board instead."""
     token = (re.escape(detect_prefix(text)) + r"-\d+") if strict_id \
         else ID_TOKEN
     ids = re.findall(r"^\| (" + token + r") \|", text, flags=re.M)
     dups = sorted({i for i in ids if ids.count(i) > 1})
+    ok = True
     if dups:
-        print(f"WARNING: duplicate board rows for {', '.join(dups)}; "
-              "first occurrence wins, fix the board")
+        print(f"ERROR: duplicate board rows for {', '.join(dups)}; "
+              "refusing to sync, run: board dedupe <ID> for each")
+        ok = False
     parsed = set(parse_board(text, strict_id=strict_id,
                              prefix=detect_prefix(text)))
     broken = sorted(set(ids) - parsed - set(dups))
     if broken:
         print(f"WARNING: malformed board rows (not 4 cells, invisible to "
               f"sync) for {', '.join(broken)}; fix the board")
+    return ok
 
 
 def sync_create_only(src, backlog: Path, state_path: Path, dry_run: bool,
                      filt: dict | None = None) -> None:
-    """One-way, insert-only push to a write-only sink (SPEC-003). The board
+    """One-way, insert-only push to a write-only sink. The board
     file is never written; the local state map is the identity index. State is
     checkpointed after EACH create, so a mid-batch failure never re-pushes an
     already-created page (no duplicate cards on a team-owned board)."""
@@ -126,29 +136,34 @@ def sync_create_only(src, backlog: Path, state_path: Path, dry_run: bool,
 
 
 def sync_pull_only(src, backlog: Path, dry_run: bool) -> None:
-    """One-way, insert-only INTAKE from a read-only source (SPEC-004). Writes
+    """One-way, insert-only INTAKE from a read-only source. Writes
     only the board file: no spoke write (the source has no write method), and
     no state file at all. Identity lives in the board row's own notes cell, so
     there is nothing to lose and a re-run recomputes exactly the missing rows.
     """
-    text = backlog.read_text()
-    prefix = detect_prefix(text)
-    plan = plan_pull_only(text, src.read())
-    header = f"{src.name}: {len(plan.board_add)} to intake"
-    if dry_run:
-        print(f"dry-run {header}")
-        print(describe(plan))
-        return
-    new_text, assigned = apply_board(text, plan, prefix=prefix)
-    if new_text != text:
-        atomic_write(backlog, new_text)
-    print(f"synced {header}")
-    print(describe(plan, assigned))
+    items = src.read()
+    # board read -> plan -> apply -> write runs under the shared per-board
+    # lock (intake mints board ids); the spoke read above stays outside, so a
+    # slow source never stalls an interactive `board capture`.
+    with board_lock(backlog):
+        text = backlog.read_text()
+        prefix = detect_prefix(text)
+        plan = plan_pull_only(text, items)
+        header = f"{src.name}: {len(plan.board_add)} to intake"
+        if dry_run:
+            print(f"dry-run {header}")
+            print(describe(plan))
+            return
+        new_text, assigned = apply_board(text, plan, prefix=prefix, path=backlog)
+        if new_text != text:
+            atomic_write(backlog, new_text)
+        print(f"synced {header}")
+        print(describe(plan, assigned))
 
 
 def check_pull_isolation(names: list, args,
                          filters: dict | None = None) -> None:
-    """Three refusals that keep a read-only intake read-only (SPEC-004).
+    """Three refusals that keep a read-only intake read-only.
 
     FILTER: this app takes none. The source board's own `Agent Queue` checkbox
     is the gate, and the pull path never consults `filt`, so accepting
@@ -191,43 +206,90 @@ def check_pull_isolation(names: list, args,
     if pull and others:
         sys.exit(f"{pull[0]}: a pull app runs alone, but this invocation also "
                  f"lists {', '.join(others)}. Run intake first, publish the "
-                 "board, then run the other apps (SPEC-004 design question 1).")
+                 "board, then run the other apps (design question 1).")
+
+
+def resolve_archive(backlog: Path, configured: Path | None) -> Path:
+    """Where this board's archive lives.
+
+    A relative configured path resolves against the BOARD's directory, never
+    the process cwd. `board sync` runs from launchd and from any cwd, so a
+    cwd-relative path reads an empty archive (closing nothing) or, worse,
+    another repo's archive that shares the `ID-` prefix.
+    """
+    if configured is None:
+        return backlog.parent / "BACKLOG-archive.md"
+    return configured if configured.is_absolute() else backlog.parent / configured
+
+
+def read_archive(path: Path | None, prefix: str) -> dict:
+    """Rows an archive pass moved out of the board, keyed by board id.
+
+    No readable archive means no evidence, which reads as an empty archive:
+    the planner then closes nothing, exactly as it behaved before archives
+    were consulted at all. A directory, a binary file, or an unreadable one
+    must degrade the same way rather than kill a whole sync run.
+    """
+    if path is None or not path.exists():
+        return {}
+    try:
+        return parse_board(path.read_text(), prefix=prefix)
+    except (OSError, ValueError) as exc:
+        print(f"archive: cannot read {path} ({exc}); no card closes on "
+              "archive evidence this run")
+        return {}
 
 
 def sync_source(src, backlog: Path, state_path: Path, dry_run: bool,
                 filt: dict | None = None, cap: int = 20,
-                allow: int = 0) -> None:
+                allow: int = 0, allow_flips: int = 0,
+                archive: Path | None = None, allow_closes: int = 0) -> bool:
+    """Returns True when the run is clean, False when it hit a refusal the
+    caller should reflect in the process exit code (the bulk-flip breaker)."""
     if getattr(src, "pull_only", False):
-        return sync_pull_only(src, backlog, dry_run)
+        sync_pull_only(src, backlog, dry_run)
+        return True
     if getattr(src, "create_only", False):
-        return sync_create_only(src, backlog, state_path, dry_run, filt)
-    text = backlog.read_text()
-    prefix = detect_prefix(text)
-    rows = parse_board(text, prefix=prefix)
+        sync_create_only(src, backlog, state_path, dry_run, filt)
+        return True
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
     if hasattr(src, "binding") and state.get("binding"):
         src.binding = state["binding"]
     items = src.read()
-    plan = plan_sync(rows, items, state, sync_fields=src.sync_fields,
-                     filt=filt)
-    header = (f"{src.name}: {len(items)} spoke items, {len(rows)} board rows")
-    preview = getattr(src, "preview", None)
-    if preview:
-        plan.notes.extend(preview(plan))
-    if dry_run:
-        print(f"dry-run {header}")
-        print(describe(plan))
-        return
-    exits = len(plan.src_scope_exit)
-    if exits > max(cap, allow):
-        print(f"{src.name}: ABORTED, {exits} items would leave this app's "
-              f"scope (cap {max(cap, allow)}). Review with --dry-run, then "
-              f"re-run with --allow-scope-exit {exits}.")
-        return
-    new_text, assigned = apply_board(text, plan, prefix=prefix)
-    if new_text != text:
-        atomic_write(backlog, new_text)
-    rows_after = parse_board(new_text, prefix=prefix)
+    # board read -> plan -> apply -> write runs under the shared per-board
+    # lock: apply_board mints row ids, and a `board capture`/`board promote`
+    # racing this window would otherwise mint the same id or watch its new row
+    # get clobbered by this stale-text rewrite. The spoke read above stays
+    # outside, so a slow source never stalls an interactive mint.
+    with board_lock(backlog):
+        text = backlog.read_text()
+        prefix = detect_prefix(text)
+        rows = parse_board(text, prefix=prefix)
+        plan = plan_sync(rows, items, state, sync_fields=src.sync_fields,
+                         filt=filt, app_name=src.name, allow_flips=allow_flips,
+                         archived=read_archive(archive, prefix),
+                         allow_closes=allow_closes)
+        header = (f"{src.name}: {len(items)} spoke items, {len(rows)} board rows")
+        preview = getattr(src, "preview", None)
+        if preview:
+            plan.notes.extend(preview(plan))
+        if dry_run:
+            print(f"dry-run {header}")
+            print(describe(plan))
+            return not plan.flips_refused
+        exits = len(plan.src_scope_exit)
+        if exits > max(cap, allow):
+            print(f"{src.name}: ABORTED, {exits} items would leave this app's "
+                  f"scope (cap {max(cap, allow)}). Review with --dry-run, then "
+                  f"re-run with --allow-scope-exit {exits}.")
+            # A tick can trip both guards at once: the scope-exit abort must
+            # still surface a flip refusal, or the alarm is lost silently (this
+            # path used to always return True regardless of plan.flips_refused).
+            return not plan.flips_refused
+        new_text, assigned = apply_board(text, plan, prefix=prefix, path=backlog)
+        if new_text != text:
+            atomic_write(backlog, new_text)
+        rows_after = parse_board(new_text, prefix=prefix)
     created = src.apply(plan, assigned, rows_after)
     new_state = build_state(rows_after, items, plan, created, assigned, state)
     if getattr(src, "binding", None):
@@ -236,6 +298,7 @@ def sync_source(src, backlog: Path, state_path: Path, dry_run: bool,
     atomic_write(state_path, json.dumps(new_state, indent=1))
     print(f"synced {header}")
     print(describe(plan, assigned))
+    return not plan.flips_refused
 
 
 def board_state_dir(root: Path, backlog: Path) -> Path:
@@ -323,6 +386,11 @@ def main(argv=None):
                          "legacy aliases)")
     ap.add_argument("--backlog", type=Path,
                     default=Path.cwd() / "_meta" / "BACKLOG.md")
+    ap.add_argument("--archive-file", type=Path,
+                    help="board archive closed rows move to (default: "
+                         "BACKLOG-archive.md beside the board). A linked "
+                         "spoke card closes only when its id sits here with "
+                         "a closed status.")
     ap.add_argument("--state-root", type=Path,
                     default=Path.home() / ".cache" / "backlog-sync")
     ap.add_argument("--dry-run", action="store_true")
@@ -367,7 +435,7 @@ def main(argv=None):
                          "{status,priority,weight,owner}")
     ap.add_argument("--notion-taskboard-pull-db",
                     help="source Notion database id for the read-only "
-                         "Task Board intake (SPEC-004)")
+                         "Task Board intake")
     ap.add_argument("--notion-taskboard-pull-props",
                     help="JSON overriding prop names "
                          "{title,status,notes,queue}")
@@ -385,6 +453,12 @@ def main(argv=None):
     ap.add_argument("--allow-scope-exit", type=int, default=0,
                     help="one-run override when a legitimate bulk exit "
                          "exceeds the cap")
+    ap.add_argument("--allow-flips", type=int, default=0,
+                    help="one-run override when a legitimate bulk status "
+                         "flip exceeds the cap")
+    ap.add_argument("--allow-archived-closes", type=int, default=0,
+                    help="one-run override when a legitimate bulk archive "
+                         "pass closes more cards than the cap")
     args = ap.parse_args(argv)
 
     filters: dict[str, dict] = {}
@@ -429,16 +503,24 @@ def main(argv=None):
                  "Run from the canonical checkout, or set "
                  "KIT_SYNC_ALLOW_WORKTREE=1 if you truly know better.")
 
+    archive = resolve_archive(args.backlog, args.archive_file)
+    if args.archive_file and not archive.exists():
+        print(f"archive: no file at {archive}; no card closes on archive "
+              "evidence. Check sync.archive_file.")
+
     state_dir = board_state_dir(args.state_root, args.backlog)
     # single-writer lock: overlapping runs would hand out colliding IDs and
-    # clobber each other's board writes
+    # clobber each other's board writes. This serializes sync-vs-sync only; the
+    # board file itself is additionally covered by sync_core.board_lock inside
+    # sync_source/sync_pull_only, the lock `board capture`/`board promote` share.
     lock = open(state_dir / ".lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         sys.exit("another backlog-sync run holds the lock; try again")
     strict_id = not (set(names) & CREATE_ONLY_APPS)
-    warn_duplicate_ids(args.backlog.read_text(), strict_id=strict_id)
+    if not warn_duplicate_ids(args.backlog.read_text(), strict_id=strict_id):
+        sys.exit(1)
 
     # one-time migration from the pre-kit single-source tool's state path
     rem_state = state_dir / "reminders.state.json"
@@ -446,6 +528,7 @@ def main(argv=None):
         shutil.copy(LEGACY_REMINDERS_STATE, rem_state)
         print(f"migrated legacy reminders state -> {rem_state}")
 
+    ok = True
     for name in names:
         state_path = state_dir / f"{name}.state.json"
         if name == "notion":
@@ -456,9 +539,15 @@ def main(argv=None):
                       " in [sync] (.kit.toml) or pass --notion-db)")
                 continue
         src = build_source(name, args)
-        sync_source(src, args.backlog, state_path, args.dry_run,
-                    filt=filters.get(name), cap=args.scope_exit_cap,
-                    allow=args.allow_scope_exit)
+        if not sync_source(src, args.backlog, state_path, args.dry_run,
+                           filt=filters.get(name), cap=args.scope_exit_cap,
+                           allow=args.allow_scope_exit,
+                           allow_flips=args.allow_flips,
+                           archive=archive,
+                           allow_closes=args.allow_archived_closes):
+            ok = False
+    if not ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

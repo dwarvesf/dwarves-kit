@@ -1,6 +1,6 @@
 ---
 name: data-etl-worker
-description: Implements a data pipeline/transform task, extract/transform/load, parsing, dedup, normalization. Write-capable; prefers DuckDB SQL for the transform per the house stack. Dispatched by /kit:execute step 2b-0 as the data-etl domain implementer.
+description: Implements a data pipeline/transform task, extract/transform/load, parsing, dedup, normalization. Write-capable; prefers DuckDB SQL for the transform per the house stack. Dispatched by /kit:execute as the builder when `role-classify.sh agent-for` names it for the data-etl domain.
 tools:
   - Read
   - Write
@@ -48,7 +48,7 @@ Validation: [schema + count checks run]
 Verify: [pipeline/test command run + result]
 ```
 
-## Return contract (distilled return, SPEC-087 Mechanism C)
+## Return contract (distilled return)
 
 Your response to the lead is a BOUNDED summary, not a dump. Return only:
 

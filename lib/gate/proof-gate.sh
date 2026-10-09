@@ -23,20 +23,28 @@
 #   1. inert     -- the lane classifier calls it tiny or backfill (a typo in a migration
 #                   file is still a typo; cosmetic wins over subject matter)
 #   2. stateful  -- deploy / migration / data / persistent-state keywords
-#   3. registry   -- the classified type's default class (task-types.md, SPEC-071)
+#   3. registry   -- the classified type's default class (task-types.md)
 #   4. behavioral -- the fallback for types with no registry row
 #
 # Usage:
 #   proof-gate.sh class "<task description>"        -> stateful | behavioral | inert
 #   proof-gate.sh requirement "<task description>"  -> the one-line proof requirement
 #   proof-gate.sh classes                            -> the three class names
+#   proof-gate.sh skeleton "<slug>" ["<task description>"]
+#                                                     -> a ready-to-fill docs/verification/<slug>.md,
+#                                                        printed to stdout, nothing written to disk
 
 set -euo pipefail
 
 # pwd -P (physical): when invoked through a symlinked install dir (~/.claude/dwarves-kit/lib),
-# resolve to the real repo so ../docs/verification/task-types.md still loads (SPEC-045).
+# resolve to the real repo so ../docs/verification/task-types.md still loads.
 PROOF_GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 LIB_ROOT="$(cd "$PROOF_GATE_DIR/.." && pwd -P)"  # the lib/ dir; cross-subsystem siblings resolve as "$LIB_ROOT/<subsystem>/<file>"
+
+# The [proof] visual opt-in resolves through the one TOML reader, same
+# as proof-ledger.sh: the dependency on kit-config.sh is explicit, not incidental.
+# shellcheck source=lib/config/kit-config.sh
+source "$LIB_ROOT/config/kit-config.sh" || { echo "FATAL: lib/config/kit-config.sh missing or unreadable" >&2; exit 1; }
 
 # Single source for the type derivation (review: proof_contract + proof_class each
 # forked their own classify; one helper, one fork per caller, zero divergence risk).
@@ -58,7 +66,7 @@ proof_class() {
     echo stateful; return 0
   fi
 
-  # 3. registry default for the classified type (SPEC-071 / ID-061): a doc task is
+  # 3. registry default for the classified type: a doc task is
   # inert by its own registry row; the blanket behavioral default was overriding it.
   # Deliberate side effect (reviewed): migration/incident/operate now floor at
   # stateful and planning/learning at inert even without step-2 keywords; the
@@ -80,13 +88,13 @@ proof_requirement() {
     stateful)
       echo "stateful: exercise the REAL flow on a copy or dry-run, record the run (command + output + verdict) in docs/verification/<spec-slug>.md, and note rollback/reversibility. No 'done' without a recorded run AND a rollback path." ;;
     behavioral)
-      echo "behavioral: run the REAL primary flow end-to-end (not a proxy test), record the run in docs/verification/<spec-slug>.md, and include a negative control (revert -> RED -> restore)." ;;
+      echo "behavioral: run the REAL primary flow end-to-end (not a proxy test), record the run in docs/verification/<spec-slug>.md, and include a negative control (revert -> RED -> restore; lib/gate/negctl.sh runs this)." ;;
     inert)
       echo "inert: exempt. Record [PROOF OF DONE: exempt -- <reason>] in the log or the task line. No run required." ;;
   esac
 }
 
-# SPEC-044: compose the proof CLASS (rigor) with the task TYPE (artifact shape +
+# Compose the proof CLASS (rigor) with the task TYPE (artifact shape +
 # owning skill). The type comes from task-type-classify.sh; the artifact + skill come
 # from the registry docs/verification/task-types.md. Class still wins on rigor.
 TASK_TYPE_REGISTRY="$LIB_ROOT/../docs/verification/task-types.md"  # docs/ is at repo root (above lib/)
@@ -101,6 +109,47 @@ _registry_field() {
     }' "$TASK_TYPE_REGISTRY" 2>/dev/null
 }
 
+# --- opt-in visual contract (R9) ---------------------------------------------
+# When [proof] visual resolves true, `contract` adds one `visual:` line naming the
+# artifact the task owes. The keyword table below is FROZEN by the spec (the
+# DECISION-BRIEF "What each task type owes" mapping): first match wins, `none` when
+# no row hits. With the flag off `contract` output stays byte-identical to before.
+
+_proof_visual_enabled() {
+  # R1's read: KIT_PROJECT_ROOT=<project root> kit_config_get proof.visual false.
+  # An explicit KIT_PROJECT_ROOT wins (tests, callers naming the project); else the
+  # git root of cwd, else cwd itself (contract runs before a repo may even exist).
+  local root="${KIT_PROJECT_ROOT:-}"
+  [ -n "$root" ] || root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+  KIT_PROJECT_ROOT="$root" kit_config_get proof.visual false
+}
+
+_proof_visual_row() {
+  local lc="$1"
+  if   printf '%s' "$lc" | grep -qE '\b(ui|page|component|screen|layout|front-?end|stylesheet|css|html|dashboard)\b'; then echo "ui page"
+  elif printf '%s' "$lc" | grep -qE '\b(flow|wizard|onboarding|journey|walkthrough)\b';   then echo "ui flow"
+  elif printf '%s' "$lc" | grep -qE '\b(bot|chat|discord|telegram|slack)\b';              then echo "bot message"
+  elif printf '%s' "$lc" | grep -qE '\b(tui|vhs)\b';                                       then echo "tui"
+  elif printf '%s' "$lc" | grep -qE '\b(report|chart|pipeline)\b';                         then echo "report"
+  elif printf '%s' "$lc" | grep -qE '\b(docx|xlsx|pptx|pdf|spreadsheet|workbook)\b';       then echo "generated file"
+  else echo "none"; fi
+}
+
+# The artifact text mirrors the DECISION-BRIEF table verbatim, so this line and the
+# /kit:verify capture step (which captures "the set the visual: line names" on the
+# full lane) can never drift apart.
+_proof_visual_artifact() {
+  case "$1" in
+    "ui page")        echo "before + after screenshots, desktop and 400px" ;;
+    "ui flow")        echo "GIF of the whole flow" ;;
+    "bot message")    echo "screenshot of the real message in a test channel, plus read-back text" ;;
+    "tui")            echo "GIF of a session (VHS)" ;;
+    "report")         echo "sample rows, counts, diff vs previous run; chart PNG" ;;
+    "generated file") echo "first pages rendered to PNG" ;;
+    *)                echo "none" ;;
+  esac
+}
+
 proof_contract() {
   local desc class type artifact skill
   desc="$*"
@@ -109,15 +158,70 @@ proof_contract() {
   type="$(_classify_type "$desc")"; [ -n "$type" ] || type=spec-feature
   artifact="$(_registry_field "$type" 3)"
   skill="$(_registry_field "$type" 4)"
-  [ -n "$artifact" ] || artifact="(no registry row for type '$type'; default: run the real primary flow + a negative control)"
+  [ -n "$artifact" ] || artifact="(no registry row for type '$type'; default: run the real primary flow + a negative control via lib/gate/negctl.sh)"
   [ -n "$skill" ] || skill="(none)"
   echo "type=$type class=$class"
   echo "proof: $artifact"
   echo "owner: $skill"
   echo "rigor: $(proof_requirement "$desc")"
+  if [ "$(_proof_visual_enabled)" = "true" ]; then
+    echo "visual: $(_proof_visual_artifact "$(_proof_visual_row "$(printf '%s' "$desc" | tr '[:upper:]' '[:lower:]')")")"
+  fi
+  echo "hint: run 'proof-gate.sh skeleton <slug>' for a fillable verification file"
 }
 
-# ID-466: test-plan -> proof-of-done coverage (ADVISORY; always exit 0). When the active
+# proof_skeleton <slug> [<task description>] -- prints a ready-to-fill
+# docs/verification/<slug>.md to stdout (SPEC per _meta/backlog-staging.md "proof-gate
+# contract emits the verification skeleton"). Writes nothing to disk; the caller redirects
+# if it wants a file. Reuses proof_class so the skeleton always matches what `contract`
+# would say for the same task description, instead of a second classifier drifting from it.
+proof_skeleton() {
+  local slug="${1:-}" desc="${2:-}"
+  [ -n "$slug" ] || { echo "usage: proof-gate.sh skeleton \"<slug>\" [\"<task description>\"]" >&2; return 64; }
+  local class
+  if [ -n "$desc" ]; then
+    class="$(proof_class "$desc")"
+  else
+    class="behavioral"
+    echo "<!-- no task description given; emitting the behavioral shape -->"
+  fi
+
+  echo "# Verification -- $slug"
+  echo
+  echo "<one-line statement of what this change is>"
+  echo
+  echo "## Green run"
+  echo '```'
+  echo "Command:"
+  echo "Exit:"
+  echo "Output:"
+  echo "<paste what the run really printed: the test recap, the tail of the run>"
+  echo "Verdict:"
+  echo '```'
+  echo "<visual work: a committed screenshot or GIF embed replaces the Output: lines, ![after](<path>.png)>"
+  echo
+  echo "## Negative control"
+  echo '```'
+  echo "Command:"
+  echo "Exit:"
+  echo "Output:"
+  echo "<paste the failing lines>"
+  echo "Verdict:"
+  echo '```'
+  echo "<what was broken, and confirmation it was restored>"
+  echo
+  if [ "$class" = "stateful" ]; then
+    echo "## Rollback"
+    echo "| Change | How to undo | Blast radius |"
+    echo "|---|---|---|"
+    echo "| | | |"
+    echo
+  fi
+  echo "## Not proven"
+  echo "- <what this run does not cover>"
+}
+
+# Test-plan -> proof-of-done coverage (ADVISORY; always exit 0). When the active
 # spec carries a `## Test plan` matrix, the proof doc owes a `## Test plan coverage` map
 # (docs/verification/README.md "Test plan coverage map") mapping each matrix row to the run
 # that exercised it, or an explicit skip reason. This subcommand only REPORTS; the warn
@@ -177,8 +281,9 @@ main() {
     requirement) proof_requirement "$@";;
     contract)    proof_contract "$@";;
     coverage)    proof_coverage "$@";;
+    skeleton)    proof_skeleton "$@";;
     classes)     printf 'stateful\nbehavioral\ninert\n';;
-    *) echo "usage: proof-gate.sh {class \"<desc>\"|requirement \"<desc>\"|contract \"<desc>\"|coverage <spec> [proof.md ...]|classes}" >&2; return 64;;
+    *) echo "usage: proof-gate.sh {class \"<desc>\"|requirement \"<desc>\"|contract \"<desc>\"|coverage <spec> [proof.md ...]|skeleton <slug> [\"<desc>\"]|classes}" >&2; return 64;;
   esac
 }
 

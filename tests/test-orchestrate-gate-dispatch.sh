@@ -18,6 +18,7 @@ fail() { echo "FAIL $*"; fails=$((fails + 1)); }
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+export DWARVES_KIT_LOG_DIR="$TMP/kitlogs"
 export CLAUDE_FLAGS=""
 
 # A mega-goal dir: SG-01 auto, SG-02 gate. Goal files declare a Branch: so _sg_pr_url has one.
@@ -52,7 +53,10 @@ EOF
 # the local checkout -- exactly the merged-PR shape. The local box therefore reads unchecked.
 mk_repo_pair() {  # base
   local base="$1"
-  git init -q --bare "$base/upstream.git"
+  # -b master pins the bare remote's HEAD. Without it HEAD follows the machine's
+  # init.defaultBranch, and a clone of a remote whose HEAD names a branch the seed
+  # never pushed lands an empty working tree.
+  git init -q --bare -b master "$base/upstream.git"
   git init -q "$base/seed"
   git -C "$base/seed" config user.email t@t.t; git -C "$base/seed" config user.name t
   mkdir -p "$base/seed/mega/goals"

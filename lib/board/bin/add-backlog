@@ -17,13 +17,25 @@ Usage:
   board promote all             promote every staged candidate
   board promote reject <n>...   mark candidates rejected (not promoted)
 
+Three refusals guard the board at promote time (a candidate is never deleted, it stays
+`[staged]` for the operator to fix or reject):
+
+  - judgment-free : Intent is nothing but the block's own source URL.
+  - stale         : the block was staged more than BOARD_PROMOTE_MAX_AGE_DAYS ago, so it may
+                    already be done. ID-294 measured 19 of 69 candidates finished inside a
+                    16-day triage gap, which is why the default window is 14 days and not
+                    `reflect drain`'s looser 30. Override with BOARD_PROMOTE_STALE_OK=1 once
+                    the work is confirmed still open.
+  - mis-homed     : the block names a Home, cites a file path, and that path lives in THIS
+                    repo instead of the named one.
+
 Env: BACKLOG_STAGE_BACKLOG, BACKLOG_STAGE_STAGING (same names + repo-relative
-defaults as hooks/backlog-stage.py: `git rev-parse --show-toplevel` else $PWD).
+defaults as hooks/backlog-stage.py: `git rev-parse --show-toplevel` else $PWD),
+BACKLOG_PROMOTE_HOMES (directory the Home names resolve under; default: this repo's parent).
 Promoted rows land in a `### Conversation intake` section (created if missing);
 re-file into the right section by hand later. Stdlib only.
 """
-import fcntl
-import hashlib
+import datetime
 import os
 import re
 import subprocess
@@ -68,13 +80,121 @@ def parse_staging(text):
     return blocks
 
 
-def next_id(backlog_text):
-    nums = [int(n) for n in re.findall(r"ID-(\d+)", backlog_text)]
-    return f"ID-{((max(nums) + 1) if nums else 1):03d}"  # 3-digit to match board convention
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.realpath(__file__)))), "sync"))
+from sync_core import board_lock, history_max_id  # noqa: E402
+from sync_core import next_id as _core_next_id  # noqa: E402
+
+
+def next_id(backlog_text, floor=0):
+    """One past the highest id in play. Delegates to the sync_core minter so
+    this file stops carrying a second, weaker rule: the old local version
+    regex-scanned the whole text for `ID-\\d+`, so a token quoted in a notes
+    cell counted as a real row (the ID-480 bug sync_core already fixed).
+
+    `floor` carries the git-history maximum from `history_max_id`, which the
+    caller computes ONCE outside its promote loop: without it the mint sees
+    only the working copy, and a checkout lagging origin re-claims an id
+    another session already pushed.
+    """
+    n = max(_core_next_id(backlog_text, "ID"), floor + 1)
+    return f"ID-{n:03d}"  # 3-digit to match board convention
 
 
 def clean(s):
     return s.replace("|", "/").strip()
+
+
+def _norm_url(s):
+    """Collapse whitespace and drop one trailing slash, so two renderings of
+    the same URL compare equal."""
+    return re.sub(r"\s+", " ", s.strip()).rstrip("/")
+
+
+def judgment_free(b):
+    """True when a block's Intent is nothing but its own source URL: the
+    auto-sweep pipeline (intake-sweep) puts the raw link in Approach for
+    URL-shaped candidates, so no human reasoning ever went into Intent.
+    Checks Source too for well-formed blocks that put the URL there."""
+    intent = _norm_url(b["fields"].get("Intent", ""))
+    if not intent.startswith(("http://", "https://")):
+        return False
+    return intent in (
+        _norm_url(b["fields"].get("Source", "")),
+        _norm_url(b["fields"].get("Approach", "")),
+    )
+
+
+MAX_AGE_DAYS = int(os.environ.get("BOARD_PROMOTE_MAX_AGE_DAYS") or 14)
+_SOURCE_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+# A repo-relative file path with an extension: `tools/repo-sweep/whathas.py`, `lib/x.sh`.
+_CITED_PATH_RE = re.compile(r"(?<![\w/.])((?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]+)")
+
+
+def stale_days(b):
+    """Whole days since the block's Source date, or None when it carries no parseable one.
+    Age unknown is never treated as stale (the same rule `reflect drain` expiry follows)."""
+    m = _SOURCE_DATE_RE.search(b["fields"].get("Source", ""))
+    if not m:
+        return None
+    try:
+        staged = datetime.date.fromisoformat(m.group(1))
+    except ValueError:
+        return None
+    return (datetime.date.today() - staged).days
+
+
+def home_dir(home):
+    """Resolve a Home name to a checkout directory, or None when it names nothing we see.
+    Looks under BACKLOG_PROMOTE_HOMES (default: this repo's parent, the workspace layout)."""
+    home = home.strip().strip("`")
+    if not home or "/" in home or " " in home:
+        return None
+    root = os.path.realpath(_ROOT)
+    if os.path.basename(root) == home:
+        return root
+    base = os.environ.get("BACKLOG_PROMOTE_HOMES") or os.path.dirname(root)
+    cand = os.path.join(base, home)
+    return cand if os.path.exists(os.path.join(cand, ".git")) else None
+
+
+def mis_homed(b):
+    """The cited path that proves the block is filed against the wrong repo, else None.
+
+    Both halves are required: the path must be ABSENT from the named home AND PRESENT in
+    this repo. Absence alone is not evidence, because a proposal may name a file that does
+    not exist yet; presence here is what makes the wrong home decisive (ID-294 candidate 35
+    targeted a dotfiles hook that only ever lived in the kit). An unresolvable home is
+    unknown, not wrong, and never refuses.
+    """
+    hd = home_dir(b["fields"].get("Home", ""))
+    if not hd or os.path.realpath(hd) == os.path.realpath(_ROOT):
+        return None
+    for field in ("Intent", "Approach", "Source"):
+        for m in _CITED_PATH_RE.finditer(b["fields"].get(field, "")):
+            path = m.group(1)
+            if os.path.exists(os.path.join(_ROOT, path)) and not os.path.exists(
+                    os.path.join(hd, path)):
+                return path
+    return None
+
+
+def refusal(b):
+    """The one-line reason this block must not reach the board, or None to promote it."""
+    if judgment_free(b):
+        return ("Intent is nothing but the source URL, no judgment was exercised; route it "
+                "through the digest / work-intake intake door instead of board promote.")
+    age = stale_days(b)
+    if age is not None and age > MAX_AGE_DAYS and not os.environ.get("BOARD_PROMOTE_STALE_OK"):
+        return (f"staged {age}d ago (>{MAX_AGE_DAYS}d), so it may already be done; confirm "
+                "the work is still open, then re-run with BOARD_PROMOTE_STALE_OK=1.")
+    path = mis_homed(b)
+    if path:
+        home = b["fields"].get("Home", "").strip()
+        return (f"Home says {home}, but the cited {path} lives in this repo and not there; "
+                "fix the Home before promoting.")
+    return None
 
 
 def make_row(cid, b):
@@ -116,6 +236,23 @@ def insert_row(backlog_text, row):
 
 
 def main(argv):
+    global BACKLOG, STAGING
+    # Consumer shims (`<repo>/_meta/board`) append `--backlog-file <path>` to
+    # every subcommand; honour it here so `promote <n>` through a shim resolves
+    # the same board the shim named, with the staging file beside it. Env
+    # overrides still win (tests pin them).
+    argv = list(argv)
+    if "--backlog-file" in argv:
+        i = argv.index("--backlog-file")
+        if i + 1 >= len(argv):
+            print("usage: board promote [list | <n>... | all | reject <n>...] [--backlog-file <path>]", file=sys.stderr)
+            return 2
+        path = os.path.abspath(argv[i + 1])
+        del argv[i:i + 2]
+        if "BACKLOG_STAGE_BACKLOG" not in os.environ:
+            BACKLOG = path
+        if "BACKLOG_STAGE_STAGING" not in os.environ:
+            STAGING = os.path.join(os.path.dirname(path), "backlog-staging.md")
     if not os.path.isfile(STAGING):
         print(f"no staging file ({STAGING}); nothing staged.")
         return 0
@@ -154,34 +291,42 @@ def main(argv):
         print(f"rejected {len(chosen)} candidate(s).")
         return 0
 
+    refused_ids = set()
+    for b in chosen:
+        why = refusal(b)
+        if why:
+            refused_ids.add(id(b))
+            print(f"refused {b['title']!r}: {why}", file=sys.stderr)
+    chosen = [b for b in chosen if id(b) not in refused_ids]
+    if not chosen:
+        return 1
+
     if not os.path.isfile(BACKLOG):
         print(f"board not found: {BACKLOG}", file=sys.stderr)
         return 2
-    # single-writer lock (stable inode OUTSIDE the repo, so the atomic replace
-    # below can't strand a waiter on a stale fd): parallel sessions promoting
-    # concurrently is how duplicate IDs got minted (2026-07-16, kit ID-288)
-    lock_path = os.path.join(
-        tempfile.gettempdir(),
-        "board-%s.lock" % hashlib.md5(
-            os.path.realpath(BACKLOG).encode()).hexdigest())
-    lock = open(lock_path, "w")
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    btext = open(BACKLOG, encoding="utf-8").read()  # read AFTER the lock
-    promoted = []
-    for b in chosen:
-        cid = next_id(btext)
-        row = make_row(cid, b)
-        if len(re.split(r"(?<!\\)\|", row.rstrip("\n"))) != 6:
-            print(f"refusing malformed row for {cid}: {row!r}", file=sys.stderr)
-            return 2
-        btext = insert_row(btext, row)
-        text = text.replace(b["raw"], b["raw"].replace("## [staged]", f"## [promoted {cid}]", 1), 1)
-        promoted.append((cid, b["title"]))
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(BACKLOG) or ".")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(btext)
-    os.replace(tmp, BACKLOG)
-    open(STAGING, "w", encoding="utf-8").write(text)
+    # single-writer lock (the shared board lock, sync_core.board_lock: stable
+    # inode OUTSIDE the repo, so the atomic replace below can't strand a waiter
+    # on a stale fd): parallel sessions promoting concurrently is how duplicate
+    # IDs got minted (2026-07-16, kit ID-288)
+    with board_lock(BACKLOG):
+        btext = open(BACKLOG, encoding="utf-8").read()  # read AFTER the lock
+        # once, not per row: one git read covers every id this promote run mints
+        floor = history_max_id(BACKLOG)
+        promoted = []
+        for b in chosen:
+            cid = next_id(btext, floor)
+            row = make_row(cid, b)
+            if len(re.split(r"(?<!\\)\|", row.rstrip("\n"))) != 6:
+                print(f"refusing malformed row for {cid}: {row!r}", file=sys.stderr)
+                return 2
+            btext = insert_row(btext, row)
+            text = text.replace(b["raw"], b["raw"].replace("## [staged]", f"## [promoted {cid}]", 1), 1)
+            promoted.append((cid, b["title"]))
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(BACKLOG) or ".")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(btext)
+        os.replace(tmp, BACKLOG)
+        open(STAGING, "w", encoding="utf-8").write(text)
     for cid, title in promoted:
         print(f"promoted {cid}: {title}")
     return 0

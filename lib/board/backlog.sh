@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# backlog.sh -- the Active queue as a kanban board (SPEC-055, PHILOSOPHY §6 N2).
+# backlog.sh -- the Active queue as a kanban board (PHILOSOPHY §6 N2).
 #
 # The BACKLOG stays a markdown file (one source of truth; no parallel database). This
 # helper makes its Status column MECHANICAL: render the board, pick the next queued
 # item, flip a row's state, so a pull (`/kit:assign --next`) is scriptable and testable
-# instead of a hand-edit. Status vocabulary is SPEC-005's, plus `claimed` (a pulled
+# instead of a hand-edit. Status vocabulary is the, plus `claimed` (a pulled
 # item between `queued` and `speccing`; the cross-session claim itself lives in
 # lib/goal/goal-registry.sh, this only records the board state).
 #
@@ -18,7 +18,36 @@
 # Usage:
 #   backlog.sh board               -> kanban columns (state -> ID + title), exit 0
 #   backlog.sh next                -> the first queued row's ID (file order = priority), exit 1 if none
-#   backlog.sh set <ID-NNN> <state> [note]  -> flip the row's leading status keyword
+#   backlog.sh get <ID-NNN>        -> the row's full status cell (e.g. "shipped [PR #700]"),
+#                                    one compact line like `next`; exit 1 when no row carries the id
+#   backlog.sh row <ID-NNN>        -> the row's CONTENT cells as
+#                                    "<item>\t<notes>\t<full-status-cell>": item is the cell
+#                                    after the id (board-init schema calls it Item; the 6-col
+#                                    shape calls it Title), notes is every middle cell joined
+#                                    with " | " (empty when the row carries none), status is
+#                                    the last cell verbatim. Same no-row (exit 1) and
+#                                    duplicate-id (exit 1, dedupe first) contract as `get`.
+#                                    `board run` reads a row through this, nothing else does.
+#   backlog.sh set <ID-NNN> <state> [note]  -> flip the row's leading status keyword.
+#                                    Refuses (exit 1, writes nothing) when <ID-NNN> matches more
+#                                    than one row -- a union-merge duplicate would otherwise have
+#                                    both rows flipped silently. Run `dedupe` first.
+#   backlog.sh dedupe <ID-NNN>     -> collapse duplicate rows sharing one id down to one: keeps
+#                                    the shipped/dropped/parked copy (in that order), else the
+#                                    last occurrence; a unique id is a no-op
+#   backlog.sh dedupe-all [file]   -> sweep every id in the file (default BACKLOG_FILE), not just
+#                                    one: for each id with more than one row, keep the first
+#                                    non-queued copy (the one a merge flipped), or the first row
+#                                    when every copy is still queued. Prints the deduped ids,
+#                                    space-separated, empty when nothing changed. Driven by
+#                                    `wrap.sh`'s union re-merge after a GitHub conflict, where the
+#                                    rows to fix are unknown up front and every one wants the same
+#                                    rule; a known single id still goes through plain `dedupe`.
+#   backlog.sh lint [file]         -> enumerate malformed board rows (wrong cell count,
+#                                    duplicate ids, `\|` escapes the bash parser cannot
+#                                    see, non-id first cells, unrecognized statuses).
+#                                    Enumerator, exits 0; the fix verbs are dedupe and
+#                                    a hand edit.
 #   backlog.sh states              -> the legal state names
 #
 # BACKLOG_FILE overrides the file path (tests point it at a fixture copy).
@@ -27,6 +56,9 @@ set -euo pipefail
 
 BACKLOG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKLOG_FILE="${BACKLOG_FILE:-$BACKLOG_DIR/../../_meta/BACKLOG.md}"  # _meta/ is at repo root (above lib/)
+# shellcheck source=lib/gate/default-branch-warn.sh
+source "$BACKLOG_DIR/../gate/default-branch-warn.sh" \
+  || { echo "FATAL: lib/gate/default-branch-warn.sh missing or unreadable" >&2; exit 1; }
 
 STATES="queued claimed speccing validated executing shipped parked dropped"
 BACKLOG_ID_RE="${BACKLOG_ID_RE:-[A-Z]+-[0-9]+}"
@@ -65,30 +97,282 @@ next() {
   echo "$id"
 }
 
+get() {
+  local id="${1:-}"; [ -n "$id" ] || { echo "usage: backlog.sh get <ID-NNN>" >&2; return 64; }
+  # <line>\t<full-status-cell> per matching row, file order -- same awk row-match dedupe uses.
+  local rows
+  rows="$(awk -v id="$id" -F'|' '
+    $0 ~ ("^\\| *" id " *\\|") {
+      s = $(NF-1); gsub(/^[ \t]+|[ \t]+$/, "", s)
+      printf "%d\t%s\n", NR, s
+    }' "$BACKLOG_FILE")"
+  # grep -c exits 1 on zero matches, which set -e would turn into a silent death before the
+  # error line, so the empty case is tested on $rows itself, not on the count.
+  if [ -z "$rows" ]; then
+    echo "no Active-queue row for $id" >&2
+    return 1
+  fi
+  local count; count="$(printf '%s\n' "$rows" | grep -c .)"
+  # Same ambiguity rule as `set`: a union-merge duplicate makes the id's status unknowable.
+  if [ "$count" -gt 1 ]; then
+    local joined; joined="$(printf '%s\n' "$rows" | cut -f1 | paste -sd ',' - | sed 's/,/, /g')"
+    echo "board get: ${id} matches ${count} rows (lines ${joined}); dedupe first" >&2
+    return 1
+  fi
+  printf '%s\n' "$rows" | cut -f2-
+}
+
+# row <id> -- the row's content cells as "item<TAB>notes<TAB>status-cell". Notes is the
+# join of every cell between item and status, so a 4-col row (Item|Notes|Status) and a
+# 6-col row (Title|Source|Target|Lane|Status) both read cleanly through one shape.
+row() {
+  local id="${1:-}"; [ -n "$id" ] || { echo "usage: backlog.sh row <ID-NNN>" >&2; return 64; }
+  # <line>\t<item>\t<notes>\t<status-cell> per matching row, file order -- the same awk
+  # row-match `get` uses, extended past the last cell.
+  local rows
+  rows="$(awk -v id="$id" -F'|' '
+    $0 ~ ("^\\| *" id " *\\|") {
+      item=$3;    gsub(/^[ \t]+|[ \t]+$/, "", item); gsub(/\*\*/, "", item)
+      notes=""
+      for (i = 4; i <= NF - 2; i++) {
+        c = $i; gsub(/^[ \t]+|[ \t]+$/, "", c)
+        notes = (notes == "") ? c : notes " | " c
+      }
+      s = $(NF-1); gsub(/^[ \t]+|[ \t]+$/, "", s)
+      printf "%d\t%s\t%s\t%s\n", NR, item, notes, s
+    }' "$BACKLOG_FILE")"
+  if [ -z "$rows" ]; then
+    echo "no Active-queue row for $id" >&2
+    return 1
+  fi
+  local count; count="$(printf '%s\n' "$rows" | grep -c .)"
+  # Same ambiguity rule as `get`/`set`: a union-merge duplicate makes the row's content
+  # unknowable.
+  if [ "$count" -gt 1 ]; then
+    local joined; joined="$(printf '%s\n' "$rows" | cut -f1 | paste -sd ',' - | sed 's/,/, /g')"
+    echo "board row: ${id} matches ${count} rows (lines ${joined}); dedupe first" >&2
+    return 1
+  fi
+  printf '%s\n' "$rows" | cut -f2-
+}
+
+# _match_lines <id> -> that id's row line numbers (1-based), one per line, file order
+_match_lines() {
+  grep -nE "^\| *${1} *\|" "$BACKLOG_FILE" | cut -d: -f1
+}
+
 set_state() {
   local id="${1:-}" state="${2:-}"; shift 2 2>/dev/null || { echo "usage: backlog.sh set <ID-NNN> <state> [note]" >&2; return 64; }
+  # The note is everything left in argv joined by spaces (a legitimate multi-word note is
+  # quoted by the caller and arrives as one $1). A caller that appends a flag this script
+  # does not parse (e.g. a wrapper forwarding --backlog-file straight through) used to have
+  # it silently folded into the note text, corrupting the row; refuse instead.
+  for arg in "$@"; do
+    case "$arg" in
+      --*) echo "backlog.sh set: stray argument after the note: '$arg' (set takes <ID-NNN> <state> [note] only)" >&2; return 64 ;;
+    esac
+  done
+  if [ "$#" -gt 1 ]; then
+    echo "backlog.sh set: stray argument after the note: '$2' (set takes <ID-NNN> <state> [note] only)" >&2
+    return 64
+  fi
   local note="${*:-}"
   echo "$STATES" | tr ' ' '\n' | grep -qx "$state" || { echo "unknown state '$state' (states: $STATES)" >&2; return 64; }
   grep -qE "^\| *${id} *\|" "$BACKLOG_FILE" || { echo "no Active-queue row for $id" >&2; return 1; }
+  # A union merge on _meta/BACKLOG.md can re-add a duplicate row for the same id; the awk write
+  # below matches every row whose first cell is $id, so writing through a duplicate flips both
+  # silently. Refuse instead of guessing which copy is current.
+  local match_lines match_count
+  match_lines="$(_match_lines "$id")"
+  match_count="$(printf '%s\n' "$match_lines" | grep -c .)"
+  if [ "$match_count" -gt 1 ]; then
+    local joined; joined="$(printf '%s\n' "$match_lines" | paste -sd ',' - | sed 's/,/, /g')"
+    echo "board set: ${id} matches ${match_count} rows (lines ${joined}); dedupe first" >&2
+    return 1
+  fi
   # Replace only the LEADING keyword of the last cell; keep the row's annotation prose.
   awk -F'|' -v OFS='|' -v id="$id" -v st="$state" -v note="$note" '
     $0 ~ "^\\| *" id " *\\|" {
       cell=$(NF-1); sub(/^[ \t]+/, "", cell)
       rest=cell; sub(/^[A-Za-z-]+/, "", rest)
-      if (note != "") rest = " [" note "]" rest
+      # A terminal state ends the row, so its note SUPERSEDES the in-flight ones rather than
+      # stacking in front of them. Stacking let a shipped row keep an older note that still
+      # described the work as open, and a reader cannot tell which note is current.
+      # Only when a note is given: flipping to terminal with no note would otherwise erase
+      # the only record the row has and leave nothing in its place.
+      if (note != "") {
+        if (st == "shipped" || st == "dropped") rest = " [" note "]"
+        else rest = " [" note "]" rest
+      }
       $(NF-1) = " " st rest " "
     } { print }' "$BACKLOG_FILE" > "$BACKLOG_FILE.tmp" && mv -f "$BACKLOG_FILE.tmp" "$BACKLOG_FILE"
   echo "$id -> $state"
+  kit_warn_default_branch "$BACKLOG_FILE" "board set"
+}
+
+dedupe() {
+  local id="${1:-}"; [ -n "$id" ] || { echo "usage: backlog.sh dedupe <ID-NNN>" >&2; return 64; }
+  # <line>\t<leading-status> per matching row, file order.
+  local rows
+  rows="$(awk -v id="$id" '
+    $0 ~ ("^\\| *" id " *\\|") {
+      n = split($0, f, "|"); status = f[n-1]; gsub(/^[ \t]+|[ \t]+$/, "", status)
+      split(status, a, /[ \[(]/); printf "%d\t%s\n", NR, a[1]
+    }' "$BACKLOG_FILE")"
+  # grep -c exits 1 on zero matches, which set -e would turn into a silent death before the
+  # error line, so the absent case is tested on $rows itself, not on the count (same as get).
+  if [ -z "$rows" ]; then
+    echo "no Active-queue row for $id" >&2
+    return 1
+  fi
+  local count; count="$(printf '%s\n' "$rows" | grep -c .)"
+  if [ "$count" -le 1 ]; then
+    echo "nothing to dedupe"
+    return 0
+  fi
+  # Keep priority: shipped, then dropped, then parked (all resolved/terminal-ish), else the
+  # last occurrence in the file (the most recently written copy).
+  local keep=""
+  for want in shipped dropped parked; do
+    keep="$(printf '%s\n' "$rows" | awk -F'\t' -v w="$want" '$2==w{print $1; exit}')"
+    [ -n "$keep" ] && break
+  done
+  [ -n "$keep" ] || keep="$(printf '%s\n' "$rows" | awk -F'\t' 'END{print $1}')"
+  local dropped; dropped="$(printf '%s\n' "$rows" | awk -F'\t' -v k="$keep" '$1!=k{print $1}' | paste -sd ',' - | sed 's/,/, /g')"
+  local drop_csv; drop_csv="$(printf '%s\n' "$rows" | awk -F'\t' -v k="$keep" '$1!=k{printf "%s,",$1}')"
+  awk -v dropset="$drop_csv" '
+    BEGIN { n = split(dropset, d, ","); for (i = 1; i <= n; i++) if (d[i] != "") skip[d[i]] = 1 }
+    !(NR in skip) { print }' "$BACKLOG_FILE" > "$BACKLOG_FILE.tmp" && mv -f "$BACKLOG_FILE.tmp" "$BACKLOG_FILE"
+  echo "board dedupe: ${id} kept line ${keep}, dropped lines ${dropped}"
+  kit_warn_default_branch "$BACKLOG_FILE" "board dedupe"
+}
+
+# dedupe_all [file] -- sweep every duplicated id in one pass (default $BACKLOG_FILE). Unlike
+# `dedupe <id>`, which keeps a terminal (shipped/dropped/parked) copy over the last occurrence,
+# this rule is the one a union-merge duplicate actually needs: prefer whichever copy is NOT
+# queued (the row a branch flipped), file order breaks a tie. Prints the deduped ids.
+dedupe_all() {
+  local file="${1:-$BACKLOG_FILE}"
+  [ -f "$file" ] || return 0
+  local ids; ids="$(awk -F'|' -v idre="$BACKLOG_ID_RE" '
+    $0 ~ ("^\\| *" idre " *\\|") { id=$2; gsub(/^[ \t]+|[ \t]+$/, "", id); print id }' "$file" \
+    | sort | uniq -d)"
+  [ -n "$ids" ] || return 0
+  local id rows keep skip_csv="" done_ids=""
+  for id in $ids; do
+    rows="$(awk -v id="$id" -F'|' '
+      $0 ~ ("^\\| *" id " *\\|") {
+        s = $(NF-1); gsub(/^[ \t]+|[ \t]+$/, "", s); split(s, a, /[ \[(]/)
+        printf "%d\t%s\n", NR, a[1]
+      }' "$file")"
+    keep="$(printf '%s\n' "$rows" | awk -F'\t' '$2 != "queued" { print $1; exit }')"
+    [ -n "$keep" ] || keep="$(printf '%s\n' "$rows" | head -n1 | cut -f1)"
+    skip_csv="${skip_csv}$(printf '%s\n' "$rows" | awk -F'\t' -v k="$keep" '$1 != k { printf "%s,", $1 }')"
+    done_ids="${done_ids}${done_ids:+ }${id}"
+  done
+  awk -v dropset="$skip_csv" '
+    BEGIN { n = split(dropset, d, ","); for (i = 1; i <= n; i++) if (d[i] != "") skip[d[i]] = 1 }
+    !(NR in skip) { print }' "$file" > "$file.tmp" && mv -f "$file.tmp" "$file"
+  kit_warn_default_branch "$file" "board dedupe-all"
+  echo "$done_ids"
+}
+
+# lint [file] -- enumerate malformed board rows under the bash parser's contract, the
+# failures sync and the renderer trip on: wrong cell count, duplicate ids, a `\|`
+# escape (legal to the sync parser, invisible to these raw-pipe splits; use &#124;),
+# a non-id first cell inside the board table, an unrecognized leading status.
+# Enumerator, not a gate: prints findings, exits 0 like lib/lint/scattered-ids.sh.
+lint() {
+  local file="${1:-$BACKLOG_FILE}"
+  [ -f "$file" ] || { echo "backlog.sh lint: no readable file: $file" >&2; return 1; }
+  awk -F'|' -v idre="$BACKLOG_ID_RE" -v states="$STATES" '
+    BEGIN { split(states, t, " "); for (i in t) ok[t[i]] = 1; n = 0 }
+    function report(rule, line, detail) {
+      printf "line %s: %s: %s\n", line, rule, detail; n++
+    }
+    /^[ \t]*\|[ \t]*ID[ \t]*\|/ { intable = 1; next }
+    intable && /^[ \t]*\|[\-: |]*$/ { next }
+    intable && $0 !~ /^[ \t]*\|/ { intable = 0 }
+    intable && /^[ \t]*\|/ {
+      # divider rows are a layout convention: bold prose in cell 1, the rest empty
+      rest_empty = 1
+      for (i = 3; i < NF; i++) { c = $i; gsub(/^[ \t]+|[ \t]+$/, "", c); if (c != "") rest_empty = 0 }
+      if (rest_empty) next
+      # cell count is judged on UNESCAPED pipes: a mid-row `\|` is legal to the
+      # sync parser and still leaves the status cell readable from the end
+      esc = $0; gsub(/\\\|/, "", esc)
+      pipes = gsub(/\|/, "|", esc)
+      if (pipes != 5) report("cell-count", NR, "expected 4 cells, found " (pipes - 1))
+      id = $2; gsub(/^[ \t]+|[ \t]+$/, "", id)
+      if (id !~ ("^" idre "$")) { report("id-format", NR, "first cell is not an id: " substr(id, 1, 30)); next }
+      seen[id]++; lines[id] = (id in lines) ? lines[id] ", " NR : NR
+      status = $(NF - 1); gsub(/^[ \t]+|[ \t]+$/, "", status)
+      split(status, a, /[ \[(]/)
+      if (!(a[1] in ok)) {
+        report("unknown-status", NR, "leading keyword: " a[1])
+        # a `\|` inside the status cell splits it into fragments the bash parser
+        # misreads; `&#124;` is the workaround (parser-parity fix is staged)
+        if ($0 ~ /\\\|/) report("escaped-pipe", NR, "\\| inside the status cell, use &#124;")
+      }
+    }
+    END {
+      for (id in seen) if (seen[id] > 1) report("duplicate-id", lines[id], id ": " seen[id] " rows; dedupe first")
+      if (n == 0) print "(no lint findings)"
+    }' "$file"
+}
+
+# _board_locked <target-file> <argv...> -- re-run this invocation under the shared
+# per-board write lock (sync_core.board_lock, the same address capture/promote/sync
+# flock). flock lives on a python-held fd and python marks its fds close-on-exec, so the
+# holder cannot exec the verb itself: it runs the verb as a CHILD process instead, with
+# BACKLOG_LOCK_HELD set so the child's dispatch skips the lock it already has. Exit status
+# is the child's. Used by the stale-read -> tmp -> mv writers (set/dedupe/dedupe-all):
+# without the lock one of them racing a capture or sync write loses a whole row, the
+# clobber half of the duplicate-id incident. python3 absent -> caller falls through to
+# the unlocked path, same as a hand-edit: best-effort hardening, never a new hard dep.
+_board_locked() {
+  local lock_target="$1"; shift
+  BOARD_SYNC_LIB="$BACKLOG_DIR/../sync" BACKLOG_LOCK_HELD=1 \
+    python3 - "$lock_target" "$BACKLOG_DIR/backlog.sh" "$@" <<'PY'
+import os, subprocess, sys
+sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
+from sync_core import board_lock
+with board_lock(sys.argv[1]):
+    sys.exit(subprocess.call(sys.argv[2:]))
+PY
 }
 
 main() {
   local sub="${1:-}"; shift || true
+  # Every verb but `states` reads BACKLOG_FILE; a wrapper pointing it at a moved or
+  # misspelled path used to fail deep inside _rows()'s awk call with a bare "can't open
+  # file" and exit 2, naming neither the variable nor the wrapper as the likely cause.
+  if [ "$sub" != "states" ] && [ ! -r "$BACKLOG_FILE" ]; then
+    echo "backlog.sh: BACKLOG_FILE names no readable file: $BACKLOG_FILE, check the board wrapper's path" >&2
+    return 1
+  fi
   case "$sub" in
-    board)  board ;;
-    next)   next ;;
-    set)    set_state "$@" ;;
-    states) echo "$STATES" | tr ' ' '\n' ;;
-    *) echo "usage: backlog.sh {board|next|set <ID-NNN> <state> [note]|states}" >&2; return 64 ;;
+    set|dedupe|dedupe-all)
+      if [ -z "${BACKLOG_LOCK_HELD:-}" ] && command -v python3 >/dev/null 2>&1; then
+        # dedupe-all takes an optional file argument; lock the file actually written.
+        local lock_target="$BACKLOG_FILE"
+        [ "$sub" = "dedupe-all" ] && [ -n "${1:-}" ] && lock_target="$1"
+        _board_locked "$lock_target" "$sub" "$@"
+        return $?
+      fi
+      ;;
+  esac
+  case "$sub" in
+    board)      board ;;
+    next)       next ;;
+    get)        get "$@" ;;
+    row)        row "$@" ;;
+    set)        set_state "$@" ;;
+    dedupe)     dedupe "$@" ;;
+    dedupe-all) dedupe_all "$@" ;;
+    lint)       lint "$@" ;;
+    states)     echo "$STATES" | tr ' ' '\n' ;;
+    *) echo "usage: backlog.sh {board|next|get <ID-NNN>|row <ID-NNN>|set <ID-NNN> <state> [note]|dedupe <ID-NNN>|dedupe-all [file]|lint [file]|states}" >&2; return 64 ;;
   esac
 }
 

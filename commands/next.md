@@ -8,7 +8,7 @@ You are a task dispatcher. Read the spec, find the next task to work on, and set
 
 ### Step 1: Find the next task
 
-Read the active spec. Resolve it the same way the hooks do (the SPEC-005 dual-mode rule, reconciled to ADR-0010): among `docs/specs/SPEC-*.md`, take the lone non-SHIPPED/PARKED spec; if several are live, pick the one whose slug matches the current git branch; if the branch match is zero or ambiguous, ask the user which spec (do NOT guess). `docs/specs/SPEC-NNN-<slug>.md` is the sole spec location (ADR-0010).
+Read the active spec. Resolve it the same way the hooks do (the dual-mode rule): among `docs/specs/SPEC-*.md`, take the lone non-SHIPPED/PARKED spec; if several are live, pick the one whose slug matches the current git branch; if the branch match is zero or ambiguous, ask the user which spec (do NOT guess). `docs/specs/SPEC-NNN-<slug>.md` is the sole active-spec location (root only).
 
 Find the first task that is:
 - Not marked as done (`[x]` or `DONE`)
@@ -20,7 +20,7 @@ If multiple tasks are available (independent, no ordering constraint), present t
 
 For the selected task, gather:
 - The task description and acceptance criteria from the spec
-- Relevant files mentioned in the task or in `docs/briefs/CONTEXT.md`
+- Relevant files mentioned in the task or in `docs/briefs/CONTEXT-<slug>.md` (the active spec's slug; fall back to the legacy `docs/briefs/CONTEXT.md`)
 - Current git branch and status
 - Any related decision records from `docs/decisions/`
 
@@ -53,7 +53,7 @@ For the selected task, gather:
 
 Say: "Ready to implement. Work through the acceptance criteria one by one. When done, run `/kit:next` again for the next task, or `/kit:review` to review your changes."
 
-**Also remind**: "As you implement, maintain `docs/implementation-notes/<spec-slug>.md`. Append an entry whenever you make a decision the spec did not pin down, deviate from the spec, hit a tradeoff worth surfacing, discover a missing constraint, or hit an open question you'd want the operator to confirm or revise. Entry shape: `## YYYY-MM-DD HH:MM <title>` with Context / Decision / Why / Alternatives considered / Impact / Open questions lines. If TASK-[ID] runs with zero deviations, append a one-line `TASK-[ID]: no deviations; matches <spec> verbatim` entry so the absence is intentional. The file is surfaced in the `/wrap-session` LAB_LOG line and the PR description."
+**Also remind**: "As you implement, maintain `docs/implementation-notes/<spec-slug>.md`. Append an entry whenever you make a decision the spec did not pin down, deviate from the spec, hit a tradeoff worth surfacing, discover a missing constraint, or hit an open question you'd want the operator to confirm or revise. Entry shape: `## YYYY-MM-DD HH:MM <title>` with Context / Decision / Why / Alternatives considered / Impact / Open questions lines. If the task runs with zero deviations, append a one-line `No deviations; matches the spec verbatim` entry so the absence is intentional. The file is surfaced in the `/wrap-session` LAB_LOG line and the PR description."
 
 If the file does not yet exist, create it with a short header (`# Implementation notes: <spec-slug>` + a one-line pointer to the spec path) before handing off, so the implementor only has to append.
 

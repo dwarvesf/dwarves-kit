@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# sanitize.sh -- the untrusted-input pass for the autonomous run queue (SPEC-223, board row ID-459).
+# sanitize.sh -- the untrusted-input pass for the autonomous run queue (board row).
 #
 # The `#auto` path types file text into a `--dangerously-skip-permissions` Claude session. The board
 # row picks WHICH file (`parse-board.sh` reduces the row to a charset-gated `#queue{}` token), and
@@ -27,7 +27,7 @@
 #   9 size-cap           truncate, never reject, and leave a VISIBLE marker
 #  10 collapse + trim    last, so the marker itself is never trimmed away
 #
-# Deliberately NOT ported from gh-aw (see SPEC-223 `## Out of Scope`): homoglyph mapping, the
+# Deliberately NOT ported from gh-aw (see `## Out of Scope`): homoglyph mapping, the
 # domain allow-list, mention / GitHub-reference neutralization, template-delimiter escaping, and
 # the read-only-agent + NDJSON safe-outputs + model-judge separation.
 #
@@ -49,7 +49,7 @@ QUEUE_MAX_PROMPT_CHARS="${QUEUE_MAX_PROMPT_CHARS:-20000}"
 # `.claude/*` covers agents, goals, and settings; the two instruction files are the engine's own
 # rules; `.github/*` is CI; the board is the queue's own input. `hooks/*` is deliberately ABSENT:
 # this repo's own autonomous rows legitimately edit hooks, and gating every one of them would train
-# the operator to click past the signal (SPEC-223 DEC-005).
+# the operator to click past the signal.
 QUEUE_PROTECTED_GLOBS="${QUEUE_PROTECTED_GLOBS:-.claude/* CLAUDE.md AGENTS.md .github/* _meta/BACKLOG.md}"
 
 # sanitize_cell [file] -- the pipeline above. Reads <file> or stdin, prints ONE sanitized line.

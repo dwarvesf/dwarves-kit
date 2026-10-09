@@ -24,6 +24,25 @@ A spoke-side deletion tombstones the row (mirroring stops; the board is never
 touched). New spoke items without an `ID-` prefix become queued rows in a
 `### Reminders inbox` section and get retitled/keyed with their assigned ID.
 
+An archive pass moves a closed row out of `BACKLOG.md`, so the planner stops
+seeing it and its card used to stay open forever. A linked card now closes
+when its id sits in the board archive with a closed status (`shipped`,
+`dropped`, `done`, `resolved`). The archive is `BACKLOG-archive.md` beside
+the board, or `sync.archive_file` in `[sync]` for a repo that keeps it
+elsewhere. Evidence must be positive: an id missing from both files keeps its
+card open and logs the orphan note, because a truncated or half-merged board
+read would otherwise close every linked card on every spoke. A relative
+`sync.archive_file` resolves against the board's own directory, never the
+process cwd. More than 20 archive-driven closes in one tick means a bulk
+archive pass, so the whole batch is refused with a note;
+`--allow-archived-closes N` is the one-run override.
+The snapshot drops a card's map entry once its row leaves the board, so after
+the first tick the card's `ID-NNN` title prefix is its only link. A card
+linked that way closes too, but only when its title text agrees with the
+archive row. A card already done whose row sits in the archive closed is
+settled on both sides: no write and no orphan note. The page stays in the
+spoke with its closed status; the sync never trashes it.
+
 ## What each app can hold
 
 | Field | Reminders | Notion | Hermes | Multica |
@@ -106,6 +125,189 @@ See `lib/sync/deploy/macos/README.md` for the gate (`mode` must be exactly
 `cron`, refused otherwise), the service graph, log shape, and BTM/TCC
 details.
 
+### Sweep: many boards, one scheduled run
+
+The cron installer renders one LaunchAgent per repo. An operator with many
+boards on one host wants one job instead. `board sweep` is that job: one pass
+over a registry (the `boards.txt` that `board all` renders from), all in
+`lib/sync/sweep/`.
+
+```
+board sweep --registry boards.txt --poster ./post --mirror-hermes-home <dir>
+board sweep --registry boards.txt --dry-run          # plan the whole sweep, write nothing
+board sweep verify --registry boards.txt --run "board sweep ..."    # prove no board changed
+board sweep verify --last-tick [repo]                # read the newest tick from the log
+```
+
+```
+registry row ──▶ board sync (own [sync] config) ──▶ digest parse ──▶ board publish
+                       (per repo, in order)          (state file)     (only if the sync wrote)
+                                │
+                                ▼  after the loop
+   board mirror (origin copy of every bridge=on board) ──▶ one digest post per cluster ──▶ on-clean hook
+                                                                     │
+                                                         your --poster command
+```
+
+Each repo's own `.kit.toml [sync]` still decides whether it syncs; a repo with
+none logs a skip. The kit does not know your chat service, your host auth, or
+which checkouts you keep fresh, so those arrive as hooks, never as defaults:
+
+| Flag | Contract |
+|---|---|
+| `--preflight CMD` | Runs once as `CMD <registry>` before the loop. A nonzero exit marks the sweep failed. |
+| `--poster CMD` | Delivers one digest payload: JSON on stdin, exit 0 means delivered, stderr is the failure reason. |
+| `--on-clean CMD` | Runs only when the sweep ended clean and was not a dry run (a liveness ping, say). |
+| `--repo-arg NAME=ARG` | One extra argv item for NAME's `board sync`, repeatable. |
+| `--sync-token-repo NAME` | NAME's `board sync` receives `GH_TOKEN` from `BOARD_SWEEP_TOKEN`. |
+
+`BOARD_SWEEP_TOKEN` is the one credential handoff. The sweep reads it once,
+removes it from its environment, and passes it per call to exactly two legs:
+the `--sync-token-repo` syncs, and every `board publish` through a
+`GIT_ASKPASS` helper, so it never rides argv and no spoke plugin sees it.
+
+**Digest.** Each repo's `board sync` output is parsed into a change set (the
+grammar is `sync_core.describe()`'s). Repos that share a `rail=<name>` column
+merge into one cluster and post once. `--cluster-map cluster=rail,...` names
+the clusters and limits the valid rails; without it every rail in the registry
+is a cluster named after itself. A post fires only when something changed, its
+key is a hash of the plain change tuples, and a failed post carries the change
+forward: the next payload merges it, shows the redacted reason as
+`carried_error`, and raises severity to `warn`. The payload is neutral:
+
+```
+{cluster, rail, key, severity: info|warn|crit, title, fields: [{name, value}], carried_error?}
+```
+
+`--crit-prefix P` makes a payload `crit` when an adopted row's title starts
+with P. The poster maps severity to its own marks and colors.
+
+**Mirror leg.** With `--mirror-hermes-home`, the sweep feeds `board mirror` from
+`git show origin/<default>:<board>` per repo, not the working tree, so a stale
+or mid-branch checkout cannot leak rows into the kanban. If any repo's origin
+cannot be resolved, the whole mirror call is skipped for that tick: the
+planner archives any card whose row is missing from the extract, so a partial
+registry would close that repo's live cards.
+
+**Health digest.** The change digest says what moved. `board health` (also the
+sweep's `--health` leg) says whether the boards and the sync legs are healthy,
+on a slow clock, through the same `--poster`. Every sweep tick records each
+sync and mirror outcome (spokes seen, rc, error lines) into
+`~/.cache/backlog-sync/health-state.json`; `--health` then builds one payload
+per cluster once `--health-every-days` (default 3) has passed since its last
+delivered post. A failed post is not stamped, so it retries next tick and
+rides `carried_error`.
+
+| Line | Source |
+|---|---|
+| extra | each stdout line of `--health-line CLUSTER=CMD`, for facts only the operator knows; a line that opens with the warning mark counts as a fault |
+| hub | the one hub named by `--health-hub CLUSTER=NAME`: `NAME: <active> active, <parked> parked · Hermes mirror <n> open = hub`. Rows come from `git blame` on the origin copy of the board; the mirror count is the open cards of kanban board NAME whose body says `origin: NAME:`. A mismatch is a fault line instead. |
+| board | each kanban board named by `--health-board CLUSTER=SLUG` (reader: `--health-kanban CLUSTER=CMD`, a `hermes kanban` wrapper): open cards with their status, stale cards, tickets created since the last delivered run |
+| archived | cards archived since the last delivered run, one total; omitted on a baseline run |
+| fault | one line per kanban board over the triage threshold (`--health-triage-open`, default 20 cards, or `--health-triage-days`, default 14 days for the oldest), three at most, then `+N more boards over threshold` |
+| sync | per spoke and the mirror leg, ok or failed, from the tick records |
+| attention | failed legs, FLAPPING ids, a carried change-digest failure, a sweep record older than six hours |
+
+One short line per item. Only real faults carry the warning mark; other repos'
+hubs and boards get no line unless they trip the triage threshold, and their
+counts stay in the payload's `data`. `--health-faults-only C` keeps only the
+fault and attention lines for cluster C.
+
+The payload is the digest payload plus `kind: "health"`, `period_days`,
+`next_due`, `attention`, and one display line per field:
+
+```
+{kind: "health", cluster, rail, key, severity: info|warn, title, period_days,
+ next_due, attention, fields: [{name, value}], data, carried_error?}
+```
+
+`attention` is true when something needs a human: a failed sync or mirror leg,
+a FLAPPING id, a carried post failure, an unreadable kanban reader, a hub
+that differs from its mirror, a board over the triage threshold, a stale
+sweep record. A cluster named by `--health-quiet C` posts nothing while
+`attention` is false; the run is still stamped. Two limits: a kanban card has
+no updated-at field, so "stale" there means the latest of created, started and
+completed is older than the threshold, and the first run has no archived
+baseline, so it reports no archived count. Tests: `tests/test-board-health.sh`.
+
+**Daily brief.** `board brief run` is the one message an operator reads each
+day, built on the health engine above (its source flags, its `--config` file,
+its health state). Per cluster, in this order, each section left out when empty:
+
+| Section | Source |
+|---|---|
+| needs your decision | hub rows whose state and mirror card disagree in a way the mirror cannot settle (`ID hub/mirror drift: board says shipped, the Hermes card is still open. Ship or reopen?`), plus incident rows the hook marks `needs_you`, plus the hook's explicit `decisions`. Three lines, then `+N more in details`. With none and no fault, one line says nothing needs the operator. |
+| open incidents | the `--incidents C=CMD` hook: count, three rows, the hook's fault lines. An unreadable hook is a fault line, never an all-clear. |
+| boards | the health lines (hub, board, fault, sync, extra, attention). Shown when a decision exists or `--boards-every-days` (default 3) has passed; otherwise they ride the details. A sync failure does not bring them back: the bots line counts it, and instant alerts stay on their own rails. |
+| bots | one line: the hook's bot counts, cards archived since the last delivered brief, sync errors |
+
+The incident hook prints one JSON object, every key optional, so any operator's
+incident source fits:
+
+```
+{"open": [{"id", "label", "host", "url", "age", "firing": bool, "needs_you": bool, "question"}],
+ "decisions": [{"id", "url", "question"}], "bots": {"auto-resolved": 3},
+ "faults": ["line"], "details": ["line"]}
+```
+
+Format: each section sits under a Discord small heading (`### 🙋 Needs your decision (2)`, `### 🔥 Open
+incidents (5)`, `### 🗂️ Boards`, `### 🔄 Sync · 🤖 Bots`) with a blank line between sections. Ids are masked links with
+the preview suppressed (`[ID-538](<url>)`): a board row links to its line in the GitHub copy of the board (from the repo's
+origin remote), a hook row or decision links to the hook's `url`; an id with no URL is inline code. The question in a
+decision line and the closing sentence ending in `?` are bold; a host after `@` is inline code; the details message
+uses the same headings. `--main-chars N` (default 1250) keeps the main message under the poster's cap: over it the boards
+block moves to the details, then the incident rows past the first.
+
+The payload is `kind: "brief"`: the health payload shape with `date`, one
+display line per field for the main message, and `details` (a list of lines)
+for the follow-up message. The poster decides how the follow-up lands (a thread
+reply where the rail has threads, else a second short message); a failed details
+post never fails the main one. Under `--dry-run` and `--no-state` the hook runs with
+`BOARD_BRIEF_READ_ONLY=1` and must write nothing. `--decisions-only C` makes cluster C post only
+when a decision exists, and then only the decision lines. A failed post is not
+stamped, so it stays due and rides `carried_error`. Brief state lives in the
+health state file under `brief`.
+
+`board health run` and `board brief run` read their flags from `--config FILE`,
+else `$DWARVES_BOARD_CONFIG`, else `~/.config/dwarves-kit/board.json`: JSON with
+`common`, `health`, and `brief` sections, each key a long flag with `-` as `_`
+(a list repeats the flag, `true` is a bare flag). Command-line flags come
+after the file. This is what lets an agent run `board health run --dry-run`
+with no flags of its own. Tests: `tests/test-board-brief.sh`. Where the kit's
+Hermes skills sit on top: `docs/hermes-layering.md`.
+
+**Hermes link.** `board hermes link [--home DIR] [--profile NAME] [--cluster C] [--dry-run] [--yes]
+[--no-verify]` links one Hermes agent profile to the kit: it detects Hermes homes (`--home`,
+`$HERMES_HOME`, `hermes config path`, `~/hermes-*/home`, `~/.hermes`), picks the profile that speaks for
+the operator, installs `adapters/hermes/skills/*` into that profile's skills dir with a stamp file
+(`.dwarves-kit-skills.json`: a digest of the skill files, the kit version and sha), records the link in
+`~/.config/dwarves-kit/hermes-links.json` (with the cluster's rail, hub, and boards read from the kit flag
+file), and verifies with one real agent turn: the agent must run `board health run --dry-run --force` and
+answer a nonce, then the command prints `linked`. It previews the plan and asks on a terminal; without
+one it writes only with `--yes`. A profile in another account's home uses `--sudo-user`. No Hermes found
+is a skip line and exit 0. `board hermes check [--record]` compares each recorded link's stamp with this
+kit (stale: no stamp, a different digest, a missing skill); `board sweep` records it every tick under
+`hermes_links` in the health state, and `board brief` turns a stale link into one decision line, `kit
+skills on <label> are stale: re-run board hermes link`, for the link's cluster (the first cluster when
+none is named). Tests: `tests/test-board-hermes.sh`.
+
+**Exit code.** 0 when every sync, publish, and preflight leg was clean. The
+digest, mirror, and health legs are observational and never flip it.
+
+`board mirror-cleanup` reconciles the open Hermes cards against the boards (dry
+run by default, never deletes). `--kinds-file` takes a JSON rule list that
+sorts the bot-made cards the mirror never owns; without it only the Hermes
+decomposer rule is built in. A rule with an `expire` block
+(`{"days": 14, "board": "social", "status": "triage"}`) archives the cards of
+its kind that sat in that status for that long on that board; `--expire-only`
+runs just that step (no registry, no BACKLOG reads) and prints one line,
+`expired N cards on <board> (limit Nd)`, or `would expire ...` on a dry run.
+`board sweep --expire-kinds-file F` runs it every tick against the mirror's
+Hermes store (`--dry-run` only reports). Design notes and tests: `tests/test-board-mirror-expire.sh`,
+`tests/test-board-sweep-expire.sh`,
+`tests/test-board-sweep*.sh`, `tests/test-board-digest.sh`,
+`tests/test-board-mirror-cleanup.sh`.
+
 ### Bootstrap per app
 
 - **Reminders**: list auto-created on first run.
@@ -135,7 +337,7 @@ key has a default, so an unset one aborts the run instead of guessing a host.
 
 A fifth app, `notion-taskboard`, is NOT part of the two-way mesh: it is a
 one-way, **insert-only** push of a repo's board rows to a foreign, team-OWNED
-Notion board (implements ops-toolkit ID-138, design locked 2026-06-16). This push direction (BACKLOG.md rows UP) complements the opposite intake, now served by `notion-taskboard-pull` below (SPEC-004), which absorbs the standalone dfoundation cron that used to pull Task Board rows straight into Hermes. Both apps target the same database by design; they never run in the same invocation, and the engine refuses a run that aims a write-capable app at the pull app's database. The board is the source of truth; the sink is never read for merge and the board
+Notion board (implements ops-toolkit ID-138, design locked 2026-06-16). This push direction (BACKLOG.md rows UP) complements the opposite intake, now served by `notion-taskboard-pull` below, which absorbs the standalone dfoundation cron that used to pull Task Board rows straight into Hermes. Both apps target the same database by design; they never run in the same invocation, and the engine refuses a run that aims a write-capable app at the pull app's database. The board is the source of truth; the sink is never read for merge and the board
 file is never written. Fields are set ONLY on page-create, so a team member's
 later edits on the card are never overwritten. The local sync-state map is the
 identity index (a `bid` already pushed is never re-pushed), because the team
@@ -243,7 +445,19 @@ without ID collisions. It honors the legacy `[A-Z]+-[0-9]+` id pattern
 (`BACKLOG_ID_RE` override), so prefixed boards (`BK-`, `DS-`, `DF-`, ...) pool
 correctly, NOT just bare `ID-`. The diff is `row_hash`-keyed and the board
 always wins (the git-wins conflict rule); the git board keyword maps to the
-Hermes reachable-state set `{triage, ready, blocked, done}`.
+Hermes reachable-state set `{triage, ready, blocked}`, and a card leaves the
+board by archive:
+
+| Row status | Card state | When the card is elsewhere |
+|---|---|---|
+| `queued` | `triage` | replace (archive, then create) |
+| `claimed`, `speccing`, `validated`, `executing` | `ready` | from `blocked`: `promote`; from `triage`: replace |
+| `parked` | `blocked` | from `ready`: `block`; from `triage`: replace |
+| `shipped`, `dropped`, row gone | archived | `archive` from any live state, so a card with unfinished parents or in `triage` still closes |
+
+`complete` is never used: hermes refuses it on a `triage` card, and the old
+mirror read that refusal as "already terminal" and orphaned the card. A move
+whose verb fails is recorded as not moved and planned again next tick.
 
 This slice ports the two DETERMINISTIC legs (multi-source extract + the keyed
 diff/plan) and is reachable in dry-run:
@@ -260,7 +474,7 @@ ids, so the existing bridge snapshot is a format-compatible bearing interface
 for a later cutover. DEFERRED to
 a later slice (still served by the legacy `mirror`/`status`/`writeback` verbs,
 which keep working and print a legacy banner): the live Hermes LOAD leg, two-way
-status writeback (SPEC-149), snapshot state-shape migration, and retiring those
+status writeback, snapshot state-shape migration, and retiring those
 verbs to thin aliases. Design: `docs/specs/SPEC-002-sync-mesh.md` "P2".
 
 ## Tests

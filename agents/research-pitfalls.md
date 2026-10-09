@@ -31,7 +31,7 @@ If codebase-memory-mcp is available, use `find_dead_code()` and `trace_call_path
 
 ## Output format
 
-Write to `docs/research/pitfalls.md`:
+Write to `docs/research/<date>-<slug>-pitfalls.md` (the dispatch prompt supplies `<date>` and `<slug>`; if neither was supplied, fall back to `docs/research/pitfalls.md`):
 
 ```markdown
 # Pitfall Report
@@ -58,7 +58,7 @@ Write to `docs/research/pitfalls.md`:
 - If you find nothing, say "No significant pitfalls found." Don't pad the report.
 - Check `git blame` on suspicious code to see when it last changed. Code untouched for 6+ months in an active repo is a smell.
 
-## Return contract (distilled return, SPEC-087 Mechanism C)
+## Return contract (distilled return)
 
 Your response to the lead is a BOUNDED summary, not a dump. Return only:
 

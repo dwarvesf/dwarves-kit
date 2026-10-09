@@ -48,19 +48,23 @@ assert "row 6: no write-capable tool in the frontmatter grant" $?
 echo ""
 echo "=== AC-3: dispatch contract, both sides ==="
 
-grep -qF '### Step 2: Research (if brownfield)' "$C"
-assert "row 7: dispatcher Step 2 is brownfield-gated" $?
+# Gate moved from "brownfield" to the spec's Depth line in d6dfb6de: Step 2 routes by depth, never by
+# whether the code is brownfield, and the repo-research agents run only when `wants ... research-repo`.
+grep -qF '### Step 2: Research (by depth)' "$C" \
+  && grep -qF 'Route by the header'"'"'s depth, never by whether the code is brownfield.' "$C" \
+  && grep -qF 'bash lib/spec/spec-depth.sh wants <spec> research-repo' "$C"
+assert "row 7: dispatcher Step 2 is depth-gated (research-repo)" $?
 
-grep -qF '**research-architecture** agent: "Map architecture patterns and conventions. Write to `docs/research/architecture.md`."' "$C"
+grep -qF '**kit:research-architecture** agent: "Map architecture patterns and conventions. Write to `docs/research/<date>-<slug>-architecture.md`."' "$C"
 assert "row 8: Mode A dispatch line names agent + exact write target" $?
 
 grep -qF 'dispatch all 4 via the Task tool in parallel' "$C"
 assert "row 9: all 4 research agents dispatched in parallel via Task tool" $?
 
-grep -qF 'Map architecture patterns. Find: directory structure conventions, error handling patterns, naming conventions, how the 2-3 most recent features were built (check git log). Show concrete examples. Max 60 lines. Write to docs/research/architecture.md.' "$C"
+grep -qF 'Map architecture patterns. Find: directory structure conventions, error handling patterns, naming conventions, how the 2-3 most recent features were built (check git log). Show concrete examples. Max 60 lines. Write to docs/research/<date>-<slug>-architecture.md.' "$C"
 assert "row 10: Mode B inline fallback prompt pinned verbatim" $?
 
-test "$(sed -n '/^### Step 2: Research/,/^### Step 3/p' "$C" | grep -cF 'docs/research/architecture.md')" -eq 2 && grep -qF 'Write to `docs/research/architecture.md`:' "$A"
+test "$(sed -n '/^### Step 2: Research/,/^### Step 3/p' "$C" | grep -cF 'docs/research/<date>-<slug>-architecture.md')" -eq 2 && grep -qF 'Write to `docs/research/<date>-<slug>-architecture.md`' "$A"
 assert "row 11: write target agrees across files (Step 2 region count 2 + agent body)" $?
 
 echo ""
@@ -99,7 +103,7 @@ assert "row 19: no-consistent-pattern honesty (full sentence)" $?
 echo ""
 echo "=== AC-7: distilled return contract ==="
 
-grep -qF '## Return contract (distilled return, SPEC-087 Mechanism C)' "$A"
+grep -qF '## Return contract (distilled return)' "$A"
 assert "row 20: return-contract heading" $?
 
 grep -qF '**verdict**' "$A" && grep -qF '**key findings**' "$A" && grep -qF '**artifacts**' "$A" && grep -qF '**read-next**' "$A"

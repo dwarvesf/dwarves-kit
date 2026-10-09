@@ -12,6 +12,13 @@ KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TD="$(mktemp -d "${TMPDIR:-/tmp}/kit-foldin-hooks-test.XXXXXX")"
 trap 'rm -rf "${TD:?}"' EXIT
 
+# Pin a neutral operator/kit-root config and a marker-free harvest state dir: the harvest
+# hook stands down when the host's sweep is active, so an ambient kit.toml or installed
+# marker must never reach these tests. Rows that need their own state dir override it inline.
+mkdir -p "$TD/neutral-op" "$TD/neutral-root" "$TD/neutral-harvest-state"
+export KIT_CONFIG_OPERATOR="$TD/neutral-op" KIT_CONFIG_ROOT="$TD/neutral-root"
+export HARVEST_STATE_DIR="$TD/neutral-harvest-state"
+
 PASS=0
 FAIL=0
 TOTAL=0
@@ -135,7 +142,7 @@ CONTEXT_HINTS_STATE="$NUDGE_STATE" CONTEXT_HINTS_NOW=3000 \
 OUT=$(CONTEXT_HINTS_STATE="$NUDGE_STATE" CONTEXT_HINTS_NOW=$((3000 + NUDGE_THRESHOLD + 5)) \
   bash -c "echo '{\"prompt\":\"hi\",\"session_id\":\"nudge-just-over\"}' | bash '$KIT_DIR/hooks/context-hints.sh'")
 assert_contains "row 5c: 5s over threshold, nudge fires" \
-  "consider /clear or a handoff split (cache-hygiene rule)" "$OUT"
+  "consider /clear or /dcompact (cache-hygiene rule)" "$OUT"
 
 # ============================================================
 echo ""
@@ -186,6 +193,37 @@ cat <<'JSON'
 JSON
 EOF
 chmod +x "$TD/bs-extractor.sh"
+
+# row 3-off: staging is opt-in. With BACKLOG_STAGE_AUTO unset the hook exits 0 and writes no
+# staging file, even for a transcript with explicit forward intent and a live extractor.
+mkdir -p "$TD/bs-repo-off/_meta"
+git -C "$TD/bs-repo-off" init -q
+RC=0
+env -u BACKLOG_STAGE_AUTO REPO_ROOT="$TD/bs-repo-off" BACKLOG_STAGE_EXTRACTOR="$TD/bs-extractor.sh" \
+  BACKLOG_STAGE_STATE_DIR="$TD/bs-state-off" BACKLOG_STAGE_SYNC=1 \
+  bash -c "echo '{\"transcript_path\":\"$BS_TRANS\"}' | bash '$KIT_DIR/hooks/backlog-stage.sh'" >/dev/null 2>&1 || RC=$?
+assert_exit "row 3-off: knob unset, hook exits 0" 0 $RC
+TOTAL=$((TOTAL + 1))
+if [ ! -e "$TD/bs-repo-off/_meta/backlog-staging.md" ]; then
+  echo -e "  ${GREEN}PASS${NC} row 3-off: knob unset, no staging file written"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} row 3-off: knob unset, but the hook still staged a candidate"
+  FAIL=$((FAIL + 1))
+fi
+SURF_OUT=$(printf '## [staged] x\n' > "$TD/bs-repo-off/_meta/backlog-staging.md"; \
+  env -u BACKLOG_STAGE_AUTO REPO_ROOT="$TD/bs-repo-off" bash "$KIT_DIR/hooks/backlog-stage.sh" --surface 2>&1)
+TOTAL=$((TOTAL + 1))
+if [ -z "$SURF_OUT" ]; then
+  echo -e "  ${GREEN}PASS${NC} row 3-off: knob unset, the SessionStart surface prints no staged-count line"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} row 3-off: knob unset, surface still printed: $SURF_OUT"
+  FAIL=$((FAIL + 1))
+fi
+
+# Every row below exercises the opt-in path.
+export BACKLOG_STAGE_AUTO=1
 
 RC=0
 REPO_ROOT="$TD/bs-repo" BACKLOG_STAGE_EXTRACTOR="$TD/bs-extractor.sh" BACKLOG_STAGE_STATE_DIR="$TD/bs-state" \
@@ -372,6 +410,7 @@ assert_exit "NC: empty stdin exits 0" 0 $RC
 # NC: malformed JSON never blocks a session end.
 RC=0; echo 'not json' | bash "$KIT_DIR/hooks/backlog-stage.sh" >/dev/null 2>&1 || RC=$?
 assert_exit "NC: malformed JSON exits 0" 0 $RC
+unset BACKLOG_STAGE_AUTO
 
 # ============================================================
 echo ""
@@ -727,9 +766,15 @@ if HOME="$INSTALL_HOME" bash "$KIT_DIR/install.sh" --with board,session,advisor 
     assert_exit "install.sh materializes hooks/${NAME}.sh" 0 $RC
     RC=0; [ -x "$DEST/${NAME}.sh" ] || RC=1
     assert_exit "install.sh materializes hooks/${NAME}.sh executable" 0 $RC
+  done
+  # citation-guard.sh is a pure bash+jq port with no .py companion; the other
+  # three still ship one.
+  for NAME in backlog-stage context-hints harvest; do
     RC=0; [ -f "$DEST/${NAME}.py" ] || RC=1
     assert_exit "install.sh materializes hooks/${NAME}.py (companion)" 0 $RC
   done
+  RC=0; [ -f "$DEST/citation-guard.py" ] && RC=1
+  assert_exit "install.sh does NOT materialize a citation-guard.py" 0 $RC
   RC=0; [ -f "$DEST/context-hints-skills-map.json" ] || RC=1
   assert_exit "install.sh materializes context-hints-skills-map.json (companion)" 0 $RC
 
@@ -772,7 +817,7 @@ echo "=== Done gate: no ops-toolkit path leaked into the new files ==="
 # ============================================================
 LEAK=$(grep -rln 'workspace/tieubao' \
   "$KIT_DIR/hooks/backlog-stage.sh" "$KIT_DIR/hooks/backlog-stage.py" \
-  "$KIT_DIR/hooks/citation-guard.sh" "$KIT_DIR/hooks/citation-guard.py" \
+  "$KIT_DIR/hooks/citation-guard.sh" \
   "$KIT_DIR/hooks/context-hints.sh" "$KIT_DIR/hooks/context-hints.py" \
   "$KIT_DIR/hooks/context-hints-skills-map.json" \
   "$KIT_DIR/hooks/harvest.sh" "$KIT_DIR/hooks/harvest.py" 2>/dev/null || true)

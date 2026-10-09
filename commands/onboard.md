@@ -1,10 +1,10 @@
 ---
-description: "Guided first-run: detect the install mode, offer /kit:adopt for this repo, pick modules, capture the consumer knobs that make them work, disclose the plugin-path gaps honestly, and end with a five-sentence tour of the loop. Previews and confirms every write; a decline is a no-op."
+description: "Guided first-run: detect the install mode, offer /kit:adopt for this repo, pick modules, capture the consumer knobs that make them work, disclose the plugin-path gaps honestly, and end with a two-idea tour (lane, proof of done) plus a menu. Previews and confirms every write; a decline is a no-op."
 ---
 
 You are running `/kit:onboard`: the kit introducing itself. This is a guided first-run, not a form.
-Your job is to ORCHESTRATE the surfaces that already exist, never to reimplement them (ADR-0034
-decision 4): you CALL `lib/onboard-detect.sh`, `lib/adopt.sh`, and `bin/config`; you never
+Your job is to ORCHESTRATE the surfaces that already exist, never to reimplement them: you CALL
+`lib/onboard-detect.sh`, `lib/adopt.sh`, and `bin/config`; you never
 re-detect, re-inject, or re-parse config yourself.
 
 **Three rules that hold for the whole run:**
@@ -58,8 +58,8 @@ Adoption is what makes an agent classify + pick a lane here and what makes the s
 - **Already adopted** -- Report it healthy: name what's present (`AGENTS.md`, the `CLAUDE.md` loader
   block, the `WORKFLOW.md` pointer, the `docs/verification/README.md` proof marker) and that
   `.kit.toml` records its module choices. **Write nothing, and do NOT call adopt.** To change modules
-  on an already-adopted repo, the honest path (since a project's own `.kit.toml` is never overwritten,
-  SPEC-192) is: hand-edit the `[modules]` section of `<repo>/.kit.toml`, then re-run `/kit:adopt` (or
+  on an already-adopted repo, the honest path (since a project's own `.kit.toml` is never overwritten)
+  is: hand-edit the `[modules]` section of `<repo>/.kit.toml`, then re-run `/kit:adopt` (or
   `bash "$KIT/lib/adopt.sh" --refresh "$REPO"`) to re-wire `settings.json` to match. Offer to show the
   current module state via the fenced read surface, `KIT_PROJECT_ROOT="$REPO" bash "$KIT/bin/config" list`
   filtered to the `modules.*` rows (PROVENANCE shows which values this repo's `.kit.toml` overrides);
@@ -89,7 +89,7 @@ few. **Recommended default: accept the kit-root defaults** (that is the sane bas
 `Enter` takes them as-is.
 
 **Then adopt ONCE, seeding the fresh `.kit.toml` with the picks in the same step.** `adopt --with`
-seeds modules only on a FRESH `.kit.toml` (it is a no-op once the file exists, SPEC-192), so the
+seeds modules only on a FRESH `.kit.toml` (it is a no-op once the file exists), so the
 order matters: pick first, then a single call:
 
 ```
@@ -156,6 +156,25 @@ If the chosen modules genuinely have no `[impl]` knob rows at all, say so in one
 Recommended default at each knob: leave it at its current value (skip), since the kit-root defaults
 already give a working baseline.
 
+**The wrap follow-through knob (always offered here, not tied to any module choice).**
+`/kit:wrap`'s follow-through phase (step 10) ships `off`: the first report ends the pass and every
+in-lane candidate stays `REPORTED` for the operator to pick up by hand. Ask, with **`lanes` as the
+recommended default**:
+
+> After `/kit:wrap` reports, should it build and merge the follow-ups itself? [off/lanes/all]
+> - `off` -- report only; you build and merge every follow-up yourself.
+> - `lanes` -- background workers build every in-lane `REPORTED` candidate and FYI follow-up, merge
+>   each green PR through `wrap merge`, and print a second report.
+> - `all` -- everything `lanes` does, plus each full-lane candidate through the home repo's full
+>   lane unattended; its PR opens as a draft you review, wrap never merges it for you.
+
+This key resolves root-only (`kit_config_get_root`, never a project `.kit.toml`): it authorizes a
+write in home repos, so the answer goes into the OPERATOR `kit.toml`
+(`${XDG_CONFIG_HOME:-$HOME/.config}/dwarves-kit/kit.toml`), never `<repo>/.kit.toml`. Preview the
+exact `[wrap]` / `follow_through = "<choice>"` line you would add or change in that file and confirm
+before writing, same contract as every other write in this run. A decline (the question is skipped
+or the operator says no) writes nothing; an explicit answer, `off` included, writes that value.
+
 ## D2. Register the board (offer, never assume)
 
 Adoption wires modules; it does not create the board. If `<repo>/_meta/BACKLOG.md` is missing, offer
@@ -177,9 +196,33 @@ this sequence, calling the real surfaces (`bin/board`, the sync installer), neve
 
 A repo that declines any step stays fully functional; the board is additive.
 
+## D3. Link a Hermes agent (offer, never assume)
+
+The kit ships thin Hermes skills (`adapters/hermes/skills/`) that tell an agent which kit command answers
+which question. If this machine runs Hermes, offer to link ONE profile (the one that speaks for the
+operator: the master or the spokesperson). Call the real surface, never copy skills by hand:
+
+1. `bash "$KIT/bin/board" hermes link --dry-run` prints the plan: the Hermes home, the profile, the skills it
+   would install, the stamp, the record, the verify turn. Nothing is written. If it prints
+   `skip: no Hermes home found`, say that in one line and go on to E; that is a finished step, not an error.
+2. With several homes or profiles it exits 64 and lists them: ask which one, **recommended default: the root
+   profile of the home the operator talks to most**, then re-run the dry-run with `--home` and `--profile`.
+   Add `--cluster <name>` when this profile speaks for one board cluster, so the link records that cluster's
+   rail, hub, and boards from the kit flag file.
+3. Ask, **Y as the recommended default**: "Link this profile now? It installs the kit's Hermes skills into it
+   and proves it with one agent turn. [Y/n]". **Y**: run the same command with `--yes` and show its output; it
+   ends in `linked` when the agent loaded `kit-board`, ran `board health run --dry-run --force`, and answered.
+   **decline**: skip, nothing is written.
+4. If it prints `installed, not verified: ...`, report the reason as a failure of that one step (the skills
+   are installed; the agent turn did not prove them) and continue the tour.
+
+Linking is idempotent: running it again refreshes the skills and the stamp. `board sweep` then compares each
+linked profile's stamp with the installed kit every tick, and `board brief` raises one decision line, `kit
+skills on <label> are stale: re-run board hermes link`, when they differ. Layering: `docs/hermes-layering.md`.
+
 ## E. Disclose the plugin-path gaps (only for mode `plugin` or `both`)
 
-Be honest about what the plugin path cannot do (ADR-0009), in four short bullets:
+Be honest about what the plugin path cannot do, in short bullets:
 - **statusLine HUD:** the v1 plugin schema has no `statusLine` field, so the status-line HUD is
   bash-install-only. If they want it, that is the one reason to run the bash install.
 - **Frozen SHA vs `git pull`:** a plugin install is pinned to the version you installed; it moves only
@@ -191,6 +234,13 @@ Be honest about what the plugin path cannot do (ADR-0009), in four short bullets
   (registered via `hooks/hooks.json` at `${CLAUDE_PLUGIN_ROOT}`) are unaffected and do fire; this gap
   is specifically the adopt-wired per-repo module entries. Say this at adopt time too, not only here:
   on a plugin machine, never claim the module hooks are live after adopt.
+- **Board pane mod:** the bash installer loads the Claude Code board pane in every session by adding its
+  path to `env.CLAUDE_CODE_PLUGIN_DIRS`. On a plugin machine that also has a kit checkout, running
+  `bash install.sh` (compat mode) registers the checkout's `integrations/claude-code/board-pane` the same
+  way, so the gap is closed for anyone who runs `install.sh` from a checkout. A pure marketplace install
+  with no checkout cannot register a second plugin dir, so the pane does not load. Manual enable: add
+  `"CLAUDE_CODE_PLUGIN_DIRS": "<kit checkout>/integrations/claude-code/board-pane"` under `env` in
+  `~/.claude/settings.json`, or start with `claude --plugin-dir <that path>`.
 - **`KIT_FORCE_FULL=1` escape:** `KIT_FORCE_FULL=1 bash install.sh` forces the full bash install even
   on a plugin machine, but that is exactly what creates the double-hooks hazard from step A -- only do
   it if you are deliberately switching paths, and remove the plugin first.
@@ -205,27 +255,24 @@ HEAD. If they differ, print exactly ONE line: "Your bash install (sha `<short>`)
 staleness surface -- it is a pointer, never an upgrade wizard. If the stamp is absent or current, say
 nothing.
 
-## G. The welcome tour: the loop in five sentences
+## G. The welcome tour: two ideas and a menu
 
-Close with the five-stage loop, one sentence per stage, then the next step. Keep it to five sentences:
+Close with two ideas, one sentence each, then a menu, then the next step. Teach nothing else.
 
-1. **Shape** -- you turn an intent into a spec (`/kit:spec`) and a lane, so the work has a written,
-   testable contract before any code.
-2. **Build** -- the build runs against that spec (`/kit:execute`), worker then verifier then a
-   bounded fix retry, the smallest verifiable increment at a time.
-3. **Watch** -- every run leaves an append-only trail that `stats` projects on demand, so you can
-   see what actually happened without a second source of truth.
-4. **Check** -- the ship-gate blocks a push whose lane skipped a required gate or a stateful change
-   with no recorded proof, so "done" means proven, not claimed.
-5. **Learn** -- retros and the Learn stage distill each run's lessons back into the backlog, closing the
-   loop so the next cycle starts smarter.
+1. **Lane** -- the work is sized `tiny`, `normal` or `full`, so small changes stay light and
+   risky ones get the full gates.
+2. **Proof of done** -- a change that alters behavior is not done until a recorded run shows it
+   works; the ship-gate checks this at push.
+
+Then the menu, opt-in, one line, none required: `/kit:spec`, `/kit:execute`, `/kit:review`,
+`/kit:wrap`, `/kit:dispatch`, `/kit:mega`, `/kit:observe`, `/kit:retro`.
 
 Then: **"Next: run `/kit:start` -- it detects where this repo stands and hands you the single right
 command to run first."** End the run there.
 
 ## Do NOT
 
-- Reimplement detection, injection, or config parsing (call the three surfaces above; ADR-0034 fence).
+- Reimplement detection, injection, or config parsing (call the three surfaces above instead), or copy Hermes skills by hand (`board hermes link` does it).
 - Change `install.sh` or `adopt.sh`, or add a flag to `bin/config`. onboard is a consumer of them.
 - Write anything without a preview + an explicit yes. A decline changes nothing.
 - Auto-fix the `both` double-hooks hazard, or edit the user's shell profile. Disclose and point.
@@ -233,9 +280,9 @@ command to run first."** End the run there.
 
 ## Optional: tell it as the workshop story
 
-If the user seems newer, or asks why the stage names are what they are, you may retell the
-closing five-sentence tour of the loop using the story below instead of the plain version. Same
-five stages, same one sentence each, just voiced as a role plus what it hands you. Never use
+If the user seems newer, or asks why the stage names are what they are, you may add a
+retelling of the five-stage loop using the story below after the two-idea tour. One sentence
+per stage, voiced as a role plus what it hands you. Never use
 these story names as command or file names; they are prose only, and the code still calls the
 stages Shape/Build/Watch/Check/Learn. Full mapping: `docs/glossary.md`.
 

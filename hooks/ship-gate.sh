@@ -1,6 +1,7 @@
 #!/bin/bash
+# ship-gate.sh -- PreToolUse hook that refuses a push or PR when the spec lane has a required gate with no ran or override entry.
 # ship-gate.sh, PreToolUse hook, matcher: Bash
-# Workflow-completeness gate at the ship/push boundary (ADR-0024). When a feature
+# Workflow-completeness gate at the ship/push boundary. When a feature
 # branch is pushed or a PR is opened, refuse if the active spec's lane has a
 # required (measure-twice) gate with no `ran`/`override` entry in its run ledger.
 #
@@ -9,13 +10,20 @@
 # work. push-to-main and force-push stay safety-gate.sh's job. Exit 2 = block.
 set -uo pipefail
 # Preserve fail-open even on the pathological case (HOME unset under set -u): the lib
-# fallback below uses $HOME, so default it to empty rather than error-exit (SPEC-045 review).
+# fallback below uses $HOME, so default it to empty rather than error-exit.
 HOME="${HOME:-}"
 INPUT=$(cat)
+# The tool's real cwd: the payload .cwd, else the cwd anchor-root.sh saved before it cd'd
+# to the repo root, else $PWD (a direct invocation). A relative `cd` resolves against this.
+REAL_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+[ -n "$REAL_CWD" ] || REAL_CWD="${DWARVES_KIT_INVOCATION_CWD:-}"
+[ -n "$REAL_CWD" ] || REAL_CWD="$PWD"
 CMD=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null || true)
 [ -z "$CMD" ] && exit 0
+# Join backslash-newline continuations: the shell reads them as one command line.
+CMD=$(printf '%s\n' "$CMD" | awk '{ while ($0 ~ /\\$/) { sub(/\\$/, ""); if ((getline nxt) > 0) $0 = $0 nxt; else break } print }')
 
-# SPEC-064: strip heredoc bodies BEFORE the engage check, so "git push" appearing in
+# Strip heredoc bodies BEFORE the engage check, so "git push" appearing in
 # generated prose (PR bodies, test fixtures) never engages the gate. Same normalizer
 # shape as safety-gate.sh.
 CMD_CODE=$(printf '%s\n' "$CMD" | awk '
@@ -32,53 +40,156 @@ CMD_CODE=$(printf '%s\n' "$CMD" | awk '
     print line
   }')
 
-# Engage only on a ship action: a git push or a gh pr create (in CODE, not prose).
-echo "$CMD_CODE" | grep -qE 'git[[:space:]]+push|gh[[:space:]]+pr[[:space:]]+create' || exit 0
-# Leave push-to-main / force-push to safety-gate; do not double-handle.
-echo "$CMD_CODE" | grep -qE '\b(main|master)\b|--force' && exit 0
+# Engage on anything that looks like a ship action: `git ... push` (with any options between) or
+# `gh pr create`, in CODE not prose. What the command actually pushes is decided by
+# lib/gate/push-refs.sh below, which fails closed on anything it cannot account for.
+ENGAGE_RE='(^|[^[:alnum:]_-])git[[:space:]]([^;&|]*[[:space:]])?push([[:space:]]|$)|gh[[:space:]]+pr[[:space:]]+create'
+# A heredoc or here-string fed to a shell hides its body from CMD_CODE. If that body pushes, the
+# gate cannot see what is pushed: it is refused below (once the repo is known).
+SHELL_HD=0
+if grep -qE '(^|[^[:alnum:]_.-])(bash|sh|zsh)([[:space:]][^<|;&]*)?<<' < <(printf '%s\n' "$CMD") \
+   && grep -qE "$ENGAGE_RE" < <(printf '%s' "$CMD"); then SHELL_HD=1; fi
+[ "$SHELL_HD" = 1 ] || grep -qE "$ENGAGE_RE" < <(echo "$CMD_CODE") || exit 0
 
-# SPEC-064: a command that cd's elsewhere ships THAT repo, not the session cwd (the
+# A command that cd's elsewhere ships THAT repo, not the session cwd (the
 # cross-repo misfire: a `cd other-repo && git push` was gated against the SESSION
 # repo's spec). Resolve the repo from a leading cd prefix when present.
 # BSD-sed-portable: grab the cd arg with grep -o, then strip the prefix + quotes.
 CDDIR=$(printf '%s' "$CMD_CODE" | grep -oE '^[[:space:]]*cd[[:space:]]+[^&;|]+' | head -1 \
   | sed -E 's/^[[:space:]]*cd[[:space:]]+//; s/[[:space:]]+$//; s/^"//; s/"$//' || true)
+if [ -z "$CDDIR" ]; then   # `git -C <dir> push` ships that repo
+  CDDIR=$(printf '%s' "$CMD_CODE" | grep -oE '(^|[[:space:]])-C[[:space:]]+[^[:space:]]+' | head -1 | awk '{print $NF}' || true)
+fi
 case "$CDDIR" in *'$'*) CDDIR="" ;; esac   # variables cannot be resolved: fall back
 CDDIR="${CDDIR/#\~/$HOME}"
+case "$CDDIR" in ""|/*) ;; *) CDDIR="$REAL_CWD/$CDDIR" ;; esac
 # Test affordance: print the resolved cd-target and exit (never set outside tests).
 if [ "${DWARVES_KIT_PRINT_CDDIR:-0}" = "1" ]; then printf '%s\n' "$CDDIR"; exit 0; fi
 if [ -n "$CDDIR" ] && [ -d "$CDDIR" ]; then
   ROOT=$(git -C "$CDDIR" rev-parse --show-toplevel 2>/dev/null || true)
 else
-  ROOT=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  ROOT=$(git -C "$REAL_CWD" rev-parse --show-toplevel 2>/dev/null || true)
 fi
 [ -n "$ROOT" ] || exit 0
 BRANCH=$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
 [ -n "$BRANCH" ] || exit 0
+CURBRANCH="$BRANCH"
+PHEAD=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)   # the commit being shipped
+# The diff-reading rules (default-branch base, large-spec validate, hard-path floor) live in
+# lib/gate/ship-rules.sh, shared with lib/goal/mega-merge.sh gate. Resolved from the install
+# location, else from this hook's own checkout (a plugin root without lib/ still has the helper).
+SHIP_RULES="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/ship-rules.sh"
+[ -r "$SHIP_RULES" ] || SHIP_RULES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/gate/ship-rules.sh"
+# shellcheck source=lib/gate/ship-rules.sh
+if ! source "$SHIP_RULES" 2>/dev/null; then
+  # A helper that is missing or broken must not open every gate. With a kit lib/ present, block; only a
+  # tree with no kit lib/ at all (master's behavior without the helper) passes.
+  if [ -f "${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.sh" ] \
+     || [ -f "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/gate/gate-ledger.sh" ]; then
+    _SR_LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+    mkdir -p "$_SR_LOG_DIR" 2>/dev/null || true
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | FAIL-OPEN | ship-rules unavailable | $SHIP_RULES" >> "$_SR_LOG_DIR/ship-gate.log" 2>/dev/null || true
+    echo "BLOCKED: ship-gate. lib/gate/ship-rules.sh failed to load; reinstall or fix the kit" >&2
+    exit 2
+  fi
+  exit 0
+fi
+SHIP_RULES_LOG=1
+SHIP_RULES_LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+_resolve_base() { ship_rules_resolve_base "$ROOT"; }
+
+# [gate] toggles. lib/gate/gate-policy.sh resolves them (project config wins, then the
+# operator overlay, then the kit root); this hook never reads the config files itself.
+# Only exit 1 from the reader means off. A missing or broken reader (any other exit) means
+# ON: switching a gate off has to be explicit. A skip logs one line.
+POLICY="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-policy.sh"
+# Which refs does this command push? lib/gate/push-refs.sh answers, and fails closed: a command it
+# cannot fully account for (--all, --mirror, --tags, an unresolvable source, a variable, a wrapper,
+# more than one directory) is BLOCKED, not guessed at. A push whose target is the default branch,
+# or a force push, is safety-gate's business and is left alone. A native git pre-push hook, which
+# receives the exact refs on stdin, is the structural fix; this parser is best-effort.
+PREFS="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/push-refs.sh"
+_refs_block() {   # _refs_block <reason>
+  local LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | ship-gate | (unaccounted push)" >> "$LOG_DIR/ship-gate.log" 2>/dev/null || true
+  {
+    echo "BLOCKED: ship-gate. This command pushes refs the gate cannot account for: $1."
+    echo "Push one branch at a time with plain refs, for example: git push -u origin <branch>"
+  } >&2
+  exit 2
+}
+# Fail-closed applies only where the gate applies: an adopted repo (proof marker) whose default
+# branch carries [gate] lane_gates = true.
+_fc_applies() {
+  local db rc=0; db=$(_resolve_base)
+  # The adoption marker is read at the default branch, not the working tree: a marker moved out of
+  # the tree (or a PR that deletes it) must not switch the fail-closed rule off.
+  if [ -n "$db" ]; then git -C "$ROOT" cat-file -e "$db:docs/verification/README.md" 2>/dev/null || return 1
+  else [ -f "$ROOT/docs/verification/README.md" ] || return 1; fi
+  [ -f "$POLICY" ] || return 0
+  if [ -n "$db" ]; then bash "$POLICY" enabled lane_gates "$ROOT" --at "$db" || rc=$?; fi
+  [ "$rc" -ne 1 ]
+}
+if [ "$SHELL_HD" = 1 ]; then
+  _fc_applies && _refs_block "a heredoc or here-string fed to a shell contains a push"
+  exit 0
+fi
+if [ -f "$PREFS" ]; then
+  DEFNAME=$(git -C "$ROOT" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || true)
+  PUSH_OUT=$(bash "$PREFS" "$ROOT" "$CMD_CODE" "$CURBRANCH" "${DEFNAME#origin/}" 2>/dev/null || true)
+  # Whole lines only: the parser's markers start with @@ and a ref name appears only inside a
+  # REF or BLOCK line, so `feat/DEFAULT-x` cannot pass for the DEFAULT marker.
+  if grep -qxE '@@FORCE|@@DEFAULT' < <(printf '%s\n' "$PUSH_OUT"); then exit 0; fi
+  if grep -q '^@@BLOCK ' < <(printf '%s\n' "$PUSH_OUT"); then
+    _fc_applies && _refs_block "$(printf '%s\n' "$PUSH_OUT" | grep -m1 '^@@BLOCK ' | sed 's/^@@BLOCK //')"
+  elif [ -z "$PUSH_OUT" ]; then
+    _fc_applies && _refs_block "the command parser gave no answer"
+  else
+    _NREF=$(printf '%s\n' "$PUSH_OUT" | grep '^@@REF ' | sort -u | wc -l | tr -d ' ')
+    if [ "${_NREF:-0}" -gt 1 ]; then
+      _fc_applies && _refs_block "it pushes more than one branch"
+    elif [ "${_NREF:-0}" = 1 ]; then
+      read -r _ PHEAD BRANCH <<< "$(printf '%s\n' "$PUSH_OUT" | grep -m1 '^@@REF ')"
+    fi
+  fi
+fi
 SLUG="${BRANCH#*/}"   # strip the type/ prefix (feat/, docs/, ...)
+SLUG_Q=$(printf '%q' "$SLUG")   # shell-safe form for the commands this hook prints
 
 # One copy of the three-way default-branch fallback (review: was duplicated per block).
-_resolve_base() {
-  git -C "$ROOT" rev-parse --verify -q origin/main >/dev/null 2>&1 && echo origin/main \
-    || { git -C "$ROOT" rev-parse --verify -q main >/dev/null 2>&1 && echo main || echo master; }
-}
+# The merge base of the shipped commit and the remote default branch, computed once. Empty means
+# no base (no remote default resolved): every diff-keyed check below skips.
+MBASE=$(ship_rules_merge_base "$ROOT" "$PHEAD")
 
 # --- Proof-of-done gate (diff-keyed, SPEC-INDEPENDENT). This is the bridge: it fires on
 # freeform /goal work too, because it classifies the branch DIFF instead of a spec. A
 # load-bearing (behavioral/stateful) change cannot ship without a matching proof-of-done
 # entry. Fails open on ambiguity (handled inside proof-ledger). Exit 2 = block. ---
-# Resolve the lib from the kit's INSTALL location, not the repo being pushed (SPEC-045):
+# Resolve the lib from the kit's INSTALL location, not the repo being pushed:
 # in bash-install mode CLAUDE_PLUGIN_ROOT is unset, and a consumer repo has no lib/, so a
 # $ROOT fallback fails open in every consumer. The stable install path fixes that; plugin
 # mode (CLAUDE_PLUGIN_ROOT set) is unchanged.
 PROOF="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/proof-ledger.sh"
+_gate_on() {  # $1 = [gate] key, $2 = log label, $3 = optional rev to read the switch at
+  ship_rules_switch_on "$1" "$ROOT" "${3:-}" && return 0
+  local LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+  mkdir -p "$LOG_DIR" 2>/dev/null || true
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | OFF-BY-CONFIG | $2 | $SLUG" >> "$LOG_DIR/ship-gate.log" 2>/dev/null || true
+  return 1
+}
+# _floor_check: block (exit 2) when the diff hits a hard path and the full lane's gates have not all
+# run. The rule lives in ship-rules.sh (ship_rule_floor); it prints the message and returns 2.
+_floor_check() {
+  ship_rule_floor "$ROOT" "$MBASE" "$PHEAD" "$SLUG" "${SPEC:-}" "${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.sh" || exit 2
+  return 0
+}
 # OPT-IN: engage only in a repo that adopted the proof-of-done convention. A repo with
 # no docs/verification/README.md never gets gated (the gate is for kit-adopting repos,
 # not every repo the user touches).
-if [ -f "$PROOF" ] && [ -f "$ROOT/docs/verification/README.md" ]; then
-  DEFAULT=$(_resolve_base)
-  BASE=$(git -C "$ROOT" merge-base HEAD "$DEFAULT" 2>/dev/null || true)
-  HEADSHA=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
+if [ -f "$PROOF" ] && [ -f "$ROOT/docs/verification/README.md" ] && _gate_on proof_of_done proof-gate; then
+  BASE="$MBASE"
+  HEADSHA="$PHEAD"
   if [ -n "$BASE" ] && [ "$BASE" != "$HEADSHA" ]; then
     if ! PMSG=$(bash "$PROOF" check "$ROOT" "$BASE" "$SLUG" 2>&1); then
       LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
@@ -88,7 +199,7 @@ if [ -f "$PROOF" ] && [ -f "$ROOT/docs/verification/README.md" ]; then
       exit 2
     fi
   fi
-  # delivery-ratio advisory (ID-277 delivery-audit fix; NEVER blocks): surface a proof-heavy
+  # delivery-ratio advisory (NEVER blocks): surface a proof-heavy
   # branch -- lots of proof-of-done/verification/spec lines wrapped around a near-zero real
   # change -- so a reviewer can spot-check delivery vs the sub-goal's claim. Heuristic with real
   # false positives (a docs sub-goal is proof-heavy by design; a 1-line fix can be load-bearing),
@@ -99,24 +210,24 @@ if [ -f "$PROOF" ] && [ -f "$ROOT/docs/verification/README.md" ]; then
   fi
 fi
 
-# SPEC-069 advisory (never blocks), relocated ABOVE the spec check (SPEC-071 / ID-063):
+# Board-registration advisory (never blocks), relocated ABOVE the spec check:
 # spec-less freeform pushes are exactly the work most likely to be un-boarded, and the
 # old placement exited before the nudge could fire.
-if [ -f "$ROOT/_meta/BACKLOG.md" ] && ! grep -E '^\|' "$ROOT/_meta/BACKLOG.md" 2>/dev/null | grep -qF -- "$SLUG"; then
-  echo "[advisory] branch slug '$SLUG' appears nowhere in _meta/BACKLOG.md; if this is real work, give it a board row (SPEC-069)" >&2
+if [ -f "$ROOT/_meta/BACKLOG.md" ] && ! grep -qF -- "$SLUG" < <(grep -E '^\|' "$ROOT/_meta/BACKLOG.md" 2>/dev/null); then
+  echo "[advisory] branch slug '$SLUG' appears nowhere in _meta/BACKLOG.md; if this is real work, give it a board row" >&2
 fi
 
 # Doc-projection gate (kit repo only): the drift class that shipped twice
-# (ID-467, ID-639) is an agent/command landing without its MANUAL/architecture
+# is an agent/command landing without its MANUAL/architecture
 # rows. When THIS push touches a projection surface, run the fast grep subset
 # (lib/gate/doc-projection-check.sh, ~0.1s; the slow FEATURES regen stays in
 # the full suite). Kit repo only by the file-existence scoping (a consumer repo
 # has neither file). Escape hatch: DWARVES_KIT_SKIP_DOC_PROJECTION=1.
 if [ -f "$ROOT/lib/gate/doc-projection-check.sh" ] && [ -f "$ROOT/tests/test-meta.sh" ] \
    && [ "${DWARVES_KIT_SKIP_DOC_PROJECTION:-0}" != "1" ]; then
-  DPBASE=$(git -C "$ROOT" merge-base HEAD "$(_resolve_base)" 2>/dev/null || true)
-  if [ -n "$DPBASE" ] && git -C "$ROOT" diff --name-only "$DPBASE" HEAD 2>/dev/null \
-       | grep -qE '^(agents/|commands/|AGENTS\.md$|docs/(MANUAL|architecture|WORKFLOW)\.md$)'; then
+  DPBASE="$MBASE"
+  if [ -n "$DPBASE" ] && grep -qE '^(agents/|commands/|AGENTS\.md$|docs/(MANUAL|architecture|WORKFLOW)\.md$)' \
+       < <(git -C "$ROOT" diff --name-only "$DPBASE" "$PHEAD" 2>/dev/null); then
     if ! DPMSG=$(bash "$ROOT/lib/gate/doc-projection-check.sh" "$ROOT" 2>&1); then
       echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | doc-projection | $SLUG" >> "${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}/ship-gate.log" 2>/dev/null || true
       {
@@ -129,7 +240,41 @@ if [ -f "$ROOT/lib/gate/doc-projection-check.sh" ] && [ -f "$ROOT/tests/test-met
   fi
 fi
 
-# SPEC-071 / ID-062 advisory (never blocks): a run that recorded real build work but
+# Feature-registry freshness gate (kit repo only): docs/FEATURES.md is a
+# generated projection whose inputs are the whole feature surface, including
+# tests/test-*.sh and docs/specs/SPEC-*.md (the Tests and Specs columns are
+# token greps). An author adding a test file has no reason to think about a docs
+# projection, so the drift lands, the suite's pin goes red on master, and every
+# later merge commit inherits it (2026-09, fixed by hand a PR later). Regenerate
+# and byte-diff via the registry's own check verb, so the gate and the pin can
+# never disagree about what fresh means.
+#
+# The regen costs ~4s (one awk pass over specs and tests), so it runs only on the
+# shape of that incident: an input moved and docs/FEATURES.md did NOT. A push that carries the regenerated file
+# skips it; whether that regeneration was CORRECT is what tests/test-meta.sh
+# pins in CI. Escape hatch: DWARVES_KIT_SKIP_REGISTRY_FRESHNESS=1.
+if [ -f "$ROOT/lib/registry/feature-registry.sh" ] && [ -f "$ROOT/docs/FEATURES.md" ] \
+   && [ "${DWARVES_KIT_SKIP_REGISTRY_FRESHNESS:-0}" != "1" ]; then
+  FRBASE="$MBASE"
+  FRDIFF=""
+  [ -n "$FRBASE" ] && FRDIFF=$(git -C "$ROOT" diff --name-only "$FRBASE" "$PHEAD" 2>/dev/null || true)
+  if [ -n "$FRDIFF" ] && ! grep -qx 'docs/FEATURES\.md' < <(printf '%s\n' "$FRDIFF") \
+     && grep -qE '^(commands/[^/]+\.md|agents/[^/]+\.md|skills/[^/]+/SKILL\.md|hooks/[^/]+\.sh|hooks/hooks\.json|settings\.json|tests/test-[^/]+\.sh|docs/specs/SPEC-[^/]+\.md)$' < <(printf '%s\n' "$FRDIFF"); then
+    if ! FRMSG=$(bash "$ROOT/lib/registry/feature-registry.sh" check "$ROOT/docs/FEATURES.md" 2>&1); then
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | registry-freshness | $SLUG" >> "${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}/ship-gate.log" 2>/dev/null || true
+      {
+        echo "BLOCKED: registry freshness. This push edits an input of docs/FEATURES.md and the generated projection has drifted:"
+        printf '%s\n' "$FRMSG" | head -40
+        echo "Regenerate and commit it:"
+        echo "  bash lib/registry/feature-registry.sh generate docs/FEATURES.md"
+        echo "Escape: DWARVES_KIT_SKIP_REGISTRY_FRESHNESS=1."
+      } >&2
+      exit 2
+    fi
+  fi
+fi
+
+# Build-ran advisory (never blocks): a run that recorded real build work but
 # ships no committable verification record dies with the session (the run ledger is
 # gitignored by design). The proof-gate BLOCKS behavioral diffs in adopted repos; this
 # covers its deliberate fail-open seams (non-adopted repo, tests/CI-only diff). Lane
@@ -140,37 +285,48 @@ LEDGER62="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.
 if [ -f "$LEDGER62" ]; then
   RLED=$(bash "$LEDGER62" show "$SLUG" 2>/dev/null || true)
   # RLANE derived from START unconditionally (review: descent must not depend on the
-  # ID-062 build-ran gate; a run can violate order without ever recording build).
+  # build-ran gate; a run can violate order without ever recording build).
   RLANE=$( { printf '%s' "$RLED" | grep '| START-AMEND |' | tail -1; printf '%s' "$RLED" | grep '| START |' | head -1; } | head -1 | sed -nE 's/.*\| lane=([a-z-]+).*/\1/p')
-  if printf '%s' "$RLED" | grep -q '| GATE | build | ran'; then
+  if grep -q '| GATE | build | ran' < <(printf '%s' "$RLED"); then
     case "$RLANE" in
       normal|full|bug)
-        DEF62=$(_resolve_base)
-        BASE62=$(git -C "$ROOT" merge-base HEAD "$DEF62" 2>/dev/null || true)
-        if [ -n "$BASE62" ] && ! git -C "$ROOT" diff --name-only "$BASE62" HEAD 2>/dev/null \
-            | grep -E '^docs/verification/.+\.md$|(^|/)proof-of-done\.md$' \
-            | grep -vq '/README\.md$'; then
-          echo "[advisory] run '$SLUG' (lane $RLANE) recorded a build but this branch ships no docs/verification/ record; the session ledger is not committable evidence (SPEC-071/ID-062)" >&2
+        BASE62="$MBASE"
+        if [ -n "$BASE62" ] && ! grep -vq '/README\.md$' < <(git -C "$ROOT" diff --name-only "$BASE62" "$PHEAD" 2>/dev/null \
+            | grep -E '^docs/verification/.+\.md$|(^|/)proof-of-done\.md$'); then
+          echo "[advisory] run '$SLUG' (lane $RLANE) recorded a build but this branch ships no docs/verification/ record; the session ledger is not committable evidence" >&2
         fi ;;
     esac
   fi
 fi
 
-# SPEC-076 advisory (never blocks): V-model descent , phases recorded out of the
-# lane's plan order. Lane from the ledger START line (same source as the ID-062 warn).
+# V-model descent advisory (never blocks): phases recorded out of the
+# lane's plan order. Lane from the ledger START line (same source as the build-ran warn).
 if [ -f "$LEDGER62" ] && [ -n "${RLANE:-}" ]; then
   DOUT=$(bash "$LEDGER62" descent "$SLUG" "$RLANE" 2>/dev/null || true)
   DN=$(printf '%s' "$DOUT" | grep -c '^DESCENT:' || true)
   if [ "${DN:-0}" -gt 0 ] 2>/dev/null; then
-    echo "[advisory] run '$SLUG': $DN descent violation(s), phases recorded before an earlier plan phase disposed; see: bash <kit>/lib/gate/gate-ledger.sh descent $SLUG $RLANE (SPEC-076)" >&2
+    echo "[advisory] run '$SLUG': $DN descent violation(s), phases recorded before an earlier plan phase disposed; see: bash <kit>/lib/gate/gate-ledger.sh descent $SLUG $RLANE" >&2
   fi
 fi
 
-# Resolve the spec for this slug; fail open if there is no spec-driven run.
-SPEC=$(ls "$ROOT"/docs/specs/SPEC-*-"$SLUG".md 2>/dev/null | head -1 || true)
-[ -n "$SPEC" ] || exit 0
+# Resolve the spec for this slug; fail open if there is no spec-driven run. spec_for_slug is the
+# pick validate-round also binds to (root docs/specs, then co-located */docs/specs). A stale
+# install without spec-find.sh keeps the old root-only glob, so the hook never breaks on it.
+SPEC=""
+SFIND="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/spec/spec-find.sh"
+if [ -r "$SFIND" ] && source "$SFIND" 2>/dev/null; then
+  SPEC=$(spec_for_slug "$ROOT" "$SLUG")
+else
+  SPEC=$(ls "$ROOT"/docs/specs/SPEC-*-"$SLUG".md 2>/dev/null | head -1 || true)
+fi
+if [ -z "$SPEC" ]; then
+  # No spec means no lane to compare, but the floor needs no lane: a hard-path diff still owes the
+  # full lane's gates (or an audited override) for this slug. Renaming a branch must not dodge it.
+  _floor_check
+  exit 0
+fi
 
-# ID-466 advisory (never blocks): the spec carries a ## Test plan, so the proof-of-done owes
+# Test-plan coverage advisory (never blocks): the spec carries a ## Test plan, so the proof-of-done owes
 # a ## Test plan coverage map -- each matrix row mapped to the run that exercised it, or an
 # explicit skip reason (shape: docs/verification/README.md "Test plan coverage map"). WARNS
 # on a missing map or unmapped rows; no test plan in the spec = no new requirement.
@@ -188,12 +344,17 @@ if [ -f "$PGATE" ] && grep -qE '^## Test plan[[:space:]]*$' "$SPEC" 2>/dev/null;
   esac
 fi
 
-LANE=$(grep -m1 -iE '^Lane:' "$SPEC" 2>/dev/null | sed -E 's/^[Ll]ane:[[:space:]]*//; s/[[:space:]].*$//' || true)
+# `Lane: full` is the canonical header. Markdown-bold variants (`**Lane**: full`,
+# `**Lane:** full`) parse the same, because a spec author reaching for the bold form
+# used elsewhere in the header block should not get a BLOCKED push. A leading `- `
+# list marker is deliberately NOT accepted: specs use `- **Lane:** ...` for prose
+# bullets, and accepting it would parse a sentence as the lane.
+LANE=$(grep -m1 -iE '^(\*\*)?Lane(\*\*)?:' "$SPEC" 2>/dev/null | sed -E 's/^(\*\*)?[Ll]ane(\*\*)?:(\*\*)?[[:space:]]*//; s/[[:space:]].*$//' || true)
 if [ -z "$LANE" ]; then
   # Spec exists but declares no lane. In an ADOPTED repo (proof marker present) this is a gap,
   # not a pass: fail CLOSED so a spec-driven change cannot ship lane-less (the growatt-tui hole).
   # Everywhere else (no marker) stay fail-open: the gate never blocks unrelated work.
-  if [ -f "$ROOT/docs/verification/README.md" ]; then
+  if [ -f "$ROOT/docs/verification/README.md" ] && _gate_on lane_gates lane-gate "$MBASE"; then
     LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
     mkdir -p "$LOG_DIR" 2>/dev/null || true
     echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | ship-gate | $SLUG (no-lane)" >> "$LOG_DIR/ship-gate.log" 2>/dev/null || true
@@ -201,24 +362,65 @@ if [ -z "$LANE" ]; then
       echo "BLOCKED: ship-gate. Spec '$SLUG' has no 'Lane:' header, so its required gates cannot be checked."
       echo "Add a lane to $SPEC (e.g. 'Lane: full'). Classify with:"
       echo "  bash \"${CLAUDE_PLUGIN_ROOT:-\$HOME/.claude/dwarves-kit}/lib/classify/lane-classify.sh\" classify \"<task>\""
+      echo "Or switch the lane gates off for this repo: [gate] lane_gates = false in the committed project kit config (lib/gate/README.md, 'Switching a gate off')."
     } >&2
     exit 2
   fi
+  _floor_check
   exit 0
 fi
 
 LEDGER="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.sh"
 [ -f "$LEDGER" ] || exit 0
 
-# SPEC-129: bracket the ship gate with an OUTCOME emit (caught= + START/END timing). This is
+# A sanctioned `start --amend` correction wins over the spec header: every reader takes the LAST
+# START-AMEND as canonical (gate-ledger.sh start, lane-telemetry.sh), and the push gate must agree,
+# else a re-laned run keeps owing the lane it left. A plain START never overrides the header.
+# Trust: gate-ledger.sh has no operator/agent split on this verb, so any ledger writer can amend.
+# The diff floor (_floor_check) still applies full-lane gates to hard paths whatever the lane says.
+AMEND_LANE=$(bash "$LEDGER" show "$SLUG" 2>/dev/null | grep '| START-AMEND |' | tail -1 \
+  | sed -nE 's/.*\| lane=([a-z-]+).*/\1/p')
+if [ -n "$AMEND_LANE" ] && [ "$AMEND_LANE" != "$LANE" ]; then
+  echo "[advisory] run '$SLUG': ledger START-AMEND lane=$AMEND_LANE overrides the spec's Lane: $LANE" >&2
+  LANE="$AMEND_LANE"
+fi
+
+# Bracket the ship gate with an OUTCOME emit (caught= + START/END timing). This is
 # the live invocation path for the additive OUTCOME marker. It is BEST-EFFORT and writes ONLY
 # to the rid ledger, so it can never change this hook's fail-open contract, exit code, or
 # operator output. caught=true when the check BLOCKS (it caught a missing-gate defect),
 # caught=false on a clean pass. The `outcome` marker keys on $2=="OUTCOME"; check()/_rows()/
 # the ship-gate's own read all ignore it (they key on $2=="GATE").
+# The floor reads the switch at the merge base, so it still runs when the head switched the gate off.
+if ! _gate_on lane_gates lane-gate "$MBASE"; then _floor_check; exit 0; fi
 bash "$LEDGER" outcome "$SLUG" ship start >/dev/null 2>&1 || true
 
-if ! GAPS=$(bash "$LEDGER" check "$LANE" "$SLUG" 2>&1); then
+# Full-lane implementation-notes rule. A subagent-run full lane never sees the
+# notes instruction, so the push checks for the file: <slug>.md or the spec's own basename,
+# committed in HEAD, with at least one non-blank line that is not a "# " title (a one-line
+# "No deviations; matches the spec verbatim" counts). A logged `override <slug> impl-notes`
+# clears it. Blocks only in an adopted repo (proof marker); elsewhere it is an advisory.
+NOTES_GAP=""
+if [ "$LANE" = "full" ] \
+   && ! grep -q '| GATE | impl-notes | override |' < <(bash "$LEDGER" show "$SLUG" 2>/dev/null); then
+  NOTES_A="docs/implementation-notes/$SLUG.md"
+  NOTES_B="docs/implementation-notes/$(basename "$SPEC")"
+  NOTES_OK=0
+  for NP in "$NOTES_A" "$NOTES_B"; do
+    grep -q '[^[:space:]]' < <(git -C "$ROOT" show "HEAD:$NP" 2>/dev/null | grep -v '^# ') && { NOTES_OK=1; break; }
+  done
+  if [ "$NOTES_OK" = 0 ]; then
+    if [ -f "$ROOT/docs/verification/README.md" ]; then
+      NOTES_GAP="MISSING-NOTES: $NOTES_A or $NOTES_B (required for lane 'full'; none committed in HEAD with an entry)"
+    else
+      echo "[advisory] full-lane spec '$SLUG' ships no implementation-notes file ($NOTES_A); record deviations, or one line: No deviations; matches the spec verbatim" >&2
+    fi
+  fi
+fi
+
+GAPS=$(ship_rules_ledger_check "$ROOT" "$LANE" "$SLUG" "$LEDGER" "$MBASE" 2>&1); GRC=$?
+if [ -n "$NOTES_GAP" ]; then GAPS="${GAPS:+$GAPS$'\n'}$NOTES_GAP"; GRC=1; fi
+if [ "$GRC" -ne 0 ]; then
   bash "$LEDGER" outcome "$SLUG" ship end caught=true >/dev/null 2>&1 || true
   LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
   mkdir -p "$LOG_DIR" 2>/dev/null || true
@@ -227,9 +429,27 @@ if ! GAPS=$(bash "$LEDGER" check "$LANE" "$SLUG" 2>&1); then
     echo "BLOCKED: ship-gate. The '$LANE' lane requires gates that have not run for spec '$SLUG':"
     printf '%s\n' "$GAPS" | sed 's/^/  /'
     echo "Run the missing gate(s), or log an explicit override (recorded for audit):"
-    echo "  bash \"$LEDGER\" override $SLUG <phase> \"<reason>\""
+    echo "  bash \"$LEDGER\" override $SLUG_Q <phase> \"<reason>\""
+    if [ -n "$NOTES_GAP" ]; then
+      echo "For MISSING-NOTES: commit the implementation-notes file with its entries; a change with no deviations records one line:"
+      echo "  No deviations; matches the spec verbatim"
+      echo "  (or override the rule for this run: bash \"$LEDGER\" override $SLUG_Q impl-notes \"<reason>\")"
+    fi
+    echo "Or switch the lane gates off for this repo: [gate] lane_gates = false in the committed project kit config (lib/gate/README.md, 'Switching a gate off')."
   } >&2
   exit 2
 fi
+# Validate by size (ship-rules.sh): a large normal-lane spec needs a validate ran/override record.
+if ! ship_rule_large_spec "$SPEC" "$SLUG" "$LANE" "$LEDGER"; then
+  bash "$LEDGER" outcome "$SLUG" ship end caught=true >/dev/null 2>&1 || true
+  exit 2
+fi
+# Hard-path floor: full-lane gates, project lane data ignored (--kit-lanes). Exits 2 on a gap.
+_floor_check
 bash "$LEDGER" outcome "$SLUG" ship end caught=false >/dev/null 2>&1 || true
+# Suggestion not taken: the ledger holds a lane-suggest full action and the run ships lighter.
+if [ "$LANE" != "full" ] && grep -q '| ACTION | lane-suggest full' < <(printf '%s' "${RLED:-}"); then
+  SUGF=$(printf '%s' "$RLED" | sed -nE 's/.*lane-suggest full flags=([^ ]*).*/\1/p' | tail -1)
+  echo "[advisory] run '$SLUG': the classifier suggested full (${SUGF:-unknown}) and the run ships as $LANE" >&2
+fi
 exit 0

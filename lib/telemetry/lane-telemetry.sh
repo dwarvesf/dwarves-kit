@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# lane-telemetry.sh -- the read side of lane effectiveness (SPEC-061).
+# lane-telemetry.sh -- the read side of lane effectiveness.
 #
 # The kit records run facts in append-only ledgers (lib/gate/gate-ledger.sh -> logs/runs/<rid>.log,
-# lane downgrades -> logs/completeness.log) but until SPEC-061 nothing AGGREGATED them, so
+# lane downgrades -> logs/completeness.log) but historically nothing AGGREGATED them, so
 # lane misfires died in chat instead of becoming classifier fixes + pins. This is the
 # aggregator: pure bash/awk over the existing pipe-delimited logs, no new store, no daemon.
 # Advisory: it reports, /kit:retro disposes (Detect, don't dictate).
@@ -12,15 +12,15 @@
 #   lane-telemetry.sh misfires    -> the runs where chosen lane != classified lane, plus
 #                                    completeness.log LANE-CHECK lines: the feed for keyword fixes
 #   lane-telemetry.sh render      -> task-type -> lane -> gate routing diagram + run counts
-#                                    (SPEC-099 / ID-150); ASCII, graceful-empty, no new dep
-#   lane-telemetry.sh trace <rid> -> one run's full story, formatted for review (SPEC-063)
+#; ASCII, graceful-empty, no new dep
+#   lane-telemetry.sh trace <rid> -> one run's full story, formatted for review
 #
 # Line formats consumed (produced by gate-ledger.sh):
 #   TS | START | lane=<chosen> classified=<suggested> type=<t> [ctype=<suggested-type>] repo=<r>
-#   TS | ACTION | ... escaped-from=<spec-slug> ...   (SPEC-062: a bug run indicting a shipped spec)
+#   TS | ACTION | ... escaped-from=<spec-slug> ...   (: a bug run indicting a shipped spec)
 #   TS | GATE | <phase> | ran|skipped|override | <reason>
 #   TS | OUTCOME | <phase> | end | at=<epoch> caught=<bool> [policy=<close|escalate|continue>]
-#                                    (ID-398: `report`'s failure-policy breakdown, when present)
+#                                    (: `report`'s failure-policy breakdown, when present)
 # A run with no START line surfaces as lane "?" (an untracked run is itself a signal).
 #
 # DWARVES_KIT_LOG_DIR overrides the log root (tests point it at a fixture copy).
@@ -28,22 +28,39 @@ set -euo pipefail
 
 KIT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_ROOT="$(cd "$KIT_LIB/.." && pwd)"  # the lib/ dir; cross-subsystem siblings resolve as "$LIB_ROOT/<subsystem>/<file>"
-# Durable run-telemetry root (SPEC-097): resolve + one-time additive migration.
+# Durable run-telemetry root: resolve + one-time additive migration.
 # shellcheck source=lib/telemetry/kit-log-dir.sh
 source "$KIT_LIB/kit-log-dir.sh" || { echo "FATAL: lib/telemetry/kit-log-dir.sh missing or unreadable" >&2; exit 1; }
+# The ledger-verdict cache keys (_lane_fp, _file_id), shared with gate-ledger check's own cache.
+# shellcheck source=lib/gate/ledger-key.sh
+source "$LIB_ROOT/gate/ledger-key.sh" || { echo "FATAL: lib/gate/ledger-key.sh missing or unreadable" >&2; exit 1; }
 kit_migrate_log_dir || true
 LOG_DIR="$(kit_resolve_log_dir)"
 RUNS_DIR="$LOG_DIR/runs"
 COMPLETENESS="$LOG_DIR/completeness.log"
 
-# TTY-gated colors (SPEC-069): plain bytes whenever piped or NO_COLOR is set.
+# TTY-gated colors: plain bytes whenever piped or NO_COLOR is set.
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
   C_RED=$'\033[1;31m'; C_BOLD=$'\033[1m'; C_OFF=$'\033[0m'
 else
   C_RED=""; C_BOLD=""; C_OFF=""
 fi
 
-# Boardless runs (SPEC-069): a run ledger whose repo matches the cwd repo but whose rid
+# _ledger_files: fill LEDGERS with the regular, readable run ledgers in glob order. A dangling
+# *.log symlink (or a directory) would make macOS awk abort the whole pass, so the one-process
+# callers (_rows, the grep prefilters) take this list, never the raw glob.
+# ARG_MAX ceiling: every ledger rides one argv; macOS allows about 12,000 paths of this length
+# (about 60x today's count). Past that, switch the callers to `xargs -0`.
+LEDGERS=()
+_ledger_files() {
+  local f; LEDGERS=()
+  for f in "$RUNS_DIR"/*.log; do
+    [ -f "$f" ] && [ -r "$f" ] && LEDGERS[${#LEDGERS[@]}]="$f"
+  done
+  return 0
+}
+
+# Boardless runs: a run ledger whose repo matches the cwd repo but whose rid
 # the board never mentions. Detection only; the board file is the repo's own.
 _boardless() {
   local root board myrepo f rid tok matched
@@ -54,12 +71,15 @@ _boardless() {
   root="$(cd "$(dirname "$common")" 2>/dev/null && pwd)" || return 0
   board="$root/_meta/BACKLOG.md"; [ -f "$board" ] || return 0
   myrepo="$(basename "$root")"
-  for f in "$RUNS_DIR"/*.log; do
-    [ -e "$f" ] || continue
+  # one grep over every ledger instead of one per file; -l keeps the glob order
+  _ledger_files
+  [ "${#LEDGERS[@]}" -gt 0 ] || return 0
+  local cand; cand="$(grep -lF -- "repo=$myrepo" "${LEDGERS[@]}" 2>/dev/null || true)"
+  while IFS= read -r f; do
+    [ -n "$f" ] && [ -e "$f" ] || continue
     rid="$(basename "$f" .log)"
-    grep -qF -- "repo=$myrepo" "$f" 2>/dev/null || continue
     # On-board if the board names the run by rid (the `[run <rid>]` convention), OR by any
-    # ID-NNN / PR #N token the run's own ledger carries (SPEC-073 metric 9a: real board rows
+    # ID-NNN / PR #N token the run's own ledger carries (metric 9a: real board rows
     # key on ID/PR, not the raw rid, so a raw-rid-only match false-flagged tracked runs).
     grep -qF -- "$rid" "$board" 2>/dev/null && continue
     matched=""
@@ -68,72 +88,141 @@ _boardless() {
       grep -qF -- "$tok" "$board" 2>/dev/null && { matched=1; break; }
     done < <(grep -oE 'ID-[0-9]+|PR #[0-9]+' "$f" 2>/dev/null | sort -u)
     [ -n "$matched" ] || printf '%s\n' "$rid"
-  done
+  done <<< "$cand"
 }
 
-# Shipped-incomplete (SPEC-069): a shipped run that would NOT pass its own ship-gate, i.e.
+# Shipped-incomplete: a shipped run that would NOT pass its own ship-gate, i.e.
 # a REQUIRED (measure-twice) gate lacks a ran/override entry. Reads lane from the START line,
 # asks gate-ledger check. INTENTIONAL SEAM (review A4): this is lane-telemetry's ONE runtime
 # call into gate-ledger, delegated to avoid duplicating the lane->phase map (WORKFLOW matrix
 # parsing). It uses `check` (the same required-gate contract hooks/ship-gate.sh enforces), so
-# run-lite phases -- e.g. `ui-design` on a non-UI full-lane run -- never trip it (SPEC-073
-# metric 9b); a test pin asserts the detector calls `check` so a rename breaks the build.
+# run-lite phases -- e.g. `ui-design` on a non-UI full-lane run -- never trip it (metric 9b);
+# a test pin asserts the detector calls `check` so a rename breaks the build.
+#
+# Each `check` spawn costs seconds, so verdicts are cached in $LOG_DIR/.shipped-incomplete.cache:
+#   line 1   #fp=<cksum of the lane data + gate scripts>   (a mismatch drops every entry)
+#   then     rid<TAB>size<TAB>mtime<TAB>inode<TAB>pass|fail  (the ledger file's identity)
+# A missing, unreadable or corrupt cache only means a live check. The rewrite is temp + mv.
 _shipped_incomplete() {
-  local f rid lane
-  for f in "$RUNS_DIR"/*.log; do
-    [ -e "$f" ] || continue
-    grep -q '| GATE | ship | ran' "$f" 2>/dev/null || continue
-    rid="$(basename "$f" .log)"
-    lane="$( { grep '| START-AMEND |' "$f" 2>/dev/null | tail -1; grep -m1 '| START |' "$f" 2>/dev/null; } | head -1 | grep -oE 'lane=[^ ]+' | head -1 | cut -d= -f2 || true)"
-    [ -n "$lane" ] || continue
-    bash "$LIB_ROOT/gate/gate-ledger.sh" check "$lane" "$rid" >/dev/null 2>&1 \
-      || printf '%s (%s)\n' "$rid" "$lane"
-  done
+  local f rid lane id verdict cache_file="$LOG_DIR/.shipped-incomplete.cache"
+  local fp cache="" want_cache="" dirty=0 nl=$'\n' tab=$'\t' line
+  fp="$(_lane_fp)"
+  if [ -r "$cache_file" ]; then
+    line="$(head -n 1 "$cache_file" 2>/dev/null || true)"
+    [ "$line" = "#fp=$fp" ] && cache="$nl$(tail -n +2 "$cache_file" 2>/dev/null || true)$nl"
+  fi
+  _ledger_files
+  [ "${#LEDGERS[@]}" -gt 0 ] || return 0
+  local shipped; shipped="$(grep -l '| GATE | ship | ran' "${LEDGERS[@]}" 2>/dev/null || true)"
+  [ -n "$shipped" ] || return 0
+  # one awk over the shipped ledgers: "<path>\t<lane>" (last START-AMEND, else first START), skipping a run with no lane
+  local lanes
+  lanes="$(printf '%s\n' "$shipped" | tr '\n' '\0' | xargs -0 awk '
+    function flush(   l, a) {
+      if (cur!="") {
+        l=(amend!="" ? amend : start)
+        if (match(l, /lane=[^ ]+/)) { split(substr(l, RSTART, RLENGTH), a, "="); if (a[2]!="") print cur "\t" a[2] }
+      }
+      amend=""; start=""
+    }
+    FNR==1 { flush(); cur=FILENAME }
+    index($0, "| START-AMEND |") { amend=$0 }
+    start=="" && index($0, "| START |") { start=$0 }
+    END { flush() }' 2>/dev/null || true)"
+  while IFS="$tab" read -r f lane; do
+    [ -n "$f" ] && [ -n "$lane" ] || continue
+    rid="${f##*/}"; rid="${rid%.log}"
+    id="$(_file_id "$f")"; verdict=""
+    if [ -n "$id" ]; then
+      line="$rid$tab$id$tab"
+      case "$cache" in
+        *"$nl$line"pass"$nl"*) verdict=pass ;;
+        *"$nl$line"fail"$nl"*) verdict=fail ;;
+      esac
+    fi
+    if [ -z "$verdict" ]; then
+      dirty=1
+      if bash "$LIB_ROOT/gate/gate-ledger.sh" check "$lane" "$rid" >/dev/null 2>&1; then verdict=pass; else verdict=fail; fi
+    fi
+    [ -z "$id" ] || want_cache="$want_cache$rid$tab$id$tab$verdict$nl"
+    [ "$verdict" = pass ] || printf '%s (%s)\n' "$rid" "$lane"
+  done <<< "$lanes"
+  # Persist only when something was re-checked; failure to write is never fatal. The temp file is
+  # removed on any exit path, including INT and TERM, so an interrupted run leaves nothing behind.
+  if [ "$dirty" -eq 1 ] && [ -d "$LOG_DIR" ]; then
+    _SI_TMP=""
+    trap 'command rm -f "$_SI_TMP"' EXIT
+    trap 'command rm -f "$_SI_TMP"; exit 143' TERM
+    trap 'command rm -f "$_SI_TMP"; exit 130' INT
+    _SI_TMP="$(mktemp "$cache_file.XXXXXX" 2>/dev/null)" || _SI_TMP=""
+    if [ -n "$_SI_TMP" ]; then
+      { printf '#fp=%s\n' "$fp"; printf '%s' "$want_cache"; } > "$_SI_TMP" 2>/dev/null \
+        && mv -f "$_SI_TMP" "$cache_file" 2>/dev/null || command rm -f "$_SI_TMP" 2>/dev/null || true
+    fi
+    trap - EXIT TERM INT
+  fi
+  return 0
 }
 
 # one TSV row per run: rid repo lane classified type ctype ran skip ovr mis tmis ship review first last
+# One awk process over every ledger (glob order). Per-file state resets at FNR==1; an empty
+# ledger has no record, so it is tracked by ARGV position and still emits its all-"?" row.
 _rows() {
-  local f rid
-  for f in "$RUNS_DIR"/*.log; do
-    [ -e "$f" ] || continue
-    rid="$(basename "$f" .log)"
-    awk -v rid="$rid" '
-      BEGIN { FS=" \\| " }
-      NR==1 { first=$1 }
-      { last=$1 }
-      $2=="START" && !started {
-        started=1
-        n=split($3, kv, " ")
-        for (i=1; i<=n; i++) { split(kv[i], p, "="); m[p[1]]=p[2] }
-      }
-      $2=="START-AMEND" {   # sanctioned correction: last amend wins (SPEC-077)
-        started=1   # review F1: an amend also closes the plain-START first-wins window
-        n=split($3, kv, " ")
-        for (i=1; i<=n; i++) { split(kv[i], p, "="); m[p[1]]=p[2] }
-      }
-      $2=="GATE" && $4=="ran"      { ran++ }
-      $2=="GATE" && $4=="skipped"  { skip++ }
-      $2=="GATE" && $4=="override" { ovr++ }
-      $2=="GATE" && $3=="review" && $4=="ran" { review=$5; for (i=6; i<=NF; i++) review = review " | " $i }
-      $2=="GATE" && $3=="ship"   && $4=="ran" { ship=1 }
-      END {
-        lane=(m["lane"]==""?"?":m["lane"]); cls=(m["classified"]==""?"?":m["classified"])
-        type=(m["type"]==""?"?":m["type"]); repo=(m["repo"]==""?"?":m["repo"])
-        ctype=(m["ctype"]==""?"?":m["ctype"])
-        mis=(lane!="?" && cls!="?" && lane!=cls) ? 1 : 0
-        tmis=(type!="?" && ctype!="?" && type!=ctype) ? 1 : 0
-        if (review=="") review="-"
-        gsub(/\t/, " ", review)
-        printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n", \
-          rid, repo, lane, cls, type, ctype, ran+0, skip+0, ovr+0, mis, tmis, ship+0, review, first, last
-      }' "$f"
-  done
+  _ledger_files
+  [ "${#LEDGERS[@]}" -gt 0 ] || return 0
+  awk '
+    BEGIN {
+      FS=" \\| "
+      for (i=1; i<ARGC; i++) fl[i]=ARGV[i]
+      nf=ARGC-1; idx=1; cur=""
+    }
+    function rid_of(path,   n, parts, b) {
+      n=split(path, parts, "/"); b=parts[n]; sub(/\.log$/, "", b); return b
+    }
+    function flush(rid,   lane, cls, type, repo, ctype, mis, tmis, rv) {
+      lane=(m["lane"]==""?"?":m["lane"]); cls=(m["classified"]==""?"?":m["classified"])
+      type=(m["type"]==""?"?":m["type"]); repo=(m["repo"]==""?"?":m["repo"])
+      ctype=(m["ctype"]==""?"?":m["ctype"])
+      mis=(lane!="?" && cls!="?" && lane!=cls) ? 1 : 0
+      tmis=(type!="?" && ctype!="?" && type!=ctype) ? 1 : 0
+      rv=review; if (rv=="") rv="-"
+      gsub(/\t/, " ", rv)
+      printf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n", \
+        rid, repo, lane, cls, type, ctype, ran+0, skip+0, ovr+0, mis, tmis, ship+0, rv, first, last
+      split("", m); started=0; ran=skip=ovr=ship=0; review=""; first=last=""
+    }
+    FNR==1 {
+      if (cur!="") flush(rid_of(cur))
+      while (idx<=nf && fl[idx]!=FILENAME) { flush(rid_of(fl[idx])); idx++ }   # empty ledgers skipped over
+      idx++; cur=FILENAME
+      first=$1
+    }
+    { last=$1 }
+    $2=="START" && !started {
+      started=1
+      n=split($3, kv, " ")
+      for (i=1; i<=n; i++) { split(kv[i], p, "="); m[p[1]]=p[2] }
+    }
+    $2=="START-AMEND" {   # sanctioned correction: last amend wins
+      started=1   # review F1: an amend also closes the plain-START first-wins window
+      n=split($3, kv, " ")
+      for (i=1; i<=n; i++) { split(kv[i], p, "="); m[p[1]]=p[2] }
+    }
+    $2=="GATE" && $4=="ran"      { ran++ }
+    $2=="GATE" && $4=="skipped"  { skip++ }
+    $2=="GATE" && $4=="override" { ovr++ }
+    $2=="GATE" && $3=="review" && $4=="ran" { review=$5; for (i=6; i<=NF; i++) review = review " | " $i }
+    $2=="GATE" && $3=="ship"   && $4=="ran" { ship=1 }
+    END {
+      if (cur!="") flush(rid_of(cur))
+      while (idx<=nf) { flush(rid_of(fl[idx])); idx++ }
+    }' "${LEDGERS[@]}"
 }
 
 # _review_agg: review-economics counters over runs that recorded at least one review round
-# (ID-392, per docs/briefs/DECISION-BRIEF-review-economics.md). Read-side only, over the
-# ledger lines SPEC-061 (`| GATE | review | ran |`) and SPEC-129 (`| OUTCOME | review | end |
-# caught=.. dur_s=..`) already write -- no new write verb, no new store. One TSV row per
+# (per docs/briefs/DECISION-BRIEF-review-economics.md). Read-side only, over the
+# ledger's own GATE (`| GATE | review | ran |`) and OUTCOME (`| OUTCOME | review | end |
+# caught=.. dur_s=..`) lines already written -- no new write verb, no new store. One TSV row per
 # reviewed run: <rid>\t<rounds>\t<last-caught>\t<total-review-dur_s>\t<shipped 0|1>.
 # `rounds` = count of review GATE ran lines (a rework round-trip is a review that ran again
 # after a prior one); `last-caught` = the LAST OUTCOME|review|end caught= value (false = the
@@ -160,7 +249,7 @@ _review_agg() {
   done
 }
 
-# "<spec>\t<bug-rid>" per escaped-from ACTION marker (SPEC-062: test-design quality feed)
+# "<spec>\t<bug-rid>" per escaped-from ACTION marker (: test-design quality feed)
 _escapes() {
   local f rid
   for f in "$RUNS_DIR"/*.log; do
@@ -174,7 +263,7 @@ _escapes() {
   done
 }
 
-# _token_agg: per-lane token aggregates over runs carrying a `| TOKENS |` line (SPEC-110).
+# _token_agg: per-lane token aggregates over runs carrying a `| TOKENS |` line.
 # Joins each run's TOKENS totals to its lane via _rows (rid->lane), then per lane emits a TSV:
 #   <lane>\t<runs_with_tokens>\t<median_tokens_to_done>\t<cache_eff_pct>
 # plus one summary line: __ALL__\t<runs_total>\t<runs_with_tokens>\t<usage_unknown>\t<rework_pct>.
@@ -207,7 +296,7 @@ _token_agg() {
       printf "__ALL__\t%d\t%d\t%d\t%d\n", total, withtok, unknown, rework }'
 }
 
-# _policy_agg: failure-policy breakdown (ID-398, docs/patterns/failure-policy.md) over every
+# _policy_agg: failure-policy breakdown (docs/patterns/failure-policy.md) over every
 # `| OUTCOME | <phase> | end | ... policy=<close|escalate|continue>` line in every run ledger.
 # Runs/lines with no policy= are simply not counted (graceful-empty, no fake zeros): a corpus
 # with zero policy-carrying lines prints nothing and report() omits the section entirely.
@@ -254,9 +343,9 @@ report() {
   echo "runs (rid  repo  lane<-classified  type<-ctype  review  first..last):"
   printf '%s\n' "$rows" | awk 'BEGIN{FS="\t"} { printf "  %-28s %-12s %s<-%s  %s<-%s  %-24s %s .. %s\n", $1, $2, $3, $4, $5, $6, $13, $14, $15 }'
 
-  # Token efficiency (SPEC-110): only over runs carrying a TOKENS line; a no-capture run is an
+  # Token efficiency: only over runs carrying a TOKENS line; a no-capture run is an
   # honest usage=? and is EXCLUDED from medians (never a fake zero). No thresholds until a
-  # ~5-run baseline forms (the SPEC-073 pattern).
+  # ~5-run baseline forms (the pattern).
   local tagg; tagg="$(_token_agg)"
   echo ""
   if [ -n "$tagg" ]; then
@@ -270,23 +359,23 @@ report() {
       printf '%s\n' "$tagg" | awk -F'\t' '$1!="__ALL__"{ printf "    %-12s %10d %7d%%\n", $1, $3, $4 }' | sort
       printf '    rework share (bug-lane tokens / total, run-granularity v1): %s%%\n' "${rework:-0}"
     fi
-    printf '    (no thresholds pinned; baseline forms after ~5 captured runs, SPEC-073 pattern)\n'
+    printf '    (no thresholds pinned; baseline forms after ~5 captured runs)\n'
   fi
 
-  # Failure-policy breakdown (ID-398, docs/patterns/failure-policy.md): only over OUTCOME
+  # Failure-policy breakdown (docs/patterns/failure-policy.md): only over OUTCOME
   # end lines that carried a policy= field; silent when none did (graceful-empty).
   local pagg; pagg="$(_policy_agg)"
   if [ -n "$pagg" ]; then
     echo ""
-    echo "  failure policy (close/escalate/continue, ID-398):"
+    echo "  failure policy (close/escalate/continue):"
     printf '%s\n' "$pagg" | awk -F'\t' '{ printf "    %-10s %5d\n", $1, $2 }'
   fi
 
-  # Review economics (ID-392, DECISION-BRIEF-review-economics.md): first-pass acceptance,
+  # Review economics (DECISION-BRIEF-review-economics.md): first-pass acceptance,
   # rework round-trips, reviewer minutes, escape rate. Same read-side-only shape as the token
   # section above -- over the review GATE/OUTCOME lines already written, no new store. Time-
   # to-merge is not duplicated here: the per-run first..last window above already carries it
-  # (BSD awk has no mktime, the same portability limit SPEC-061 named for duration math).
+  # (BSD awk has no mktime, the same portability limit named for duration math).
   local ragg; ragg="$(_review_agg)"
   echo ""
   if [ -n "$ragg" ]; then
@@ -316,13 +405,14 @@ report() {
 misfires() {
   local any=0
   if [ -d "$RUNS_DIR" ]; then
-    local lines
-    lines="$(_rows | awk 'BEGIN{FS="\t"} $10==1 { printf "  %s: chosen=%s classified=%s (type=%s repo=%s)\n", $1, $3, $4, $5, $2 }')"
+    local lines rows
+    rows="$(_rows)"
+    lines="$(printf '%s\n' "$rows" | awk 'BEGIN{FS="\t"} $10==1 { printf "  %s: chosen=%s classified=%s (type=%s repo=%s)\n", $1, $3, $4, $5, $2 }')"
     if [ -n "$lines" ]; then
       echo "routing misfires (chosen lane != classified):"
       printf '%s\n' "$lines"; any=1
     fi
-    lines="$(_rows | awk 'BEGIN{FS="\t"} $11==1 { printf "  %s: type=%s classified-type=%s (lane=%s repo=%s)\n", $1, $5, $6, $3, $2 }')"
+    lines="$(printf '%s\n' "$rows" | awk 'BEGIN{FS="\t"} $11==1 { printf "  %s: type=%s classified-type=%s (lane=%s repo=%s)\n", $1, $5, $6, $3, $2 }')"
     if [ -n "$lines" ]; then
       echo "type misfires (chosen type != classified):"
       printf '%s\n' "$lines"; any=1
@@ -330,7 +420,7 @@ misfires() {
   fi
   local bl_list; bl_list="$(_boardless)"
   if [ -n "$bl_list" ]; then
-    echo "boardless runs (SPEC-069: work that never touched the board):"
+    echo "boardless runs (work that never touched the board):"
     printf '%s\n' "$bl_list" | sed 's/^/  /'; any=1
   fi
   local si_list; si_list="$(_shipped_incomplete)"
@@ -346,7 +436,7 @@ misfires() {
   return 0
 }
 
-# trace: one run's ledger rendered as a reviewable story (SPEC-063): routing header with
+# trace: one run's ledger rendered as a reviewable story: routing header with
 # misfire flags, then the humanized timeline (gates with state + reason, actions, with
 # escaped-from indictments called out).
 trace() {
@@ -367,7 +457,7 @@ trace() {
       for (i=1; i<=n; i++) { split(kv[i], p, "="); m[p[1]]=p[2] }
       next
     }
-    $2=="START-AMEND" {   # sanctioned correction (SPEC-077): last amend wins, no MULTI-START flag
+    $2=="START-AMEND" {   # sanctioned correction: last amend wins, no MULTI-START flag
       amended++
       n=split($3, kv, " ")
       for (i=1; i<=n; i++) { split(kv[i], p, "="); m[p[1]]=p[2] }
@@ -402,11 +492,11 @@ trace() {
 }
 
 # render: the task-type -> lane -> gate routing DIAGRAM with run counts over the durable
-# ledgers (SPEC-099 / ID-150). ASCII + markdown only, no new dependency, renders over ssh.
+# ledgers. ASCII + markdown only, no new dependency, renders over ssh.
 # Reuses _rows() (no second parser); degrades gracefully to an honest "no runs recorded"
 # on an empty/fresh install rather than crashing or printing fake zeros.
 render() {
-  # SPEC-110: a leading --mermaid/mermaid selects the mermaid output MODE, consumed BEFORE the
+  # A leading --mermaid/mermaid selects the mermaid output MODE, consumed BEFORE the
   # substring-filter positional so `render [filter]` (ASCII) stays byte-compatible.
   local mode=ascii
   case "${1:-}" in --mermaid|mermaid) mode=mermaid; shift ;; esac
@@ -426,7 +516,7 @@ render() {
     return 0
   fi
 
-  # SPEC-110 mermaid mode: a GitHub-native task-type -> lane graph, each lane node annotated with
+  # Mermaid mode: a GitHub-native task-type -> lane graph, each lane node annotated with
   # its median tokens-to-done (usage=? when no run in that lane was captured). Per lane/per run,
   # NOT per-phase (usage is per-session). Additive: the ASCII mode below is untouched.
   if [ "$mode" = mermaid ]; then
@@ -493,7 +583,7 @@ render() {
 
   echo ""
   printf '  legend: gates r/s/o = ran / skipped / override summed over those runs;\n'
-  printf '          "?" lane/type = runs with no START line (untracked; see ID-085).\n'
+  printf '          "?" lane/type = runs with no START line (untracked).\n'
   return 0
 }
 

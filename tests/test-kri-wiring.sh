@@ -17,6 +17,7 @@
 
 set -uo pipefail
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+export KIT_CONFIG_OPERATOR="$KIT_DIR/tests/fixtures/gates-on"   # quality gates are opt-in; this suite exercises them ON
 AGENTS="$KIT_DIR/AGENTS.md"
 WORKFLOW="$KIT_DIR/docs/WORKFLOW.md"  # bulk lives in docs/ (SPEC-185); root WORKFLOW.md is a thin stub
 ADR0024="$KIT_DIR/docs/decisions/0024-gate-ledger-and-ship-enforcement.md"
@@ -75,7 +76,7 @@ _wired "$SHIP_GATE" 'outcome "$SLUG" ship end caught=false'; assert "01: OUTCOME
 # and spec-next.sh actually implements the reserve subcommand it calls into.
 _wired "$ORCH" '_wave_reserve_spec'; assert "02: orchestrate.sh's wave dispatch calls _wave_reserve_spec (live call site)" $?
 _wired "$ORCH" 'reserved_spec="$(_wave_reserve_spec)"'; assert "02: the reservation result is captured + injected into the worker prompt (live call site)" $?
-_wired "$SPEC_NEXT" 'reserve) reserve ;;'; assert "02: spec-next.sh implements the reserve subcommand _wave_reserve_spec calls into" $?
+_wired "$SPEC_NEXT" '; reserve ;;'; assert "02: spec-next.sh implements the reserve subcommand _wave_reserve_spec calls into" $?
 
 # 03: coverage-delta -- review-team.md actually invokes it
 _wired "$REVIEW_TEAM" 'bash lib/gate/coverage-delta.sh check'; assert "03: /kit:review-team invokes coverage-delta.sh (live call site, commands/review-team.md)" $?

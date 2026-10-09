@@ -1,10 +1,14 @@
 ---
 name: doc-drift
-description: Use for the whole-estate doc audit, "run the doc-drift loop", "audit the docs against the code", "are the docs still true", "doc drift sweep", "check every doc claim", or a scheduled doc-audit cadence run. Enumerates every LIVING doc (README, MANUAL, AGENTS, WORKFLOW, architecture, patterns), verdicts each against the live repo with evidence, fixes drift on a branch, gates through a PR. An audit-loop instance (docs/patterns/audit-loop.md). NOT for diff-scoped doc sync inside a build cycle (that is /kit:docs), NOT for dated records like specs, research, retros (they describe their moment and never drift), NOT for one known-wrong doc (just fix it).
+description: Use for the whole-estate doc audit, "run the doc-drift loop", "audit the docs against the code", "are the docs still true", "doc drift sweep", "check every doc claim", or a scheduled doc-audit cadence run. NOT for diff-scoped doc sync inside a build cycle (/kit:docs), NOT for dated records like specs, research, retros, NOT for one known-wrong doc (just fix it).
 disable-model-invocation: false
 ---
 
 # Doc drift
+
+## Scope and triggers
+
+Enumerates every LIVING doc (README, MANUAL, AGENTS, WORKFLOW, architecture, patterns), verdicts each against the live repo with evidence, fixes drift on a branch, gates through a PR. An audit-loop instance (docs/patterns/audit-loop.md). Dated records like specs, research, retros describe their moment and never drift.
 
 ## Overview
 
@@ -43,6 +47,11 @@ for describing 2026-05 reality is noise, not a finding.
      listing, both directions: rows with no file, files with no row),
    - every hardcoded count matches the derived count (`ls | wc -l`),
    - every named command, verb, or flag appears in the target script or its `--help`.
+   - every ASCII/box diagram node whose label names a file, module, or symbol resolves:
+     `test -e <path>` for a path, `grep -n <symbol> <path>` for a symbol. A diagram node
+     that names a path is a claim and gets checked like prose (source: archify's
+     validated-IR contract, a diagram node cites a source and a check verifies the
+     citation still holds). A missing target is a Tier 1 FIX, quoting the node text.
    A Tier 1 failure is a finding with evidence attached, severity FIX (or REMOVE when the whole
    doc's referent is gone). `bash tests/test-meta.sh` overlaps part of this pass; run it first
    and treat its failures as pre-confirmed findings, do not re-derive them.
@@ -89,3 +98,9 @@ enumeration list.
   split exists to prevent exactly this spend.
 - Writing a fresh hardcoded count while fixing a stale one.
 - Auditing dated records: out of scope, always.
+
+## Cadence
+
+This instance has a declared cadence in the `## Cadence` table of `docs/patterns/audit-loop.md`.
+Record a finished pass with `bin/audit ran doc-drift "<one line>"`, including a CLEAN one, so
+`bin/audit due` stops naming it. The kit ships no scheduler: `due` is what a human or a job reads.

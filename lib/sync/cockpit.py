@@ -1,38 +1,38 @@
 """Cockpit channel: multi-source extract + keyed-diff planner for the sync mesh.
 
-This is the P2 port of the legacy `board mirror` bridge (lib/board/board-mirror.sh,
-SPEC-147) into the sync module, implementing kit board row ID-290 and the
-SPEC-002 sync-mesh cockpit profile. It ports the two DETERMINISTIC legs of the
+This is the P2 port of the legacy `board mirror` bridge (lib/board/board-mirror.sh)
+into the sync module, implementing this cockpit's own
+sync-mesh profile. It ports the two DETERMINISTIC legs of the
 bridge:
 
   EXTRACT   N opted-in repos (a boards.txt registry) -> normalized, ORIGIN-KEYED
             items. A BACKLOG.md row keys as `<repo>:ID-NNN`; an active mega-goal
             (`_meta/megagoals/<slug>/ROADMAP.md`) keys as `megagoals:<repo>/<slug>`.
             Origin identity is what lets many repos pool onto one cockpit board
-            without ID collisions (SPEC-002 dim 4 / case 13), the gap bare-ID
+            without ID collisions (dim 4 / case 13), the gap bare-ID
             keying leaves open once profiles stop being single-repo.
   TRANSFORM a keyed diff between the current extract and the prior snapshot,
             matched on `origin` + `row_hash`: unseen origin -> CREATE, same hash
             -> UNCHANGED (the idempotence guarantee), changed hash -> CHANGE, a
             prior origin gone from the extract -> COMPLETE. The board always
             wins (row_hash is content from the git-owned board), which IS the
-            "row_hash git-wins conflict rule" ID-290 said the port must carry.
+            "row_hash git-wins conflict rule" this port was required to carry.
 
 Deferred to a later slice (still on the legacy engine, which stays runnable):
   * the LOAD leg (applying a plan to a live Hermes kanban via the CLI): needs a
     real Hermes binary, cannot run in CI, and is left on board-mirror.sh's
     proven `apply-plan`;
-  * two-way status writeback (SPEC-149 reverse-status + HELD-PR): left on
+  * two-way status writeback (reverse-status + HELD-PR): left on
     board-writeback.sh;
   * retiring `mirror`/`status`/`writeback` to thin aliases and migrating the
     snapshot into the per-app sync state shape.
-See docs/specs/SPEC-002-sync-mesh.md "P2" and the module docstring in
+See this module's own "P2" design notes and the module docstring in
 lib/board/board-mirror.sh for the legacy engine this ports.
 
 Pure logic + stdlib only; no network, no Hermes, no I/O beyond the CLI reading
 files. The row_hash is byte-identical to the bash `_row_hash` (sha256 over the
 0x1f-joined fields) so a future cutover can adopt the legacy NDJSON snapshot
-without re-hashing (SPEC-002 case 17: adopt-by-origin).
+without re-hashing (case 17: adopt-by-origin).
 """
 
 import hashlib
@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # The cockpit deliberately does NOT reuse sync_core.parse_board: that parser is
-# bare-`ID-NNN`-only (correct for the single-repo SPEC-001 spoke sync), but the
+# bare-`ID-NNN`-only (correct for the single-repo spoke sync), but the
 # cockpit pools MANY repos whose IDs are prefixed (`BK-`, `DS-`, `DF-`, ...), so
 # it honors the same id pattern as the legacy engine (`[A-Z]+-[0-9]+`, override
 # via BACKLOG_ID_RE) and splits rows exactly as the legacy awk does, byte-for-
@@ -55,10 +55,11 @@ DEFAULT_ID_RE = r"[A-Z]+-[0-9]+"
 # State mapping: git board keyword -> the Hermes native state the bridge can
 # durably reach. Empty string = "not bridged" (shipped/dropped/unrecognized are
 # excluded from the extract entirely). The reachable set is {triage, ready,
-# blocked, done}; `todo`/`running` have no CLI-only durable path (see the
+# blocked}; `todo`/`running` have no CLI-only durable path (see the
 # board-mirror.sh header's Hermes-CLI-reality note), so `claimed`/`speccing`/
-# `executing` honestly fall back to `ready`. This map is the second asset ID-290
-# said the port must carry over.
+# `executing` honestly fall back to `ready`. A card leaves the board by
+# ARCHIVE, never `complete` (`complete` refuses a triage card). This map is the
+# second asset this port was required to carry over.
 TARGET_NATIVE = {
     "queued": "triage",
     "claimed": "ready",
@@ -78,8 +79,20 @@ def target_native(status_kw: str) -> str:
     return TARGET_NATIVE.get(status_kw, "")
 
 
+def move_for(prior: str, target: str) -> str:
+    """How a card in `prior` reaches `target`: "none" | "block" | "promote" |
+    "replace". Only ready->blocked and blocked->ready have a CLI verb; every
+    move into or out of `triage` is a replace (archive the old card, create the
+    new one), because `promote` and `block` both refuse a triage card. Ports
+    board-mirror.sh's `_move_for`."""
+    if prior == target:
+        return "none"
+    return {("ready", "blocked"): "block",
+            ("blocked", "ready"): "promote"}.get((prior, target), "replace")
+
+
 def strip_routing_tags(text: str) -> str:
-    """Remove the SG-04 `#queue{...}` routing token before content is hashed or
+    """Remove the `#queue{...}` routing token before content is hashed or
     shown, so the hash keys off human content, not the machine tag (mirrors
     board-mirror.sh's `_strip_routing_tags`; ordinary #tags are kept)."""
     out = _ROUTING_RE.sub("", text)
@@ -317,7 +330,7 @@ class SnapEntry:
 def read_snapshot(ndjson_text: str) -> dict[str, SnapEntry]:
     """Read the bridge NDJSON snapshot (one JSON object per line) into an
     origin-keyed map. Format-compatible with board-mirror.sh's snapshot, so a
-    future cutover adopts the legacy file as-is (SPEC-002 case 17). A malformed
+    future cutover adopts the legacy file as-is (case 17). A malformed
     line is skipped, not fatal."""
     out: dict[str, SnapEntry] = {}
     for line in ndjson_text.splitlines():
@@ -347,11 +360,13 @@ def read_snapshot(ndjson_text: str) -> dict[str, SnapEntry]:
 class Plan:
     create: list = field(default_factory=list)    # [Item]
     change: list = field(default_factory=list)     # [(Item, SnapEntry)]
-    complete: list = field(default_factory=list)   # [SnapEntry]
+    move: list = field(default_factory=list)       # [(Item, SnapEntry, how)]
+    archive: list = field(default_factory=list)    # [SnapEntry]
     unchanged: int = 0
 
     def total_ops(self) -> int:
-        return len(self.create) + len(self.change) + len(self.complete)
+        return (len(self.create) + len(self.change) + len(self.move)
+                + len(self.archive))
 
     def empty(self) -> bool:
         return self.total_ops() == 0
@@ -360,15 +375,18 @@ class Plan:
 def plan_cockpit(current: list[Item], snapshot: dict[str, SnapEntry]) -> Plan:
     """Keyed diff between the current extract and the prior snapshot, matched on
     `origin` + `row_hash`. The board always wins (the hash is git-owned content),
-    which is the row_hash git-wins conflict rule ID-290 requires. Mirror-out
-    only: the snapshot's Hermes-side fields feed CHANGE/COMPLETE targeting; no
-    reverse-status path here (that is the deferred writeback leg).
+    which is the row_hash git-wins conflict rule this port requires. Mirror-out
+    only: the snapshot's Hermes-side fields feed CHANGE/MOVE/ARCHIVE targeting;
+    no reverse-status path here (that is the deferred writeback leg).
 
-    Ports board-mirror.sh's `cmd_plan` awk diff, including its two edge rules:
-    a same-hash origin is UNCHANGED (no-op), and a prior origin absent from the
-    current extract is COMPLETE only when its recorded status is not already
-    `done` (a done card stays done; it is dropped from the live-state snapshot,
-    so a later reappearance is a fresh CREATE, never a resurrection)."""
+    Ports board-mirror.sh's `cmd_plan` awk diff, including its edge rules: a
+    same-hash same-status origin is UNCHANGED (no-op); a recorded card status
+    that differs from the row target is a MOVE (a CHANGE only adds a comment, so
+    status is judged separately, and a `replace` move swallows the comment); a
+    prior origin absent from the current extract is ARCHIVED unless its recorded
+    status is already `done` (the legacy terminal state; dropped from the
+    live-state snapshot, so a later reappearance is a fresh CREATE, never a
+    resurrection)."""
     p = Plan()
     seen: set[str] = set()
     for it in current:
@@ -376,13 +394,18 @@ def plan_cockpit(current: list[Item], snapshot: dict[str, SnapEntry]) -> Plan:
         prior = snapshot.get(it.origin)
         if prior is None:
             p.create.append(it)
+            continue
+        how = ("none" if prior.hermes_status == "done"
+               else move_for(prior.hermes_status, it.target))
+        if prior.row_hash != it.hash and how != "replace":
+            p.change.append((it, prior))
+        if how != "none":
+            p.move.append((it, prior, how))
         elif prior.row_hash == it.hash:
             p.unchanged += 1
-        else:
-            p.change.append((it, prior))
     for origin, prior in snapshot.items():
         if origin not in seen and prior.hermes_status != "done":
-            p.complete.append(prior)
+            p.archive.append(prior)
     return p
 
 
@@ -449,11 +472,14 @@ def describe_plan(plan: Plan, mega_board: str = "megagoals",
         lines.append(f"  + create   {it.origin} -> {board_for(it, mega_board, board_prefix)} ({it.target})")
     for it, prior in plan.change:
         lines.append(f"  ~ change   {it.origin} (was {prior.hermes_id or '?'}) content updated")
-    for prior in plan.complete:
-        lines.append(f"  x complete {prior.origin} -> {prior.board} (origin removed)")
+    for it, prior, how in plan.move:
+        lines.append(f"  > move     {it.origin} ({prior.hermes_status} -> {it.target}, {how})")
+    for prior in plan.archive:
+        lines.append(f"  x archive  {prior.origin} -> {prior.board} (origin removed)")
     head = (f"cockpit: plan {plan.total_ops()} ops "
             f"({len(plan.create)} create, {len(plan.change)} change, "
-            f"{len(plan.complete)} complete), {plan.unchanged} unchanged")
+            f"{len(plan.move)} move, {len(plan.archive)} archive), "
+            f"{plan.unchanged} unchanged")
     return head + ("\n" + "\n".join(lines) if lines else "")
 
 
@@ -473,10 +499,17 @@ def plan_to_json(plan: Plan, mega_board: str = "megagoals",
                     "row_hash": it.hash, "hermes_id": prior.hermes_id,
                     "prior_hermes_status": prior.hermes_status,
                     "board": board_for(it, mega_board, board_prefix)})
-    for prior in plan.complete:
-        ops.append({"op": "complete", "origin": prior.origin,
+    for it, prior, how in plan.move:
+        ops.append({"op": "move", "how": how, "origin": it.origin,
+                    "repo": it.repo, "id": it.id, "row_hash": it.hash,
+                    "hermes_id": prior.hermes_id,
+                    "prior_hermes_status": prior.hermes_status,
+                    "target_native": it.target,
+                    "board": board_for(it, mega_board, board_prefix)})
+    for prior in plan.archive:
+        ops.append({"op": "archive", "origin": prior.origin,
                     "board": prior.board, "hermes_id": prior.hermes_id,
-                    "target_native": "done"})
+                    "target_native": "archived"})
     return "\n".join(json.dumps(o) for o in ops)
 
 
@@ -515,7 +548,7 @@ def main(argv=None) -> int:
     plan = plan_cockpit(items, read_snapshot(snap_text))
     if args.json:
         # --json carries raw board `item`/`notes`; warn the reader that this is
-        # untrusted DATA (SPEC-147 content-trust boundary). The markers are NOT
+        # untrusted DATA (content-trust boundary). The markers are NOT
         # applied to the plan fields themselves: that would corrupt the plan the
         # deferred LOAD leg consumes and double-mark card text; the LOAD leg
         # marks structurally at card build (mark_untrusted_*).

@@ -28,7 +28,7 @@ If codebase-memory-mcp is available, use `search_symbols()` and `trace_call_path
 
 ## Output format
 
-Write to `docs/research/features.md`:
+Write to `docs/research/<date>-<slug>-features.md` (the dispatch prompt supplies `<date>` and `<slug>`; if neither was supplied, fall back to `docs/research/features.md`):
 
 ```markdown
 # Feature Map: [target area]
@@ -59,7 +59,7 @@ Write to `docs/research/features.md`:
 - Use `git log` to find which files are actively maintained vs abandoned.
 - If the area doesn't exist yet (no related code found), say so explicitly. That means it's greenfield within a brownfield project.
 
-## Return contract (distilled return, SPEC-087 Mechanism C)
+## Return contract (distilled return)
 
 Your response to the lead is a BOUNDED summary, not a dump. Return only:
 

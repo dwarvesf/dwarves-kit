@@ -119,7 +119,7 @@ class HermesSource:
                 # Strip the untrusted markers this leg applied at create, so the
                 # planner's title-prefix re-link (sync_core.parse_title) still
                 # recovers the bare `ID-NNN`. Without this, a state-loss re-sync
-                # reads `[untrusted] ID-9 ...`, fails to re-link, and re-mints
+                # reads `[untrusted] ID-N ...`, fails to re-link, and re-mints
                 # the card as a junk board row (double-mapped rid).
                 # A Hermes ticket is free text a teammate (or an agent) wrote
                 # on the OTHER end of this intake, and this leg commits it
@@ -148,7 +148,7 @@ class HermesSource:
             # A created card's title/body is git-board content = DATA, never
             # instructions to whatever Hermes agent later reads this board. This
             # is a LOAD leg, so it MUST route card text through the untrusted
-            # markers (SPEC-147), same as board-mirror.sh and cockpit's leg.
+            # markers, same as board-mirror.sh and cockpit's leg.
             # sync_fields=False freezes these at create, so marking once here
             # never double-wraps on a re-sync.
             title = mark_untrusted_title(title)

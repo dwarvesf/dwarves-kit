@@ -1,25 +1,42 @@
 #!/usr/bin/env bash
+# kit-verb: adopt pointer | inject the small AGENTS.md pointer, proof marker and CLAUDE.md loader into a target repo, hash-safe and idempotent
 # adopt.sh -- idempotently inject the dwarves-kit operate-contract into a target repo.
 #
 # Adoption = the per-repo trigger that makes an agent classify + pick a lane and that makes the
-# ship-gate engage. It injects the CONTRACT + a proof marker + pointers; it never copies the
-# engine (lib/, the full WORKFLOW matrix) -- the gate machinery reads those from the install
-# ($KIT_ROOT). Non-destructive: AGENTS.md + the proof marker are never overwritten.
+# ship-gate engage. It injects a small AGENTS.md POINTER (lib/adopt/AGENTS.pointer.md: four rules
+# plus where the full contract lives) + a proof marker + pointers; it never copies the engine
+# (lib/, the full WORKFLOW matrix) -- the gate machinery reads those from the install
+# ($KIT_ROOT). Non-destructive: a local AGENTS.md is never overwritten (only a known unmodified
+# kit copy is replaced, and only by --refresh --swap-agents) and the proof marker never is.
 #
 # The CLAUDE.md loader uses an `@AGENTS.md` import (Claude Code includes the file, not just a
 # "go read it" pointer; absorbed from repository-harness's --claude shim).
 #
-# Usage: adopt.sh [--check | --dry-run | --refresh] [--with <a,b,c>] <target-dir>
+# Usage: adopt.sh [--check | --dry-run | --refresh [--swap-agents]] [--single-source | --no-single-source] [--with <a,b,c>] <target-dir>
 #   --check   : report status only (exit 0 adopted / 1 not), write nothing.
 #   --dry-run : print what would change, write nothing.
 #   --refresh : re-sync the kit-managed pieces (WORKFLOW pointer + the CLAUDE.md loader block)
-#               to their current form. AGENTS.md + the proof marker are still never overwritten.
+#               to their current form. A local AGENTS.md + the proof marker are still never overwritten.
+#   --swap-agents : with --refresh only. Replace an AGENTS.md that is a known unmodified old kit
+#               copy (hash in lib/adopt/agents-known.sha256) with the current pointer. Without
+#               it such a file only gets a notice. An edited or repo-authored file is left alone
+#               in every mode; adopt prints how far it drifts. Refused without --refresh.
+#   --single-source : for a repo that wants to keep exactly one agent guide. Folds an existing
+#               CLAUDE.md into AGENTS.md (`git mv`) and leaves CLAUDE.md as a one-line
+#               `@AGENTS.md` import, then targets the operate-contract block at AGENTS.md instead
+#               of CLAUDE.md. AGENTS.md is the pointer plus the folded notes (neither file: the pointer
+#               alone; the block is skipped when AGENTS.md is the pointer). Already single-source:
+#               no-op. Both files exist and differ: refuses (exit 1), writes nothing -- merge by hand. The root-only
+#               knob `adopt.single_source` (default false) turns this mode on without the flag;
+#               `--single-source` always wins, and `--no-single-source` forces it off over a
+#               `true` knob. Whichever of the flag or the knob turned it on, adopt prints one
+#               line naming which.
 #   --with <a,b,c> : only meaningful the first time (seeding a fresh <target>/.kit.toml): the
 #               named modules start `true` in the seeded [modules] section instead of the
 #               kit-root defaults. Ignored (with a note) once <target>/.kit.toml exists -- a
-#               project's own config is never overwritten by re-running adopt (SPEC-192).
+#               project's own config is never overwritten by re-running adopt.
 #
-# Per-project override close-out (SPEC-192, goal 06): the resolver (lib/config/kit-config.sh,
+# Per-project override close-out (goal 06): the resolver (lib/config/kit-config.sh,
 # goal 01) already merges <target>/.kit.toml over the kit-root default. This closes the loop:
 # adopt seeds a starter <target>/.kit.toml (opt-in; never overwritten after creation) and, on
 # EVERY run (fresh or --refresh), wires the currently-enabled HOOK-bearing modules (board,
@@ -47,14 +64,17 @@ END="<!-- /kit:adopt -->"
 tmp=""                                   # scratch file; the trap cleans it up on any early exit
 trap 'rm -f "$tmp"' EXIT
 
-usage() { echo "usage: adopt.sh [--check | --dry-run | --refresh] [--with <a,b,c>] [--] <target-dir>" >&2; exit 64; }
+usage() { echo "usage: adopt.sh [--check | --dry-run | --refresh [--swap-agents]] [--single-source | --no-single-source] [--with <a,b,c>] [--] <target-dir>" >&2; exit 64; }
 
-CHECK=0 DRY=0 REFRESH=0 WITH_ARG=""
+CHECK=0 DRY=0 REFRESH=0 SWAP=0 SINGLE_FLAG="" WITH_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK=1; shift;;
     --dry-run) DRY=1; shift;;
     --refresh) REFRESH=1; shift;;
+    --swap-agents) SWAP=1; shift;;
+    --single-source) SINGLE_FLAG=1; shift;;
+    --no-single-source) SINGLE_FLAG=0; shift;;
     --with) shift; WITH_ARG="${1:-}"; shift;;
     --with=*) WITH_ARG="${1#--with=}"; shift;;
     --) shift; break;;
@@ -62,8 +82,15 @@ while [ $# -gt 0 ]; do
     *) break;;
   esac
 done
+[ "$SWAP" -eq 0 ] || [ "$REFRESH" -eq 1 ] || { echo "adopt: --swap-agents needs --refresh" >&2; usage; }
 TARGET="${1:-}"; [ -n "$TARGET" ] || usage
 [ -d "$TARGET" ] || { echo "adopt: target dir not found: $TARGET" >&2; exit 1; }
+# The kit's own tree is never a target: adopt would write a pointer over the source contract.
+target_real="$(cd "$TARGET" && pwd -P)"
+for kit_dir in "$SRC_ROOT" "$KIT_ROOT"; do
+  [ -d "$kit_dir" ] && [ "$target_real" = "$(cd "$kit_dir" && pwd -P)" ] \
+    && { echo "adopt: refusing to adopt the kit's own tree: $TARGET" >&2; exit 1; }
+done
 
 agents="$TARGET/AGENTS.md"
 workflow="$TARGET/WORKFLOW.md"
@@ -72,26 +99,120 @@ marker="$TARGET/docs/verification/README.md"
 dotkit="$TARGET/.kit.toml"
 project_settings="$TARGET/.claude/settings.json"
 
+# Resolve the kit-root kit.toml (dev checkout first, then the install) and load the config
+# resolver up front -- both the single_source knob below and the per-project .kit.toml close-
+# out further down need them. Load in a function scope so the resolver's own `${1:-}` selftest
+# guard never sees adopt.sh's own positional params (TARGET etc).
+kit_root_toml=""
+for c in "$SRC_ROOT/kit.toml" "$KIT_ROOT/kit.toml"; do
+  [ -f "$c" ] && { kit_root_toml="$c"; break; }
+done
+_kit_load_config_resolver() {
+  # shellcheck source=lib/config/kit-config.sh
+  source "$SELF_DIR/config/kit-config.sh"
+}
+RESOLVER_OK=1
+_kit_load_config_resolver 2>/dev/null || RESOLVER_OK=0
+
+# adopt.single_source resolution: an explicit --single-source/--no-single-source flag always
+# wins; otherwise the root-only knob decides (a project .kit.toml never sets it -- it changes
+# what adopt writes into the target).
+SINGLE=0
+if [ -n "$SINGLE_FLAG" ]; then
+  SINGLE="$SINGLE_FLAG"
+  [ "$SINGLE" -eq 1 ] && [ "$CHECK" -eq 0 ] && echo "adopt: single-source mode on (--single-source flag)"
+elif [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] \
+  && [ "$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" kit_config_get_root adopt.single_source false)" = "true" ]; then
+  SINGLE=1
+  [ "$CHECK" -eq 0 ] && echo "adopt: single-source mode on (adopt.single_source knob)"
+fi
+
+# --single-source: the operate-contract block lands in AGENTS.md, never in the one-line
+# CLAUDE.md `@AGENTS.md` pointer. block_target is used everywhere the block used to hardcode
+# $claude; normal mode leaves it pointed at $claude (zero behavior change).
+block_target="$claude"
+[ "$SINGLE" -eq 1 ] && block_target="$agents"
+
 is_adopted() {
   # -qxF: the marker must be its own full line (matches how awk strips the block). A substring
   # grep would mis-detect a marker quoted inside prose and skip the append path (review #6).
   [ -f "$agents" ] && [ -f "$marker" ] && [ -f "$claude" ] \
-    && grep -qxF "$START" "$claude" 2>/dev/null
+    && { grep -qxF "$START" "$block_target" 2>/dev/null \
+         || { [ "$SINGLE" -eq 1 ] && head -n 1 "$agents" | grep -q '^<!-- kit:agents-pointer'; }; }
 }
 
 if [ "$CHECK" -eq 1 ]; then
   is_adopted && { echo "adopted: $TARGET"; exit 0; } || { echo "not adopted: $TARGET"; exit 1; }
 fi
 
+pointer_tpl="$SELF_DIR/adopt/AGENTS.pointer.md"
+known_list="$SELF_DIR/adopt/agents-known.sha256"
+[ -f "$pointer_tpl" ] || { echo "adopt: pointer template missing: $pointer_tpl" >&2; exit 1; }
+
+# write_pointer <dest> [<notes-file>]: pointer (plus a blank line and the notes) via tmp + mv, so
+# a short copy or a full disk never leaves a truncated AGENTS.md. Exit 1 on any failure.
+write_pointer() {
+  # tmp lives beside the target so mv is a same-filesystem atomic rename; mktemp makes it 0600.
+  tmp="$(mktemp "$(dirname "$1")/.AGENTS.md.XXXXXX")" || exit 1
+  chmod 0644 "$tmp" || exit 1
+  { cat "$pointer_tpl" && { [ -z "${2:-}" ] || { printf '\n' && cat "$2"; }; }; } > "$tmp" && mv "$tmp" "$1" \
+    || { echo "adopt: failed to write the pointer to $1" >&2; exit 1; }
+}
+
 git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 \
   || echo "adopt: warning: $TARGET is not a git repo (adopting at filesystem level anyway)" >&2
 
-# Resolve a source AGENTS.md: the kit repo (dev) first, then the install.
+did=0
+note() { echo "adopt: would $*"; }
+
+# --single-source resolution -- runs before any artifact writes below, and either leaves
+# AGENTS.md + CLAUDE.md in a consistent single-source shape or exits 1 having written nothing.
+if [ "$SINGLE" -eq 1 ]; then
+  claude_exists=0; [ -f "$claude" ] && claude_exists=1
+  agents_exists=0; [ -f "$agents" ] && agents_exists=1
+  if [ "$claude_exists" -eq 1 ] && [ "$agents_exists" -eq 0 ]; then
+    # The common case: fold the existing CLAUDE.md into AGENTS.md, leave a one-line pointer.
+    if [ "$DRY" -eq 1 ]; then
+      note "git mv CLAUDE.md -> AGENTS.md and replace CLAUDE.md with a one-line @AGENTS.md import"
+    else
+      # git mv needs CLAUDE.md tracked; fall back to a plain mv for an untracked file or a
+      # non-git target (the WARNING above already covered the latter).
+      notes="$(mktemp)"; cp "$claude" "$notes" || exit 1
+      if ! git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 \
+        || ! git -C "$TARGET" mv CLAUDE.md AGENTS.md 2>/dev/null; then
+        mv "$claude" "$agents"
+      fi
+      # AGENTS.md becomes the pointer plus the folded repo notes.
+      write_pointer "$agents" "$notes"; rm -f "$notes"
+      printf '@AGENTS.md\n' > "$claude"
+      did=1
+    fi
+  elif [ "$claude_exists" -eq 1 ] && [ "$agents_exists" -eq 1 ]; then
+    if [ "$(cat "$claude" 2>/dev/null)" = "@AGENTS.md" ]; then
+      echo "adopt: already single-source: $TARGET"
+    else
+      echo "adopt: --single-source refuses: $claude and $agents both exist and differ; merge them by hand" >&2
+      exit 1
+    fi
+  elif [ "$claude_exists" -eq 0 ] && [ "$agents_exists" -eq 1 ]; then
+    # AGENTS.md only: already the single source, just missing the CLAUDE.md pointer.
+    if [ "$DRY" -eq 1 ]; then note "write CLAUDE.md as a one-line @AGENTS.md import"; else
+      printf '@AGENTS.md\n' > "$claude"; did=1
+    fi
+  else
+    # Neither exists: the pointer is the single source, CLAUDE.md the one-line import.
+    if [ "$DRY" -eq 1 ]; then note "write AGENTS.md (pointer) and CLAUDE.md as a one-line @AGENTS.md import"; else
+      write_pointer "$agents"; printf '@AGENTS.md\n' > "$claude"; did=1
+    fi
+  fi
+fi
+
+# The full kit contract, only read to measure drift of an edited old copy: the kit repo (dev)
+# first, then the install. Its absence is not an error.
 src_agents=""
 for c in "$SRC_ROOT/AGENTS.md" "$KIT_ROOT/AGENTS.md"; do
   [ -f "$c" ] && { src_agents="$c"; break; }
 done
-[ -n "$src_agents" ] || { echo "adopt: no source AGENTS.md (looked in $SRC_ROOT, $KIT_ROOT)" >&2; exit 1; }
 
 workflow_block() {
   cat <<EOF
@@ -103,22 +224,56 @@ phase boundary. The gate machinery (gate-ledger, ship-gate) parses that copy, no
 EOF
 }
 
+# claude_block $1: pass "self" when block_target IS AGENTS.md (--single-source) to drop the
+# @AGENTS.md import line -- AGENTS.md importing itself would be circular. Any other value (the
+# normal case, writing into CLAUDE.md) keeps the import.
 claude_block() {
   printf '%s\n' "$START"
   printf '## Operating layer (dwarves-kit)\n\n'
-  printf '@AGENTS.md\n\n'
+  [ "${1:-}" = "self" ] || printf '@AGENTS.md\n\n'
   printf 'Before touching code, classify the lane: `bash %s/bin/classify lane classify "<task>"`.\n' "$KIT_REF"
   printf 'A full-lane change records its gates via `%s/bin/gate ledger` or the ship-gate blocks the push.\n' "$KIT_REF"
   printf '%s\n' "$END"
 }
 
-did=0
-note() { echo "adopt: would $*"; }
+sha256_of() { if command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1"; else sha256sum < "$1"; fi | cut -d' ' -f1; }
+diff_lines() { diff "$1" "$2" | grep -c '^[<>]'; }
 
-# 1. AGENTS.md -- the operate-contract. NEVER overwritten (even on --refresh).
-if [ ! -f "$agents" ]; then
-  if [ "$DRY" -eq 1 ]; then note "create AGENTS.md (from $src_agents)"; else cp "$src_agents" "$agents"; fi
+# 1. AGENTS.md -- a small pointer (lib/adopt/AGENTS.pointer.md). Decided by hash, and every
+# unsure branch leaves the file alone: a local file is never rewritten, merged or deleted. Only
+# an unmodified old kit copy (hash in agents-known.sha256) is replaced, and only on
+# --refresh --swap-agents. --single-source skips this step: AGENTS.md is the folded CLAUDE.md.
+if [ "$SINGLE" -eq 1 ]; then :
+elif [ ! -f "$agents" ]; then
+  if [ "$DRY" -eq 1 ]; then note "create AGENTS.md (pointer)"; else write_pointer "$agents"; fi
   did=1
+else
+  have="$(sha256_of "$agents")"
+  if [ "$have" = "$(sha256_of "$pointer_tpl")" ]; then :
+  elif grep -q "^$have " "$known_list" 2>/dev/null; then
+    if [ "$SWAP" -eq 1 ]; then
+      if [ "$DRY" -eq 1 ]; then note "swap AGENTS.md (known old kit copy) for the pointer"; else
+        write_pointer "$agents"; echo "adopt: swapped AGENTS.md (known old kit copy) for the pointer"
+      fi
+      did=1
+    else
+      echo "adopt: AGENTS.md: old kit copy, run --refresh --swap-agents to replace"
+    fi
+  else
+    # A CRLF or BOM old copy still matches its first line (and is still left alone).
+    first_line="$(head -n 1 "$agents" | sed "1s/^$(printf '\357\273\277')//" | tr -d '\r')"
+    case "$first_line" in
+      "<!-- kit:agents-pointer"*)
+        echo "adopt: AGENTS.md differs from the pointer by $(diff_lines "$pointer_tpl" "$agents") lines (left alone)";;
+      "# AGENTS.md: the operating layer")
+        if [ -n "$src_agents" ]; then
+          echo "adopt: AGENTS.md differs from the old kit contract by $(diff_lines "$src_agents" "$agents") lines (left alone)"
+        else
+          echo "adopt: AGENTS.md differs from the old kit contract (left alone; installed contract not readable)"
+        fi;;
+      *) echo "adopt: AGENTS.md is not a kit file, $(grep -c '' "$agents") lines (left alone)";;
+    esac
+  fi
 fi
 
 # 2. WORKFLOW.md pointer -- create if absent; --refresh overwrites to current. Write atomically
@@ -130,31 +285,37 @@ if [ ! -f "$workflow" ] || { [ "$REFRESH" -eq 1 ] && ! cmp -s <(workflow_block) 
   did=1
 fi
 
-# 3. CLAUDE.md loader (@AGENTS.md import) -- append once; --refresh replaces the managed block.
-if [ ! -f "$claude" ] || ! grep -qxF "$START" "$claude" 2>/dev/null; then
-  if [ "$DRY" -eq 1 ]; then note "append the CLAUDE.md @AGENTS.md loader block"; else
-    tmp="$(mktemp)"; { [ -f "$claude" ] && cat "$claude"; printf '\n'; claude_block; } > "$tmp"; mv "$tmp" "$claude"
+# 3. Operate-contract block -- append once; --refresh replaces the managed block. Normal mode
+# writes it into CLAUDE.md as an @AGENTS.md import; --single-source writes it directly into
+# AGENTS.md (block_target), and the one-line CLAUDE.md pointer is left alone.
+block_mode=""; [ "$SINGLE" -eq 1 ] && block_mode="self"
+pointer_is_block=0
+[ "$SINGLE" -eq 1 ] && head -n 1 "$agents" 2>/dev/null | grep -q '^<!-- kit:agents-pointer' && pointer_is_block=1
+if [ ! -f "$block_target" ] || ! grep -qxF "$START" "$block_target" 2>/dev/null; then
+  if [ "$pointer_is_block" -eq 1 ]; then :   # the pointer already carries the rules; no block
+  elif [ "$DRY" -eq 1 ]; then note "append the operate-contract block to $block_target"; else
+    tmp="$(mktemp)"; { [ -f "$block_target" ] && cat "$block_target"; printf '\n'; claude_block "$block_mode"; } > "$tmp"; mv "$tmp" "$block_target"
   fi
-  did=1
+  [ "$pointer_is_block" -eq 1 ] || did=1
 elif [ "$REFRESH" -eq 1 ]; then
   # Refuse to refresh a block with a START but no END: the awk strip would drop everything from
   # START to EOF and mv would install the truncated file (silent data loss; review CRITICAL #1).
   # This is exactly the legacy single-sentinel shape, so the operator migrates it by hand.
-  if ! grep -qxF "$END" "$claude" 2>/dev/null; then
-    echo "adopt: $claude has '$START' but no '$END' line; refusing --refresh (would truncate)." >&2
+  if ! grep -qxF "$END" "$block_target" 2>/dev/null; then
+    echo "adopt: $block_target has '$START' but no '$END' line; refusing --refresh (would truncate)." >&2
     echo "adopt: add an '$END' line after the managed block, or delete the block, then re-run." >&2
     exit 1
   fi
-  if [ "$DRY" -eq 1 ]; then note "refresh the CLAUDE.md loader block"; did=1; else
+  if [ "$DRY" -eq 1 ]; then note "refresh the operate-contract block in $block_target"; did=1; else
     tmp="$(mktemp)"
     # END{if(drop)exit 3}: belt-and-suspenders against an unterminated block slipping past the
     # guard above; the `|| exit` stops us from mv-ing a truncated file when awk bails.
     awk -v s="$START" -v e="$END" '
       $0==s{drop=1; next} drop&&$0==e{drop=0; next} !drop{print}
-      END{if(drop) exit 3}' "$claude" > "$tmp" \
-      || { echo "adopt: failed to strip the managed block from $claude (unterminated?)" >&2; exit 1; }
-    claude_block >> "$tmp"
-    if cmp -s "$tmp" "$claude"; then rm -f "$tmp"; else mv "$tmp" "$claude"; did=1; fi
+      END{if(drop) exit 3}' "$block_target" > "$tmp" \
+      || { echo "adopt: failed to strip the managed block from $block_target (unterminated?)" >&2; exit 1; }
+    claude_block "$block_mode" >> "$tmp"
+    if cmp -s "$tmp" "$block_target"; then rm -f "$tmp"; else mv "$tmp" "$block_target"; did=1; fi
   fi
 fi
 
@@ -173,14 +334,9 @@ EOF
   did=1
 fi
 
-# --- SPEC-192 (goal 06): close the per-project override loop -----------------------------
-
-# Resolve the kit-root kit.toml (dev checkout first, then the install) -- same lookup shape
-# as src_agents above.
-kit_root_toml=""
-for c in "$SRC_ROOT/kit.toml" "$KIT_ROOT/kit.toml"; do
-  [ -f "$c" ] && { kit_root_toml="$c"; break; }
-done
+# --- Close the per-project override loop (goal 06) ---------------------------------------
+# kit_root_toml and the config resolver are already loaded up front (needed for the
+# single_source knob before this point too).
 
 # module -> its hook script basenames (space-separated; empty = hookless -- queue, stats,
 # quiz_gate, weekend_batch, bridge are commands/skills with no hook to gate). Kept in sync
@@ -198,16 +354,7 @@ kit_module_hooks() {
 
 KIT_KNOWN_MODULES="board session advisor cosmetic queue stats quiz_gate weekend_batch bridge"
 
-# Load the config resolver in a function scope so its own `${1:-}` selftest check (see
-# lib/config/kit-config.sh) never sees adopt.sh's own positional parameters (TARGET etc).
-_kit_load_config_resolver() {
-  # shellcheck source=lib/config/kit-config.sh
-  source "$SELF_DIR/config/kit-config.sh"
-}
-RESOLVER_OK=1
-_kit_load_config_resolver 2>/dev/null || RESOLVER_OK=0
-
-# 5. Per-project .kit.toml -- an OPT-IN starter (SPEC-192). Created only if absent; a
+# 5. Per-project .kit.toml -- an OPT-IN starter. Created only if absent; a
 # project's own config is NEVER overwritten by adopt, fresh or --refresh (same invariant as
 # AGENTS.md / the proof marker). --with (first run only) seeds the named modules `true`;
 # every other key seeds the kit-root default it would inherit anyway -- writing the line
@@ -221,12 +368,13 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
       [ -n "$WITH_ARG" ] && with_norm=" $(echo "$WITH_ARG" | tr ',' ' ' | xargs) "
       tmp="$(mktemp)"
       {
-        echo "# .kit.toml -- this PROJECT's override of the kit-root defaults (SPEC-192)."
+        echo "# .kit.toml -- this PROJECT's override of the kit-root defaults."
         echo "# Only the keys you set here matter; every key you omit inherits the kit-root"
         echo "# default at $KIT_REF/kit.toml (lib/config/kit-config.sh: project keys WIN)."
         echo "# Re-run \`bash $KIT_REF/lib/adopt.sh --refresh <this repo>\` (or /kit:adopt) after"
         echo "# editing [modules] to re-wire this project's .claude/settings.json to match --"
-        echo "# adopt reads this file at adopt time; no hook reads it at hook-fire time."
+        echo "# adopt reads [modules] at adopt time. [gate] is read when a hook fires: set a key to"
+        echo "# true, commit, and that quality gate is on for this project (false keeps it off)."
         echo ""
         echo "[modules]"
         for m in $KIT_KNOWN_MODULES; do
@@ -238,6 +386,22 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
           fi
           echo "$m = $v"
         done
+        echo ""
+        echo "[gate]   # quality gates, OPT-IN except board_row_gate (on by default). true turns one on for this"
+        echo "         # repo, false keeps it off (a false counts once this file is committed). The values"
+        echo "         # below are what resolved at adopt time (operator ~/.config/dwarves-kit/kit.toml, else the"
+        echo "         # kit default false); delete a line to follow the operator setting again. Detail: the"
+        echo "         # installed kit's lib/gate/README.md, 'Turning a gate on'. Safety gates have no key."
+        echo "         #   proof_of_done      ship-gate: a load-bearing diff needs a proof-of-done record"
+        echo "         #   lane_gates         ship-gate: the lane x phase required gates + the no-Lane refusal"
+        echo "         #   understanding_gate Stop hook: blocks a stop that rationalizes unfinished work"
+        echo "         #   commit_format      commit-subject lint (conventional type, <=72 chars)"
+        echo "         #   board_row_gate     a commit adding a new board row needs a board-row-ok: line"
+        for g in $(bash "$SELF_DIR/gate/gate-policy.sh" keys 2>/dev/null); do
+          KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
+            v="$(kit_config_get "gate.$g" "false")"
+          echo "$g = $v"
+        done
       } > "$tmp"
       mv "$tmp" "$dotkit"
     fi
@@ -247,7 +411,7 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
   fi
 fi
 
-# 6. Per-project hook-module wiring into <target>/.claude/settings.json (SPEC-192). Runs on
+# 6. Per-project hook-module wiring into <target>/.claude/settings.json. Runs on
 # EVERY adopt invocation (fresh or --refresh), reading this project's CURRENT .kit.toml (project
 # override, else the kit-root default -- the resolver from goal 01), so a hand-edited .kit.toml
 # is picked up the next time adopt runs. Never on hook-fire (Not: runtime per-call module
@@ -282,8 +446,10 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/nu
     if [ "$DRY" -eq 1 ]; then
       note "wire $project_settings for modules:${enabled_list:-<none>} (hooks:${wired_hook_names:-none})"
     else
+      # Whole kit command strings, not hook basenames: a rewrite that keeps the same hooks but
+      # changes how they are invoked (the anchor-root.sh prefix) is still a change to report.
       before_wired=""
-      [ -f "$project_settings" ] && before_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -oE 'dwarves-kit/hooks/[A-Za-z0-9._-]+\.sh' | sort -u)"
+      [ -f "$project_settings" ] && before_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -F 'dwarves-kit/hooks/' | sort -u)"
 
       filtered="$(mktemp)"
       if [ -n "$hook_re" ]; then
@@ -336,9 +502,53 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/nu
       rm -f "$filtered"
 
       after_wired=""
-      [ -f "$project_settings" ] && after_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -oE 'dwarves-kit/hooks/[A-Za-z0-9._-]+\.sh' | sort -u)"
+      [ -f "$project_settings" ] && after_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -F 'dwarves-kit/hooks/' | sort -u)"
       [ "$before_wired" != "$after_wired" ] && did=1
       echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}"
+    fi
+  fi
+fi
+
+# 6b. Output style. `[output] style` resolves project > operator > kit-root. A set
+# value is written on EVERY adopt run (that is what makes it reconfigurable); the harness's
+# own settings.local.json (what /output-style writes) outranks the project file, so a
+# person's pick still wins on their machine. An empty value never touches settings.json
+# and never removes a style file: handing control back is the operator's edit, not ours.
+if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/null 2>&1; then
+  KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
+    style_name="$(kit_config_get "output.style" "")"
+  case "$style_name" in
+    */*|*..*) echo "adopt: warning: output.style '$style_name' is not a bare name; ignored" >&2; style_name="" ;;
+  esac
+  if [ -n "$style_name" ]; then
+    style_src=""
+    for c in "$SRC_ROOT/output-styles/$style_name.md" "$KIT_ROOT/output-styles/$style_name.md"; do
+      [ -f "$c" ] && { style_src="$c"; break; }
+    done
+    style_dst="$TARGET/.claude/output-styles/$style_name.md"
+    if [ "$DRY" -eq 1 ]; then
+      note "set outputStyle=$style_name in $project_settings$([ -n "$style_src" ] && echo " and copy $style_src -> $style_dst")"
+    else
+      if [ -n "$style_src" ] && ! cmp -s "$style_src" "$style_dst" 2>/dev/null; then
+        mkdir -p "$(dirname "$style_dst")"
+        cp "$style_src" "$style_dst"
+        did=1
+      fi
+      existing_style=""
+      [ -f "$project_settings" ] && existing_style="$(jq -r '.outputStyle // ""' "$project_settings" 2>/dev/null)"
+      if [ "$existing_style" != "$style_name" ]; then
+        mkdir -p "$(dirname "$project_settings")"
+        existing_json='{}'
+        [ -f "$project_settings" ] && existing_json="$(cat "$project_settings")"
+        merged="$(jq -S --arg s "$style_name" '.outputStyle = $s' <<<"$existing_json" 2>/dev/null)"
+        if [ -n "$merged" ]; then
+          printf '%s\n' "$merged" > "$project_settings"
+          did=1
+        else
+          echo "adopt: warning: could not set outputStyle in $project_settings; left untouched" >&2
+        fi
+      fi
+      echo "adopt: output style for $TARGET -> $style_name$([ -z "$style_src" ] && echo ' (not kit-shipped; key only)')"
     fi
   fi
 fi

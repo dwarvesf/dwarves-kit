@@ -11,6 +11,16 @@
 #        on its original branch, working tree clean, untouched
 #   AC4  the commit body carries `actor=hermes`
 #   AC5  snapshot refresh updates ONLY `hermes_status`; `row_hash` passes through UNCHANGED
+#   AC6  a card still sitting in the column the mirror created it in produces ZERO changes (the
+#        snapshot's recorded `hermes_status` is an INTENT, not an observation); a card that really
+#        moved still produces exactly one
+#   AC7  a card a human moved to `blocked` produces ZERO changes and one named skip (blocked has no
+#        git counterpart and is never written back as `parked`); a card moved to a mapped column
+#        still produces exactly one
+#   AC8  a card whose `done` state the MIRROR itself produced (its completion result carries the
+#        `board-mirror:` marker) produces ZERO changes and one named skip -- it is the
+#        disappeared-row path reporting back, not a human finishing work; a card a human marked
+#        done still produces exactly one
 #
 #   NC1  hash mismatch (git row changed since mirror) -> edit SKIPPED + reported; file untouched
 #   NC2  illegal target status (not a backlog.sh state) -> rejected with reason; file untouched
@@ -93,6 +103,24 @@ echo "$*" >> "${STUB_CALL_LOG:?STUB_CALL_LOG unset}"
 if [ "$1" = "kanban" ] && [ "$3" = "fixTrading" ]; then
   echo "FATAL TEST INVARIANT VIOLATION: fixTrading board queried" >&2
   exit 9
+fi
+if [ "$1" = "kanban" ] && [ "$4" = "show" ]; then
+  # `show <id> --json`: the created-event column comes from STUB_SHOW_MAP ("<id><TAB><status>"
+  # lines); the completion result text comes from STUB_RESULT_MAP ("<id><TAB><result>" lines) and
+  # lands where the real CLI puts it -- `task.result` verbatim, plus the first line on the
+  # `completed` event's payload.summary. An id absent from BOTH maps (or no maps at all) answers
+  # `{}` -- the real-world "hermes cannot tell us where this card was created" case the writeback
+  # must degrade gracefully on.
+  cs="$(awk -v i="$5" '$1==i{print $2; exit}' "${STUB_SHOW_MAP:-/dev/null}" 2>/dev/null)"
+  rs="$(awk -F'\t' -v i="$5" '$1==i{print $2; exit}' "${STUB_RESULT_MAP:-/dev/null}" 2>/dev/null)"
+  if [ -z "$cs" ] && [ -z "$rs" ]; then echo '{}'; exit 0; fi
+  jq -nc --arg cs "$cs" --arg rs "$rs" '{
+    task: {result: (if $rs == "" then null else $rs end)},
+    events: (
+      (if $cs == "" then [] else [{kind:"created", payload:{status:$cs}}] end)
+      + (if $rs == "" then [] else [{kind:"completed", payload:{result_len:($rs|length), summary:$rs}}] end)
+    )}'
+  exit 0
 fi
 if [ "$1" = "kanban" ] && [ "$4" = "list" ]; then
   cat "${STUB_LIST_JSON:?STUB_LIST_JSON unset}"
@@ -183,8 +211,89 @@ assert "ID-003's changeset entry: parked -> shipped" \
   "$(printf '%s\n' "$DIFF1" | jq -e 'select(.origin=="fixR:ID-003") | .current_status=="parked" and .target_status=="shipped"' >/dev/null 2>&1 && echo 0 || echo 1)"
 assert "ID-002 (no Hermes-side move) never appears in the changeset" \
   "$({ trap '' PIPE; printf '%s\n' "$DIFF1" 2>/dev/null || :; } | grep -q 'ID-002' && echo 1 || echo 0)"
-assert "only ONE hermes call made (batched list, not per-row)" \
-  "$([ "$(wc -l < "$CALLS" | tr -d ' ')" -eq 1 ] && echo 0 || echo 1)"
+assert "the board list is ONE batched call, and the only per-row calls are the create-state 'show' probes on the 2 candidates" \
+  "$([ "$(grep -c ' list ' "$CALLS")" -eq 1 ] && [ "$(grep -c ' show ' "$CALLS")" -eq 2 ] && echo 0 || echo 1)"
+
+echo ""
+echo "=== AC6: a card still in its mirror-created column writes back NOTHING; a moved card still does ==="
+# The regression the first live dry-run produced: the mirror's CHANGE op only posts a comment, so
+# the snapshot records an INTENDED column the card never reached. ID-001 is such a row here: its
+# snapshot says 'triage', it sits in 'ready', and 'ready' is exactly where the mirror created it,
+# so nobody moved it and git must not be walked backwards. ID-003 really did move (created
+# 'blocked', now 'done') and must still produce its one change.
+SHOWMAP="$TMPDIR_T/showmap.tsv"
+printf '%s\tready\n%s\tblocked\n' "$ID001" "$ID003" > "$SHOWMAP"
+: > "$CALLS"
+DIFF_CS="$(STUB_CALL_LOG="$CALLS" STUB_LIST_JSON="$LIST1" STUB_SHOW_MAP="$SHOWMAP" HERMES_BIN="$STUB" \
+  bash "$BOARD_WRITEBACK" diff --registry "$REGISTRY" --snapshot "$SNAP" 2>"$TMPDIR_T/diff-cs.err")"
+assert "AC6: exactly ONE changeset entry (the moved card only)" \
+  "$([ "$(printf '%s\n' "$DIFF_CS" | grep -c .)" -eq 1 ] && echo 0 || echo 1)"
+assert "AC6: the card in its create column (ID-001) produces ZERO changeset entries" \
+  "$({ trap '' PIPE; printf '%s\n' "$DIFF_CS" 2>/dev/null || :; } | grep -q 'ID-001' && echo 1 || echo 0)"
+assert "AC6: the create-state skip is reported by name, with the column" \
+  "$(grep -q "fixR:ID-001.*mirror-created column 'ready'" "$TMPDIR_T/diff-cs.err" && echo 0 || echo 1)"
+assert "AC6: the MOVED card (ID-003, created 'blocked', now 'done') still writes back parked -> shipped" \
+  "$(printf '%s\n' "$DIFF_CS" | jq -e 'select(.origin=="fixR:ID-003") | .current_status=="parked" and .target_status=="shipped"' >/dev/null 2>&1 && echo 0 || echo 1)"
+assert "AC6: the summary counts the create-state row as skipped, not as a change" \
+  "$(grep -q 'writeback: 1 change(s), 1 skipped' "$TMPDIR_T/diff-cs.err" && echo 0 || echo 1)"
+
+echo ""
+echo "=== AC7: a card moved to 'blocked' writes back NOTHING; a card moved to a mapped column still does ==="
+# `blocked` has no git counterpart: it says someone cannot proceed, while `parked` says deferred
+# until a trigger and drops the row out of `board next`. ID-001 was created in 'triage' and a human
+# moved it to 'blocked', so it is a REAL move that must still be refused. ID-003 moved to 'done'
+# and must still write back.
+LIST_BLK="$TMPDIR_T/list-blocked.json"
+jq -nc --arg i1 "$ID001" --arg i2 "$ID002" --arg i3 "$ID003" \
+  '[{id:$i1,status:"blocked",title:"Do the thing"},{id:$i2,status:"ready",title:"Claimed thing"},{id:$i3,status:"done",title:"Parked thing"}]' > "$LIST_BLK"
+SHOWMAP_BLK="$TMPDIR_T/showmap-blocked.tsv"
+printf '%s\ttriage\n%s\tblocked\n' "$ID001" "$ID003" > "$SHOWMAP_BLK"
+: > "$CALLS"
+DIFF_BLK="$(STUB_CALL_LOG="$CALLS" STUB_LIST_JSON="$LIST_BLK" STUB_SHOW_MAP="$SHOWMAP_BLK" HERMES_BIN="$STUB" \
+  bash "$BOARD_WRITEBACK" diff --registry "$REGISTRY" --snapshot "$SNAP" 2>"$TMPDIR_T/diff-blk.err")"
+assert "AC7: exactly ONE changeset entry (the card moved to a mapped column only)" \
+  "$([ "$(printf '%s\n' "$DIFF_BLK" | grep -c .)" -eq 1 ] && echo 0 || echo 1)"
+assert "AC7: the blocked card (ID-001) produces ZERO changeset entries" \
+  "$({ trap '' PIPE; printf '%s\n' "$DIFF_BLK" 2>/dev/null || :; } | grep -q 'ID-001' && echo 1 || echo 0)"
+assert "AC7: no row is ever written back to 'parked' from a blocked card" \
+  "$({ trap '' PIPE; printf '%s\n' "$DIFF_BLK" 2>/dev/null || :; } | grep -q '"target_status":"parked"' && echo 1 || echo 0)"
+assert "AC7: the blocked skip is reported by name" \
+  "$(grep -q "fixR:ID-001.*'blocked'.*no git counterpart" "$TMPDIR_T/diff-blk.err" && echo 0 || echo 1)"
+assert "AC7: the card moved to a mapped column (ID-003) still writes back parked -> shipped" \
+  "$(printf '%s\n' "$DIFF_BLK" | jq -e 'select(.origin=="fixR:ID-003") | .current_status=="parked" and .target_status=="shipped"' >/dev/null 2>&1 && echo 0 || echo 1)"
+assert "AC7: the summary counts the blocked row as skipped, not as a change" \
+  "$(grep -q 'writeback: 1 change(s), 1 skipped' "$TMPDIR_T/diff-blk.err" && echo 0 || echo 1)"
+
+echo ""
+echo "=== AC8: a card the MIRROR itself completed writes back NOTHING; a human-completed card still does ==="
+# The third phantom class from the live dry-run: the mirror's own COMPLETE op got there first
+# (`kanban complete --result "board-mirror: origin removed from <repo> board"` -- a stale feed
+# made the git row look gone), and a later re-create upsert left the snapshot pointing at the
+# done card with an intended column. live=done vs snapshot=<intent> LOOKS like a human finishing
+# the work, but the card's own result names the mirror as the actor. ID-001 (snap 'triage') and
+# ID-003 (snap 'blocked') carry the mirror's marker -> SKIPPED. ID-002 (snap 'ready') carries a
+# human result -> its claimed row really does ship.
+LIST_MT="$TMPDIR_T/list-mirror-terminal.json"
+jq -nc --arg i1 "$ID001" --arg i2 "$ID002" --arg i3 "$ID003" \
+  '[{id:$i1,status:"done",title:"Do the thing"},{id:$i2,status:"done",title:"Claimed thing"},{id:$i3,status:"done",title:"Parked thing"}]' > "$LIST_MT"
+SHOWMAP_MT="$TMPDIR_T/showmap-mt.tsv"
+printf '%s\ttriage\n%s\tready\n%s\tblocked\n' "$ID001" "$ID002" "$ID003" > "$SHOWMAP_MT"
+RESULTMAP_MT="$TMPDIR_T/resultmap-mt.tsv"
+printf '%s\tboard-mirror: origin removed from fixR board\n%s\tfinished by the human reviewer\n%s\tboard-mirror: origin removed from fixR board\n' \
+  "$ID001" "$ID002" "$ID003" > "$RESULTMAP_MT"
+: > "$CALLS"
+DIFF_MT="$(STUB_CALL_LOG="$CALLS" STUB_LIST_JSON="$LIST_MT" STUB_SHOW_MAP="$SHOWMAP_MT" STUB_RESULT_MAP="$RESULTMAP_MT" HERMES_BIN="$STUB" \
+  bash "$BOARD_WRITEBACK" diff --registry "$REGISTRY" --snapshot "$SNAP" 2>"$TMPDIR_T/diff-mt.err")"
+assert "AC8: exactly ONE changeset entry (the human-completed card only)" \
+  "$([ "$(printf '%s\n' "$DIFF_MT" | grep -c .)" -eq 1 ] && echo 0 || echo 1)"
+assert "AC8: the mirror-completed cards (ID-001, ID-003) produce ZERO changeset entries" \
+  "$({ trap '' PIPE; printf '%s\n' "$DIFF_MT" 2>/dev/null || :; } | grep -qE 'ID-001|ID-003' && echo 1 || echo 0)"
+assert "AC8: the mirror-terminal skip is reported by name for BOTH mirror-completed cards" \
+  "$(grep -q "fixR:ID-001.*'done' state is mirror-originated" "$TMPDIR_T/diff-mt.err" && grep -q "fixR:ID-003.*'done' state is mirror-originated" "$TMPDIR_T/diff-mt.err" && echo 0 || echo 1)"
+assert "AC8: the human-completed card (ID-002) still writes back claimed -> shipped" \
+  "$(printf '%s\n' "$DIFF_MT" | jq -e 'select(.origin=="fixR:ID-002") | .current_status=="claimed" and .target_status=="shipped"' >/dev/null 2>&1 && echo 0 || echo 1)"
+assert "AC8: the summary counts the two mirror-completed rows as skipped, not as changes" \
+  "$(grep -q 'writeback: 1 change(s), 2 skipped' "$TMPDIR_T/diff-mt.err" && echo 0 || echo 1)"
 
 echo ""
 echo "=== AC3/AC4/RT: apply builds an isolated worktree; caller checkout untouched; actor=hermes ==="
@@ -245,14 +354,16 @@ echo ""
 echo "=== NC1: hash mismatch (git row changed since mirror) -> SKIPPED + reported; file untouched ==="
 # ID-002's item text changes on git (a real, independent edit) WITHOUT re-mirroring; its snapshot
 # row_hash now stales relative to the current extraction. Also craft a Hermes-side move for it so
-# there IS something writeback would otherwise apply.
+# there IS something writeback would otherwise apply. The move must land on a MAPPED column
+# ('done'), not 'blocked': the blocked rule skips earlier than the hash check, so a blocked mover
+# would prove nothing about row_hash here.
 sed -i.bak 's/| Claimed thing | notes2 | claimed |/| Claimed thing EDITED | notes2 | claimed |/' "$FIXR/_meta/BACKLOG.md"
 rm -f "$FIXR/_meta/BACKLOG.md.bak"
 git -C "$FIXR" add -A && git -C "$FIXR" commit -q -m "test(fixture): edit ID-002 item text without re-mirroring"
 NC1_CONTENT_BEFORE="$(git -C "$FIXR" show "$DEFAULT_BRANCH":_meta/BACKLOG.md)"
 LIST_NC1="$TMPDIR_T/list-nc1.json"
 jq -nc --arg i1 "$ID001" --arg i2 "$ID002" --arg i3 "$ID003" \
-  '[{id:$i1,status:"ready",title:"x"},{id:$i2,status:"blocked",title:"x"},{id:$i3,status:"done",title:"x"}]' > "$LIST_NC1"
+  '[{id:$i1,status:"ready",title:"x"},{id:$i2,status:"done",title:"x"},{id:$i3,status:"done",title:"x"}]' > "$LIST_NC1"
 : > "$CALLS"
 NC1_ERR="$(STUB_CALL_LOG="$CALLS" STUB_LIST_JSON="$LIST_NC1" HERMES_BIN="$STUB" bash "$BOARD_WRITEBACK" diff --registry "$REGISTRY" --snapshot "$SNAP" 2>&1 >/dev/null)"
 assert "NC1: ID-002's hash-mismatch skip is reported" "$({ trap '' PIPE; printf '%s\n' "$NC1_ERR" 2>/dev/null || :; } | grep -q 'fixR:ID-002.*row_hash mismatch' && echo 0 || echo 1)"

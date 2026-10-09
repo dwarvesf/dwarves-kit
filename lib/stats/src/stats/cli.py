@@ -9,7 +9,7 @@ from pathlib import Path
 
 import typer
 
-from . import anomalies as anomalies_mod, materialize, memory_lens as memory_lens_mod, render as render_mod
+from . import anomalies as anomalies_mod, ceremony as ceremony_mod, materialize, memory_lens as memory_lens_mod, render as render_mod
 
 app = typer.Typer(
     add_completion=False,
@@ -52,7 +52,7 @@ _FMT = typer.Option(True, "--json/--table", help="output format (json is the def
 @app.command()
 def rebuild():
     """Diagnostic: materialize the lens in-memory and print each table's row count.
-    Persists NOTHING (SPEC-182: stats is a stateless projection; there is no cache to
+    Persists NOTHING (stats is a stateless projection; there is no cache to
     rebuild). A 'what would I see over the current log' probe."""
     counts = materialize.rebuild()
     typer.echo(json.dumps(counts, indent=2))
@@ -130,7 +130,7 @@ def render(
         typer.echo(f"error: {e}", err=True)
         raise typer.Exit(3)
 
-    # The ONE data object both surfaces render from (SPEC-128 single-data-path NC):
+    # The ONE data object both surfaces render from (single-data-path NC):
     # same coercion `_emit`'s --json already uses, built once, passed to one formatter.
     row_dicts = [{c: _jsonable(v) for c, v in zip(cols, r)} for r in rows]
     surface_title = title or (name if name else "ledger query")
@@ -249,14 +249,14 @@ def defect_correlation(
     window_days: int = typer.Option(
         30, "--window-days",
         help="a later fix() commit counts as fix-followed only within this many days of the "
-        "rid's first git mention (the coarser join's anchor; see SPEC-132)",
+        "rid's first git mention (the coarser join's anchor;)",
     ),
     as_json: bool = _FMT,
 ):
     """Retrospective control arm (zero new runs): for each SHIPPED `kit_gates` rid (gate='ship',
     outcome ran/override), bridge it to git history by rid-substring match against a commit
     subject (kit_gates carries no per-file/repo column in v1, so this is the documented coarser
-    join, SPEC-132 DEC-001) to find its earliest mentioning commit's OWN files, then check
+    join) to find its earliest mentioning commit's OWN files, then check
     whether a LATER fix()-typed commit (within --window-days) touches any of those same files.
     Labeled 'fix-followed', never 'gate-failed': this is correlation, not proof of causation.
     Read-only, same `materialize.query()` path every other command uses."""
@@ -298,14 +298,13 @@ def defect_correlation(
 def deviation_rate(
     under_specced_min: int = typer.Option(
         3, "--under-specced-min",
-        help="n_deviations at or above this count classifies UNDER-SPECCED (named tunable, "
-        "SPEC-133)",
+        help="n_deviations at or above this count classifies UNDER-SPECCED (named tunable)",
     ),
     window_days: int = typer.Option(
         30, "--window-days",
         help="a later fix() commit counts toward SUSPECT only within this many days of the "
         "slug's first git mention (same bridge-anchor semantics as defect-correlation's "
-        "--window-days; see SPEC-133 DEC-001)",
+        "--window-days)",
     ),
     as_json: bool = _FMT,
 ):
@@ -316,7 +315,7 @@ def deviation_rate(
     deviations with no marker, or a file predating the hook's entry-header convention
     entirely). The slug-to-git bridge mirrors defect-correlation's rid-to-git bridge exactly
     (name-match once via `contains(lower(subject), lower(slug))`, then genuine file-equality
-    for the actual correlation; SPEC-133 DEC-001). Read-only, same `materialize.query()` path
+    for the actual correlation). Read-only, same `materialize.query()` path
     every other command uses."""
     sql = f"""
     WITH bridge AS (
@@ -365,7 +364,7 @@ def deviation_rate(
 def review_yield(
     min_n: int = typer.Option(
         5, "--min-n",
-        help="low-n floor (SPEC-137): a (repo, lens) row whose OWN n_rejected, OR the global "
+        help="low-n floor: a (repo, lens) row whose OWN n_rejected, OR the global "
         "raised denominator, is under this count is flagged low_n (never hidden, just labeled)",
     ),
     as_json: bool = _FMT,
@@ -375,21 +374,21 @@ def review_yield(
     re-litigate): `kit_gates` carries no lens or repo column and no findings/rejected columns
     -- `reason` is ONE opaque VARCHAR, and the `review` gate's emit is a WHOLE-REVIEW
     aggregate, never per-lens. THEREFORE this regex-extracts `findings=`/`rejected=` out of
-    `reason` itself at query time (`kit_gates`'s own parser is UNTOUCHED, SPEC-131); the raise
+    `reason` itself at query time (`kit_gates`'s own parser is UNTOUCHED); the raise
     denominator (`raised`) is summed across every `gate='review'` row, GLOBALLY, not per lens.
 
     The per-lens FP-rate is therefore a deliberate APPROXIMATION (a per-lens numerator over a
     per-run, not per-lens, denominator) -- every row carries a constant `approx=true` column
-    so this is never presented as more precise than it is (SPEC-137 DEC-002). `suppressed=`
-    (SPEC-081's confidence-gate auto-suppression) is a DIFFERENT axis from a human `rejected=`
-    decision and is NEVER added into `raised` (SPEC-137 DEC-003).
+    so this is never presented as more precise than it is. `suppressed=`
+    (the confidence-gate's auto-suppression) is a DIFFERENT axis from a human `rejected=`
+    decision and is NEVER added into `raised`.
 
-    Honest-zero (SPEC-137 DEC's failure-mode table): a repo with no rejected-findings.md file
+    Honest-zero (DEC's failure-mode table): a repo with no rejected-findings.md file
     contributes NO row, ever (never a fabricated 0-rejected row); if `rejected_findings` has
     ZERO rows overall, this returns ZERO rows (never a fabricated all-NULL row); if `raised`
     is 0, `fp_rate_approx` is NULL for every row (never 0.0). `n_rejected` can legitimately
     exceed `raised` (a numerator/denominator time-scope mismatch inherent to the
-    approximation); the resulting rate is reported exactly, never clamped (DEC-004).
+    approximation); the resulting rate is reported exactly, never clamped.
 
     Read-only: goes through the SAME `materialize.query()` path every other command uses, no
     new duckdb connection."""
@@ -429,7 +428,7 @@ def review_yield(
 
 @app.command(name="memory-sweep")
 def memory_sweep(as_json: bool = _FMT):
-    """Memory-verify sweep (SPEC-136, manual-first, no daemon): walk every memory store (repo
+    """Memory-verify sweep (manual-first, no daemon): walk every memory store (repo
     `.claude/memory/`, built-in `~/.claude/projects/*/memory/`), conservatively extract
     inline-code path/command references, test them against the LIVE environment, and emit the
     paydown table (dead refs + notes stale >180d). PROPOSE-ONLY: calls `memory_lens.scan()`
@@ -449,6 +448,35 @@ def memory_sweep(as_json: bool = _FMT):
 
 
 @app.command()
+def ceremony(
+    from_: str = typer.Option(None, "--from", help="window start (ISO 8601); default: window-days before the ledger end"),
+    to: str = typer.Option(None, "--to", help="window end (ISO 8601); default: the latest GATE timestamp"),
+    since_sha: str = typer.Option(None, "--since-sha", help="window start = this commit's committer date"),
+    as_json: bool = typer.Option(False, "--json", help="emit the summary as JSON instead of tables"),
+):
+    """Ceremony lens (READ-ONLY): gate records and subagent dispatches versus lines shipped,
+    PRs merged and problems caught, per run and per window. The share is of gate records,
+    never of tokens or time; an unrecorded value prints `?`. `--from/--to` and `--since-sha`
+    bound the window so a before and an after compare."""
+    frm, end = ceremony_mod.parse_ts(from_), ceremony_mod.parse_ts(to)
+    for flag, raw, val in (("--from", from_, frm), ("--to", to, end)):
+        if raw and val is None:
+            typer.echo(f"error: {flag} is not an ISO 8601 timestamp: {raw!r}", err=True)
+            raise typer.Exit(2)
+    if since_sha:
+        if from_:
+            typer.echo("error: --since-sha and --from both set the window start", err=True)
+            raise typer.Exit(2)
+        frm = ceremony_mod.commit_ts(since_sha)
+        if frm is None:
+            typer.echo(f"error: cannot resolve --since-sha {since_sha!r} in the git repo", err=True)
+            raise typer.Exit(2)
+    summary = ceremony_mod.from_lens(int(anomalies_mod.DEFAULTS["ceremony_window_days"]), frm, end)
+    typer.echo(json.dumps(summary, ensure_ascii=False, indent=2) if as_json
+               else ceremony_mod.render_text(summary))
+
+
+@app.command()
 def anomalies(
     threshold: list[str] = typer.Option(
         None, "--threshold",
@@ -462,10 +490,10 @@ def anomalies(
     ),
     as_json: bool = _FMT,
 ):
-    """Detect anomalies over the SG-02/03/04/05 lenses (READ-ONLY: unpaid-debt count, token-cost
+    """Detect anomalies over the lenses (READ-ONLY: unpaid-debt count, token-cost
     spike vs rolling median, gate/proof misfire-rate, implementation-notes deviation density,
     gate ceremony via caught/fix-correlation, dep-independent serial-when-parallel runs, and
-    (SPEC-135, ARMED) a per-session token-runaway check over the `sessions` table). With
+    (ARMED) a per-session token-runaway check over the `sessions` table). With
     --propose, STAGE a proposal per fired anomaly into the cc-backlog staging buffer
     (`board promote` is the human gate). This tool NEVER auto-files a board row and never mutates
     a ledger."""
@@ -496,10 +524,10 @@ def anomalies(
     _emit(cols, rows, as_json)
 
 
-# The north-star scorecard SQL (SPEC-135): sessions x kit_gates bridged the SAME way
+# The north-star scorecard SQL: sessions x kit_gates bridged the SAME way
 # defect-correlation/ceremony/serial-when-parallel already bridge rid-to-git (name-match once,
 # then a genuine shared fact thereafter), here substituting TIME containment for file equality
-# since `sessions` carries no file list (SPEC-135 DEC-002). Every "empty" branch (no shipped
+# since `sessions` carries no file list. Every "empty" branch (no shipped
 # rids, no bridged session) resolves to NULL via an explicit CASE, never a crash, never a
 # fabricated number.
 _DIGEST_SQL = """
@@ -518,7 +546,7 @@ bridge AS (
     -- A shipped rid can fall inside MORE THAN ONE session's [first_ts, last_ts] window at once
     -- (parallel worktrees/subagents run concurrent sessions -- the NORM in this repo, not an
     -- edge case). Attributing an outcome's cost to ALL overlapping sessions double-counts the
-    -- headline metric (a `kit:code-reviewer` MAJOR finding, SPEC-135 DEC-010). Pick exactly ONE
+    -- headline metric (a `kit:code-reviewer` MAJOR finding). Pick exactly ONE
     -- session per rid -- the CLOSEST-PRECEDING one (greatest `first_ts` still <= `ship_ts`) --
     -- so cost AND time-to-done are both attributed to the SAME single session, one consistent
     -- model. `QUALIFY` filters the window function inline (DuckDB-native).
@@ -577,11 +605,11 @@ def digest(
     ),
     as_json: bool = _FMT,
 ):
-    """The weekly north-star scorecard (SPEC-135): token efficiency incl.
+    """The weekly north-star scorecard: token efficiency incl.
     cost-per-verified-outcome (a `sessions` x `kit_gates` JOIN, bridged by the SAME
     rid-to-git-subject technique defect-correlation/ceremony/serial-when-parallel already use,
     here bridged further by TIME containment against a session's `[first_ts, last_ts]` window
-    since `sessions` carries no file list to compare -- SPEC-135 DEC-002), time-to-done, and
+    since `sessions` carries no file list to compare), time-to-done, and
     bridge coverage -- PLUS `anomalies --propose` folded into the ONE command (the SAME
     `anomalies_mod.detect()`/`stage_proposals()` path the `anomalies` command uses, never a
     second detection path). Read-only, same `materialize.query()` path every other command

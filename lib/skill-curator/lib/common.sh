@@ -18,7 +18,7 @@ SKILL_CURATOR_ROOT="$(cd "$SKILL_CURATOR_LIB/.." && pwd)"
 
 _expand() { case "$1" in "~"/*) printf '%s/%s' "$HOME" "${1#\~/}";; *) printf '%s' "$1";; esac; }
 
-# SPEC-200 I2/I5: the kit speaks one language. These knobs were `CC_SI_*` (a host-agent
+# The kit speaks one language. These knobs were `CC_SI_*` (a host-agent
 # prefix the naming invariant bans); the canonical family is now `SKILL_CURATOR_*`, matching
 # STATS_* / QUEUE_* / SESSION_*. An operator's existing CC_SI_* export still works for one
 # release and says so once, on stderr. Canonical always wins.
@@ -26,7 +26,7 @@ for _v in STATE_DIR PROPOSALS_DIR SKILLS_DIR CONFIG SETTINGS MEMORY_LEDGER CURAT
           REVIEWER_CMD SIGNAL_MARKERS; do
   _new="SKILL_CURATOR_$_v"; _old="CC_SI_$_v"
   if [ -z "${!_new:-}" ] && [ -n "${!_old:-}" ]; then
-    printf 'skill-curator: %s is deprecated, use %s (SPEC-200)\n' "$_old" "$_new" >&2
+    printf 'skill-curator: %s is deprecated, use %s\n' "$_old" "$_new" >&2
     export "$_new=${!_old}"
   fi
 done
@@ -54,7 +54,7 @@ cfg() {
   legacy="CC_SI_$(printf '%s' "$key" | tr '[:lower:]' '[:upper:]')"
   if [ -n "${!envvar:-}" ]; then printf '%s' "${!envvar}"; return; fi
   if [ -n "${!legacy:-}" ]; then
-    printf 'skill-curator: %s is deprecated, use %s (SPEC-200)\n' "$legacy" "$envvar" >&2
+    printf 'skill-curator: %s is deprecated, use %s\n' "$legacy" "$envvar" >&2
     printf '%s' "${!legacy}"; return
   fi
   if [ -f "$SKILL_CURATOR_CONFIG" ]; then

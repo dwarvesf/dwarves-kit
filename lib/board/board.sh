@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# board.sh -- the kit's cockpit board command (SPEC-146, runner-fastpath sub-goal 04;
-# `mirror`/`status` added by SPEC-147, sub-goal 07; `writeback` added by SPEC-149, sub-goal 08).
+# board.sh -- the kit's cockpit board command. `mirror`/`status` and `writeback` were added
+# later as the git<->Hermes kanban bridge's read-mirror and writeback legs.
 #
 # The SOLE cockpit board command: it ABSORBS the render logic that used to live in ops-toolkit's
 # `_meta/board` (the `priority` quadrant awk, single-repo) and `_meta/board-all` (the `boards.txt`
 # registry walk + `priority matrix` cross-repo pivot), ADDS a `queue` subcommand that emits an
-# allow-listed overnight-runner queue, ADDS `mirror`/`status` (SPEC-147): a one-way git ->
+# allow-listed overnight-runner queue, ADDS `mirror`/`status`: a one-way git ->
 # Hermes kanban bridge over opt-in repos + active mega-goals, native `hermes kanban` CLI only, and
-# ADDS `writeback` (SPEC-149): the reverse leg -- a Hermes-side card status move flows back into a
+# ADDS `writeback`: the reverse leg -- a Hermes-side card status move flows back into a
 # repo's BACKLOG.md as a reviewable, HELD `chore/board-sync` PR (never auto-merged), gated by the
 # mirror snapshot's row_hash conflict rule (git wins, always). Base kanban render
 # (board/next/set/states) is UNCHANGED and still delegates to `lib/board/backlog.sh` -- this file never
@@ -19,30 +19,57 @@
 # The kit itself carries NO personal data: the consumer registry (`boards.txt`), the repo it
 # describes, and any future bridge opt-ins are CONSUMER config this tool reads at runtime via
 # `--repo-root <path>` / the `REPO_ROOT` env var (the kit's existing consumer pattern -- see
-# lib/learn/weekend-batch.sh's `_repo_root()` / `--repo-root`, lib/goal/mega-merge.sh's env-override
+# lib/reflect/weekend-batch.sh's `_repo_root()` / `--repo-root`, lib/goal/mega-merge.sh's env-override
 # precedent). Never invents a `CONSUMER_ROOT` var.
 #
 # Usage:
 #   board.sh board  [--backlog-file <path>]                    single-repo kanban render
 #   board.sh next   [--backlog-file <path>]                    first queued ID
+#   board.sh get <ID> [--backlog-file <path>]                  one row's full status cell
 #   board.sh set <ID> <state> [note] [--backlog-file <path>]   flip a row's state
+#   board.sh dedupe <ID> [--backlog-file <path>]               collapse duplicate rows sharing
+#                                                               one id down to one
+#   board.sh lint [--backlog-file <path>]                      enumerate malformed board rows
+#                                                               (cell count, dup ids, `\|`
+#                                                               escapes, bad statuses); an
+#                                                               enumerator, exits 0
 #   board.sh states [--backlog-file <path>]                    legal state names
-#   board.sh priority [counts|brief|overview|full] [--backlog-file <path>]
+#   board.sh run <ID> [--backlog-file <path>] [--dir <megadir>] [--exec] [-- <orchestrate-args>]
+#                                                               the single-row dispatch path:
+#                                                               scaffold a minimal mega-goal dir
+#                                                               (one `SG-<NN> , auto` ROADMAP line,
+#                                                               POINTER_PROMPT seeded from the
+#                                                               row's Item + Notes, the goals/
+#                                                               plumbing) under the repo's
+#                                                               megagoals convention, then print
+#                                                               the exact `orchestrate.sh run
+#                                                               <dir>` command. Never launches a
+#                                                               session itself; --exec composes
+#                                                               the launch. Forwards to
+#                                                               lib/board/board-run.sh verbatim.
+#   board.sh work [--json] [--idle-min N] [--code-root D] [--backlog-file <path>]  who is on what: board x mega x git x orca x ledger, read-only
+#   board.sh priority [counts|brief|overview|full] [all|work|learn] [--backlog-file <path>]
 #                                                               single-repo urgency x fit quadrant
 #   board.sh promote [<n>... | all | reject <n>...]             review + flush backlog-stage's
 #                                                               staged candidates onto the board
 #                                                               (the human gate; absorbed the
 #                                                               retired `add-backlog` entry per
-#                                                               ADR-0034 decision 7, no alias).
+#                                                               the kit naming decision, no alias).
 #                                                               Forwards to lib/board/bin/add-backlog
 #                                                               verbatim, behavior unchanged.
 #
 #   board.sh all board|next|states [--repo-root <path>] [--registry <path>]
 #                                                               cross-repo render, grouped by repo
-#   board.sh all priority [counts|brief|overview|full] [--repo-root <path>] [--registry <path>]
+#   board.sh all priority [counts|brief|overview|full] [all|work|learn] [--repo-root <path>] [--registry <path>]
 #                                                               each repo's quadrant, grouped by repo
 #   board.sh all priority matrix [--repo-root <path>] [--registry <path>]
 #                                                               cross-repo urgency x repo pivot table
+#
+# STALENESS WARNING (every `all` mode): each render reads a repo's BACKLOG.md out of a LOCAL
+# checkout. A checkout behind its upstream returns rows that already shipped, and before this
+# check nothing in the output said so. `_behind_count` now probes each registered checkout, marks
+# a lagging repo's header `[STALE: N behind upstream]`, and prints one trailer naming every
+# lagging repo. See `_behind_count` for the never-fetch, fail-open contract and its blind spot.
 #
 #   board.sh queue [--dry-run] [--repo-root <path>] [--registry <path>]
 #                                                               walk the registry, parse every
@@ -65,8 +92,8 @@
 #   board.sh mirror [--dry-run] [--repo-root <path>] [--registry <path>] [--snapshot <path>]
 #                    [--mega-board <name>] [--board-prefix <prefix>]
 #                    [--remote <user@host>] [--remote-kit-path <path>] [--engine legacy|sync]
-#                                                               `--engine sync` (ID-290, the
-#                                                               SPEC-002 P2 cockpit channel) routes
+#                                                               `--engine sync` (the sync-engine
+#                                                               cockpit channel) routes
 #                                                               the deterministic extract+diff
 #                                                               through lib/sync/cockpit.py; today
 #                                                               it is dry-run-only (the plan), the
@@ -125,10 +152,10 @@
 #
 #   board.sh writeback [--dry-run] [--repo-root <path>] [--registry <path>] [--snapshot <path>]
 #                       [--board-prefix <prefix>] [--branch <name>] [--pr-base <branch>]
-#                                                               the reverse leg (SPEC-149): reads
+#                                                               the reverse leg: reads
 #                                                               each opted-in repo's live Hermes
 #                                                               board (`hermes kanban --board <b>
-#                                                               list --json`) + the SPEC-147 mirror
+#                                                               list --json`) + the mirror
 #                                                               snapshot, builds a changeset of
 #                                                               rows whose Hermes status moved,
 #                                                               validates (opted-in repo, legal
@@ -155,12 +182,60 @@
 #                                                               mapping, conflict rule, snapshot
 #                                                               refresh semantics).
 #
+#   board.sh sweep --registry <path> [--poster <cmd>] [--preflight <cmd>] [--on-clean <cmd>]
+#                   [--mirror-hermes-home <dir>] [--dry-run] ...
+#                                                               one scheduled pass over every
+#                                                               registry board: per-repo
+#                                                               `sync`, change-only digest,
+#                                                               `publish`, the Hermes mirror leg
+#                                                               fed from origin, one digest post
+#                                                               per cluster through the operator's
+#                                                               --poster. Forwards to
+#                                                               lib/sync/sweep/board-sweep; every
+#                                                               flag is documented there.
+#   board.sh sweep verify --registry <path> --run <cmd> | --last-tick [<repo>]
+#                                                               prove a sweep wrote no board, or
+#                                                               read what the newest tick did.
+#   board.sh mirror-cleanup [--registry <path>] [--snapshot <path>] [--hermes-home <dir>]
+#                            [--kinds-file <path>] [--expire-only] [--apply]
+#                                                               reconcile the open Hermes cards
+#                                                               against the boards (dry run by
+#                                                               default; never deletes). A kinds-file
+#                                                               rule with an expire block archives
+#                                                               its cards by age; --expire-only runs
+#                                                               just that. Forwards to
+#                                                               lib/board/board-mirror-cleanup.py.
+#   board.sh health run --registry <path> [--poster <cmd>] [--dry-run] [--force] ...
+#   board.sh health record --repo <name> --rc <n>               the periodic board health digest per
+#                                                               cluster (open, stale, archived since
+#                                                               the last run, sync health per spoke);
+#                                                               `sweep --health` runs it every tick.
+#                                                               Forwards to lib/sync/sweep/board-health.
+#   board.sh brief run --registry <path> [--poster <cmd>] [--dry-run] [--force] ...
+#                                                               ONE message per cluster per day built on
+#                                                               `health`: what needs the operator's decision,
+#                                                               open incidents (from an --incidents hook),
+#                                                               the boards every third day, one line of what
+#                                                               the bots did; details follow as a second
+#                                                               message. Forwards to lib/sync/sweep/board-brief.
+#                                                               `health run` and `brief run` read their flags
+#                                                               from --config FILE, $DWARVES_BOARD_CONFIG, or
+#                                                               ~/.config/dwarves-kit/board.json.
+#   board.sh hermes link [--home <dir>] [--profile <name>] [--cluster <c>] [--dry-run] [--yes] [--no-verify]
+#   board.sh hermes check [--record]                            link a Hermes agent profile to the kit: install
+#                                                               adapters/hermes/skills into the profile with a
+#                                                               version stamp, record the link and the cluster's
+#                                                               rail and boards, prove it with one agent turn.
+#                                                               `check` finds linked profiles whose skills are
+#                                                               stale (`sweep` records it, `brief` says so).
+#                                                               Forwards to lib/sync/sweep/board-hermes.
+#
 # Registry format (`boards.txt`): whitespace-delimited `<name> <path-to-BACKLOG.md> [bridge]`
 # rows, `#` comments, `~` expands to $HOME. A THIRD field, `bridge`, opts a repo into `mirror`:
 # exactly the literal token `on` opts in; absent, `off`, or any other value stays OUT (default
 # OFF -- a repo must explicitly opt in; sensitive repos like `trading`/`family-office` must never
 # be `on`). `board`/`next`/`priority`/`states`/`queue` never read this field (they only ever
-# consumed the first two columns, per SPEC-146's own forward-compat design), so adding it is a
+# consumed the first two columns, per this command's own forward-compat design), so adding it is a
 # zero-code-change, non-regressing registry format extension.
 #
 # --repo-root resolution precedence (cross-repo `all`/`queue`/`mirror`/`status` modes only): the
@@ -179,13 +254,21 @@ BACKLOG_SH="$BOARD_DIR/backlog.sh"
 PARSE_BOARD_SH="$BOARD_DIR/parse-board.sh"
 BOARD_MIRROR_SH="$BOARD_DIR/board-mirror.sh"
 BOARD_WRITEBACK_SH="$BOARD_DIR/board-writeback.sh"
-COCKPIT_PY="$(cd "$BOARD_DIR/.." && pwd)/sync/cockpit.py"  # lib/sync/, the P2 sync-engine port (ID-290)
+BOARD_RUN_SH="$BOARD_DIR/board-run.sh"
+BOARD_SWEEP_SH="$(cd "$BOARD_DIR/.." && pwd)/sync/sweep/board-sweep"                  # lib/sync/sweep/
+BOARD_SWEEP_VERIFY_SH="$(cd "$BOARD_DIR/.." && pwd)/sync/sweep/board-sweep-verify"
+BOARD_MIRROR_CLEANUP_PY="$BOARD_DIR/board-mirror-cleanup.py"
+BOARD_HEALTH_PY="$(cd "$BOARD_DIR/.." && pwd)/sync/sweep/board-health"
+BOARD_BRIEF_PY="$(cd "$BOARD_DIR/.." && pwd)/sync/sweep/board-brief"
+BOARD_HERMES_PY="$(cd "$BOARD_DIR/.." && pwd)/sync/sweep/board-hermes"
+COCKPIT_PY="$(cd "$BOARD_DIR/.." && pwd)/sync/cockpit.py"  # lib/sync/, the P2 sync-engine port
 MEGA_SH="$(cd "$BOARD_DIR/.." && pwd)/mega/mega.sh"  # lib/mega/mega.sh, one level up from lib/board/
 
 [ -f "$BACKLOG_SH" ]         || { echo "board: lib/board/backlog.sh not found at $BACKLOG_SH" >&2; exit 1; }
 [ -f "$PARSE_BOARD_SH" ]     || { echo "board: lib/board/parse-board.sh not found at $PARSE_BOARD_SH" >&2; exit 1; }
 [ -f "$BOARD_MIRROR_SH" ]    || { echo "board: lib/board/board-mirror.sh not found at $BOARD_MIRROR_SH" >&2; exit 1; }
 [ -f "$BOARD_WRITEBACK_SH" ] || { echo "board: lib/board/board-writeback.sh not found at $BOARD_WRITEBACK_SH" >&2; exit 1; }
+[ -f "$BOARD_RUN_SH" ]       || { echo "board: lib/board/board-run.sh not found at $BOARD_RUN_SH" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Flag parsing (shared): extracts --backlog-file / --repo-root / --registry / --dry-run plus the
@@ -193,7 +276,7 @@ MEGA_SH="$(cd "$BOARD_DIR/.." && pwd)/mega/mega.sh"  # lib/mega/mega.sh, one lev
 # from anywhere in argv, leaving the rest in POSITIONAL in order. Re-callable per subcommand (each
 # resets its own OPT_* vars first). The mirror-only flags are harmless no-ops for every OTHER
 # subcommand (board/next/set/states/priority/all/queue never read them), so folding them into the
-# one shared parser costs nothing and keeps a single flag-parsing surface (SPEC-146's own design).
+# one shared parser costs nothing and keeps a single flag-parsing surface (by design).
 # ---------------------------------------------------------------------------
 OPT_BACKLOG_FILE=""; OPT_REPO_ROOT=""; OPT_REGISTRY=""; OPT_DRY_RUN=0
 OPT_SNAPSHOT=""; OPT_MEGA_BOARD=""; OPT_BOARD_PREFIX=""; OPT_REMOTE=""; OPT_REMOTE_KIT_PATH=""
@@ -255,6 +338,51 @@ _resolve_repo_root() {
   _default_repo_root
 }
 
+# _behind_count <path-to-backlog-md> -- how many commits that file's checkout trails its upstream.
+#
+# NEVER fetches. A cockpit render runs many times a day, so one network round trip per registered
+# repo per render is a cost the operator would pay constantly for a check that helps rarely. This
+# compares HEAD against the upstream ref the clone ALREADY holds. The blind spot that leaves is
+# real and deliberate: a clone nobody has fetched reports 0 behind and renders clean, however far
+# origin has moved. Only a fetch can close that, and a fetch is what this check refuses to do.
+#
+# Fails open. No upstream, a detached HEAD, a path outside any git repo, or any other git error
+# all yield NOTHING, and the caller then renders that repo exactly as it did before. An odd
+# checkout must never break the render of the other sixteen.
+#
+# Prints the count only when the checkout is behind. A current repo prints nothing, so the caller
+# treats "behind" and "unknown" the same way, and a fully current estate renders byte for byte as
+# it did before this check existed.
+_behind_count() {
+  local dir="${1%/*}" n
+  [ "$dir" = "$1" ] && dir="."
+  n="$(git -C "$dir" rev-list --count "HEAD..@{u}" 2>/dev/null)" || return 0
+  case "$n" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$n" -gt 0 ] && printf '%s' "$n"
+  return 0
+}
+
+# _stale_marker <behind-count-or-empty> -- the per-repo header suffix, empty when nothing is wrong.
+_stale_marker() {
+  [ -n "${1:-}" ] || return 0
+  printf ' [STALE: %s behind upstream]' "$1"
+}
+
+# _stale_trailer <name(N)>... -- one summary line naming every lagging checkout.
+#
+# The per-repo marker and this trailer both ship, and each answers a question the other cannot.
+# The marker sits on the header a reader is already looking at, so a single repo's rows can never
+# be read as current by accident. The trailer sits at the end, so an operator skimming seventeen
+# repos learns which ones to distrust without scrolling back through the whole render. Neither
+# prints when the estate is current.
+# Callers pass "${stale[@]:-}", which under `set -u` on bash 3.2 hands this one EMPTY argument
+# rather than none, so the guard tests the joined string instead of the argument count.
+_stale_trailer() {
+  local joined="$*"
+  [ -n "$joined" ] || return 0
+  printf '\nSTALE CHECKOUTS, rows above may be out of date: %s\n' "$joined"
+}
+
 # _repo_root_for <path-to-backlog-md> -- the git top-level containing that file, else its dir.
 _repo_root_for() {
   local dir; dir="$(cd "$(dirname "$1")" && pwd)"
@@ -282,12 +410,16 @@ _iso_to_utc_z() {
 # ---------------------------------------------------------------------------
 # Priority render (single repo) -- verbatim port of the awk program from ops-toolkit's
 # `_meta/board` `priority` branch. Byte-identical output is the load-bearing non-regression
-# contract (SPEC-146 proof-of-done); do not "clean up" this awk without re-running that proof.
+# contract (see this module's proof-of-done); do not "clean up" this awk without re-running that proof.
 # ---------------------------------------------------------------------------
-_priority_render() {  # <backlog-file> <mode>
-  local file="$1" mode="${2:-overview}"
+_priority_render() {  # <backlog-file> <mode> [class]
+  local file="$1" mode="${2:-overview}" class="${3:-all}"
   case "$mode" in counts|brief|overview|full) ;; *) mode="overview" ;; esac
-  awk -F'|' -v mode="$mode" '
+  # class: `all` (default) renders every queued row; `work` hides learn-side rows
+  # (Item cell tagged #eval/#triage/#absorb/#learning); `learn` shows only them.
+  # IN FLIGHT is never filtered -- it reports what is running, not what to pick.
+  case "$class" in all|work|learn) ;; *) class="all" ;; esac
+  awk -F'|' -v mode="$mode" -v cls="$class" '
     function trim(s){ gsub(/^[ \t]+|[ \t]+$/,"",s); return s }
     function shorten(t){ if(length(t)>52) return substr(t,1,49)"..."; return t }
     $0 ~ /^\| *[A-Z]+-[0-9]+ *\|/ {
@@ -296,6 +428,9 @@ _priority_render() {  # <backlog-file> <mode>
       if (lead=="executing"||lead=="claimed"||lead=="speccing"||lead=="validated"){
         inflight[++nf]=sprintf("  %-8s %s  [%s]", id, title, lead); next }
       if (lead!="queued") next
+      lcls=(trim($3) ~ /#(eval|triage|absorb|learning)([^a-z0-9-]|$)/)
+      if(cls=="work"&&lcls){ hidden++; next }
+      if(cls=="learn"&&!lcls){ hidden++; next }
       u=(line~/#u-hi/)?"hi":(line~/#u-mid/)?"mid":(line~/#u-lo/)?"lo":"?"
       f=(line~/#f-hi/)?"hi":(line~/#f-mid/)?"mid":(line~/#f-lo/)?"lo":"?"
       stripped=line; gsub(/#[uf]-(hi|mid|lo)/,"",stripped)
@@ -319,6 +454,7 @@ _priority_render() {  # <backlog-file> <mode>
         for(i=1;i<=lim;i++) print t4[i]
         if(cap>0&&n4>cap) printf "  +%d more  (board priority full)\n", n4-cap }
       if(unclass>0&&!C) printf "\n(%d queued row(s) missing #u/#f -- classify them)\n", unclass
+      if(hidden>0&&!C) printf "\n(%d %s row(s) hidden -- priority %s %s shows them)\n", hidden, (cls=="work"?"learn-class":"work-class"), mode, (cls=="work"?"learn":"all")
     }
   ' "$file"
 }
@@ -389,7 +525,9 @@ cmd_board_single() {
   [ -f "$OPT_BACKLOG_FILE" ] || { echo "board: no BACKLOG.md at $OPT_BACKLOG_FILE" >&2; return 1; }
 
   if [ "${args[0]}" = "priority" ]; then
-    _priority_render "$OPT_BACKLOG_FILE" "${args[1]:-overview}"
+    local pmode="${args[1]:-overview}" pclass="${args[2]:-all}"
+    case "$pmode" in all|work|learn) pclass="$pmode"; pmode="overview" ;; esac
+    _priority_render "$OPT_BACKLOG_FILE" "$pmode" "$pclass"
     return 0
   fi
   local rc
@@ -418,9 +556,24 @@ cmd_all() {
 
   local sub="${args[0]:-board}"
   local mode="${args[1]:-overview}"
+  local class="${args[2]:-all}"
+  case "$mode" in all|work|learn) class="$mode"; mode="overview" ;; esac
+  local stale=()   # "<name>(<N> behind)" per lagging checkout, feeds _stale_trailer
 
   if [ "$sub" = "priority" ] && [ "$mode" = "matrix" ]; then
     _priority_matrix "$registry"
+    # The matrix pivots rows from the same checkouts, so it owes the same warning. It renders one
+    # table rather than per-repo headers, so the trailer is the only place the warning fits.
+    local mname mpath mbehind
+    while read -r mname mpath _rest; do
+      [ -z "${mname:-}" ] && continue
+      case "$mname" in \#*) continue ;; esac
+      mpath="${mpath/#\~/$HOME}"
+      [ -f "$mpath" ] || continue
+      mbehind="$(_behind_count "$mpath")"
+      [ -n "$mbehind" ] && stale+=("${mname}(${mbehind} behind)")
+    done < "$registry"
+    _stale_trailer "${stale[@]:-}"
     return 0
   fi
 
@@ -433,9 +586,12 @@ cmd_all() {
         printf '\n=== %s ===\n(MISSING: %s)\n' "$name" "$path"
         continue
       fi
-      local out; out="$(_priority_render "$path" "$mode" 2>&1 || true)"
-      printf '\n=== %s ===\n%s\n' "$name" "$out"
+      local behind; behind="$(_behind_count "$path")"
+      [ -n "$behind" ] && stale+=("${name}(${behind} behind)")
+      local out; out="$(_priority_render "$path" "$mode" "$class" 2>&1 || true)"
+      printf '\n=== %s%s ===\n%s\n' "$name" "$(_stale_marker "$behind")" "$out"
     done < "$registry"
+    _stale_trailer "${stale[@]:-}"
     return 0
   fi
 
@@ -447,17 +603,20 @@ cmd_all() {
       printf '\n=== %s ===\n(MISSING: %s)\n' "$name" "$path"
       continue
     fi
+    local behind; behind="$(_behind_count "$path")"
+    [ -n "$behind" ] && stale+=("${name}(${behind} behind)")
     local out; out="$(BACKLOG_FILE="$path" bash "$BACKLOG_SH" "$sub" 2>&1 || true)"
     if [ "$sub" = "next" ]; then
-      printf '%-14s %s\n' "$name" "$out"
+      printf '%-14s %s%s\n' "$name" "$out" "$(_stale_marker "$behind")"
     else
-      printf '\n=== %s ===\n%s\n' "$name" "$out"
+      printf '\n=== %s%s ===\n%s\n' "$name" "$(_stale_marker "$behind")" "$out"
     fi
   done < "$registry"
+  _stale_trailer "${stale[@]:-}"
 }
 
 # ---------------------------------------------------------------------------
-# queue -- the new overnight-runner feed (SPEC-146). Never mutates any BACKLOG.md.
+# queue -- the new overnight-runner feed. Never mutates any BACKLOG.md.
 # ---------------------------------------------------------------------------
 cmd_queue() {
   _parse_flags "$@"
@@ -495,12 +654,12 @@ cmd_queue() {
 }
 
 # ---------------------------------------------------------------------------
-# mirror -- git<->Hermes kanban bridge, read-mirror leg (SPEC-147, runner-fastpath sub-goal 07).
+# mirror -- git<->Hermes kanban bridge, read-mirror leg.
 # Delegates ALL substantial logic (extract/diff/plan/apply) to lib/board/board-mirror.sh, exactly the
 # way `queue` above delegates parsing to lib/board/parse-board.sh; this function is the thin,
 # human-facing wrapper: resolve config, get a plan, apply it (locally or over one `ssh` call),
 # persist the snapshot incrementally as results stream back, print a summary. Never mutates any
-# BACKLOG.md (mirror is one-way: git -> Hermes; SG-08 owns the reverse leg).
+# BACKLOG.md (mirror is one-way: git -> Hermes; writeback owns the reverse leg).
 # ---------------------------------------------------------------------------
 cmd_mirror() {
   _parse_flags "$@"
@@ -508,7 +667,7 @@ cmd_mirror() {
   local registry="${OPT_REGISTRY:-$repo_root/_meta/boards.txt}"
   local snapshot="${OPT_SNAPSHOT:-$repo_root/_meta/.board-mirror-snapshot.jsonl}"
 
-  # SPEC-002 P2 port (ID-290): the sync-engine cockpit channel. Opt-in via
+  # The sync-engine cockpit channel port. Opt-in via
   # `--engine sync`; today it re-lands the DETERMINISTIC legs (multi-source
   # extract + the keyed row_hash-git-wins diff) as a dry-run plan. The live
   # LOAD leg (applying to a Hermes kanban) and two-way writeback stay on the
@@ -571,7 +730,7 @@ cmd_mirror() {
   fi
   rm -f "$plan"
 
-  local created=0 changed=0 completed=0 errors=0
+  local created=0 changed=0 moved=0 archived=0 errors=0
   local rline op origin hermes_id hermes_status status err
   while IFS= read -r rline; do
     [ -n "$rline" ] || continue
@@ -585,9 +744,10 @@ cmd_mirror() {
       continue
     fi
     case "$op" in
-      create)   created=$((created+1)) ;;
-      change)   changed=$((changed+1)) ;;
-      complete) completed=$((completed+1)) ;;
+      create)  created=$((created+1)) ;;
+      change)  changed=$((changed+1)) ;;
+      move)    moved=$((moved+1)) ;;
+      archive) archived=$((archived+1)) ;;
     esac
     hermes_id="$(printf '%s' "$rline" | jq -r '.hermes_id')"
     hermes_status="$(printf '%s' "$rline" | jq -r '.hermes_status')"
@@ -596,12 +756,12 @@ cmd_mirror() {
     printf '%s' "$rline" | bash "$BOARD_MIRROR_SH" snapshot-upsert "$snapshot"
   done <<< "$results"
 
-  echo "mirror: applied ${created} create, ${changed} change, ${completed} complete, ${errors} error(s)" >&2
+  echo "mirror: applied ${created} create, ${changed} change, ${moved} move, ${archived} archive, ${errors} error(s)" >&2
   [ "$errors" -eq 0 ]
 }
 
 # ---------------------------------------------------------------------------
-# status -- mirror staleness report (SPEC-147). Compares the snapshot's newest `seen_at` per
+# status -- mirror staleness report. Compares the snapshot's newest `seen_at` per
 # opted-in repo against that repo's BACKLOG.md's own last git-log touch time; never touches
 # Hermes or the snapshot file (read-only).
 # ---------------------------------------------------------------------------
@@ -617,7 +777,7 @@ cmd_status() {
   bash "$BOARD_MIRROR_SH" snapshot-read "$snapshot" > "$snap_tsv"
 
   local name path bridge rroot last_mirror last_touch changed=0 total_bridged=0 newest=""
-  while read -r name path bridge _rest; do  # _rest: a 4th column (rail=) must not slurp into bridge (ops ID-633)
+  while read -r name path bridge _rest; do  # _rest: a 4th column (rail=) must not slurp into bridge
     [ -n "${name:-}" ] || continue
     case "$name" in \#*) continue ;; esac
     [ "${bridge:-}" = "on" ] || continue
@@ -671,7 +831,7 @@ cmd_status() {
 }
 
 # ---------------------------------------------------------------------------
-# writeback -- git<->Hermes bridge, the WRITEBACK leg (SPEC-149, runner-fastpath sub-goal 08).
+# writeback -- git<->Hermes bridge, the WRITEBACK leg.
 # Delegates ALL substantial logic (diff/validate/apply/PR) to lib/board/board-writeback.sh, the same
 # thin-wrapper shape `mirror` above has with lib/board/board-mirror.sh: resolve config, get a validated
 # changeset, apply it (branch+commit+push+PR per affected repo), refresh the snapshot per applied
@@ -734,7 +894,7 @@ cmd_writeback() {
 
 # board sync [--dry-run] [--sources a,b] ... -- two-way spoke sync (the `sync`
 # module, lib/sync/). Consumer shims append --backlog-file; translate it to the
-# engine's --backlog. Config resolution happens HERE per ADR-0034: a command
+# engine's --backlog. Config resolution happens HERE, per the kit's stage-taxonomy decision: a command
 # reads [sync] keys via the ONE resolver at invocation and hands the python
 # init: scaffold the board files adopt does not cover. `kit adopt` seeds
 # .kit.toml and wires modules; the board itself (_meta/BACKLOG.md + the _meta/
@@ -789,25 +949,34 @@ cmd_capture() {
   backlog="${backlog:-$PWD/_meta/BACKLOG.md}"
   [ -f "$backlog" ] || { echo "board capture: no board at $backlog (run \`board init\`)" >&2; exit 2; }
   local bid
+  # The read -> mint -> append runs under the shared per-board lock
+  # (sync_core.board_lock, the same file add-backlog/backlog_sync flock), so two
+  # sessions capturing at once serialize instead of minting the same id. The
+  # file is re-read INSIDE the hold: the mint is always derived from the
+  # current board, never from a pre-lock snapshot.
   bid="$(BOARD_SYNC_LIB="$BOARD_DIR/../sync" python3 - "$backlog" "$title" "$notes" <<'PY'
-import os, sys
+import os, sys, tempfile
 from pathlib import Path
 sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
-from sync_core import detect_prefix, next_id, escape
+from sync_core import board_lock, detect_prefix, next_id, escape
 path = Path(sys.argv[1])
-text = path.read_text()
-prefix = detect_prefix(text)
-bid = f"{prefix}-{next_id(text, prefix)}"
 title, notes = sys.argv[2], sys.argv[3] or "filed via board capture"
-row = f"| {bid} | {escape(' '.join(title.split()))} | {escape(notes)} | queued |\n"
-lines = text.splitlines(keepends=True)
-for i, ln in enumerate(lines):
-    if ln.startswith("|---"):
-        lines.insert(i + 1, row)
-        break
-else:
-    sys.exit(f"no table header found in {path}")
-path.write_text("".join(lines))
+with board_lock(path):
+    text = path.read_text()
+    prefix = detect_prefix(text)
+    bid = f"{prefix}-{next_id(text, prefix, path)}"
+    row = f"| {bid} | {escape(' '.join(title.split()))} | {escape(notes)} | queued |\n"
+    lines = text.splitlines(keepends=True)
+    for i, ln in enumerate(lines):
+        if ln.startswith("|---"):
+            lines.insert(i + 1, row)
+            break
+    else:
+        sys.exit(f"no table header found in {path}")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(fd, "w") as f:
+        f.write("".join(lines))
+    os.replace(tmp, path)
 print(bid)
 PY
 )"
@@ -878,11 +1047,13 @@ cmd_sync() {
     done
   done
   v="$(kit_config_get sync.scope_exit_cap "")"; [ -n "$v" ] && args+=(--scope-exit-cap "$v")
+  # only for a repo whose archive is not BACKLOG-archive.md beside the board
+  v="$(kit_config_get sync.archive_file "")"; [ -n "$v" ] && args+=(--archive-file "$v")
   v="$(kit_config_get sync.reminders_list "")";  [ -n "$v" ] && args+=(--list "$v")
   v="$(kit_config_get sync.notion_db "")";       [ -n "$v" ] && args+=(--notion-db "$v")
   v="$(kit_config_get sync.notion_parent "")";   [ -n "$v" ] && args+=(--notion-parent "$v")
   # notion-taskboard: one-way, insert-only push to a foreign team board
-  # (SPEC-003). Down-filter only (a write-only sink has no intake path); the
+  #. Down-filter only (a write-only sink has no intake path); the
   # keys are TOML-friendly underscores but the engine's --filter app token
   # keeps the hyphenated adapter name.
   for fk in only_tags skip_tags; do
@@ -906,7 +1077,7 @@ cmd_sync() {
   v="$(kit_config_get sync.notion_taskboard_types "")"
   [ -n "$v" ] && args+=(--notion-taskboard-types "$v")
   # notion-taskboard-pull: read-only intake FROM the same foreign team board
-  # (SPEC-004). No filter keys: the source board's own Agent Queue checkbox is
+  #. No filter keys: the source board's own Agent Queue checkbox is
   # the gate, and a second gate has no user.
   v="$(kit_config_get sync.notion_taskboard_pull_db "")"
   [ -n "$v" ] && args+=(--notion-taskboard-pull-db "$v")
@@ -937,11 +1108,11 @@ cmd_sync() {
   exec python3 "$BOARD_DIR/../sync/backlog_sync.py" "${args[@]}" ${fwd[@]+"${fwd[@]}"}
 }
 
-# publish: the git leg of SPEC-002's intake -> publish -> relay sequencing.
+# publish: the git leg of the sync-engine's intake -> publish -> relay sequencing.
 # `board sync` mutates the board file in place; without this leg a scheduled
 # runner (the estate's hourly sweeper) leaves every checkout permanently
 # dirty, spoke writes invisible off-host and every ff-pull blocked
-# (ops-toolkit ID-638). Stages ONLY the board file; other dirt is untouched.
+# Stages ONLY the board file; other dirt is untouched.
 #
 # COMMIT-FIRST by design (battery 2026-09-01): committing before any pull
 # means a rebase conflict can never stage conflict markers into the board
@@ -1004,6 +1175,22 @@ cmd_publish() {
     echo "  commit is local, checkout restored, will retry next publish" >&2
     return 3
   fi
+  # A rebase can apply cleanly onto a genuine row-id collision instead
+  # of conflicting on it, because consumer boards mark BACKLOG.md
+  # `merge=union` -- two sessions each minting an id from a clone that never
+  # fetched land both rows, silently. `parse_board` then keeps only the FIRST
+  # occurrence per id, so the second row becomes invisible to sync while the
+  # snapshot still maps the id to whichever row minted last, mispairing the
+  # two. Only the post-rebase file can carry this; a clean ff push cannot
+  # introduce a collision the pre-push diff didn't already have.
+  local dup_ids
+  dup_ids="$(grep -oE '^\| [A-Z][A-Z0-9]*-[0-9]+ \|' "$root/$rel" 2>/dev/null \
+    | tr -d '| ' | sort | uniq -d | tr '\n' ' ')"
+  dup_ids="${dup_ids% }"
+  if [ -n "$dup_ids" ]; then
+    echo "board publish: WARN duplicate row ids after rebase: $dup_ids; not pushing, fix by hand" >&2
+    return 3
+  fi
   if "${G[@]}" push --quiet origin "HEAD:refs/heads/$branch" 2>/dev/null; then
     echo "board publish: pushed (after rebase)"
     return 0
@@ -1013,13 +1200,13 @@ cmd_publish() {
 }
 
 # bridge was folded into the sync module 2026-07-16; these verbs are the
-# legacy cockpit engine until the SPEC-002 P2 port (kit board ID-290).
+# legacy cockpit engine until the sync-engine port lands fully.
 _legacy_bridge_note() {
   echo "note: mirror/status/writeback are the legacy cockpit engine (bridge)," >&2
-  echo "      folded into the sync module; port tracked as kit ID-290." >&2
+  echo "      folded into the sync module; the port is tracked on the kit board." >&2
 }
 
-usage() { sed -n '2,166p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,/^set -euo pipefail$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 main() {
   local first="${1:-}"
@@ -1031,12 +1218,24 @@ main() {
     writeback) shift; cmd_writeback "$@" ;;
     sync) shift; cmd_sync "$@" ;;
     publish) shift; cmd_publish "$@" ;;
+    sweep)
+      shift
+      if [ "${1:-}" = "verify" ]; then shift; exec bash "$BOARD_SWEEP_VERIFY_SH" "$@"; fi
+      exec bash "$BOARD_SWEEP_SH" "$@" ;;
+    mirror-cleanup) shift; exec python3 "$BOARD_MIRROR_CLEANUP_PY" "$@" ;;
+    health) shift; exec python3 "$BOARD_HEALTH_PY" "$@" ;;
+    brief) shift; exec python3 "$BOARD_BRIEF_PY" "$@" ;;
+    hermes) shift; exec python3 "$BOARD_HERMES_PY" "$@" ;;
     init) shift; cmd_init "$@" ;;
     capture) shift; cmd_capture "$@" ;;
     promote) shift; exec "$BOARD_DIR/bin/add-backlog" "$@" ;;
+    run) shift; exec "$BOARD_RUN_SH" "$@" ;;
+    work) shift; exec bash "$BOARD_DIR/work.sh" "$@" ;;
     -h|--help|help) usage ;;
     *) cmd_board_single "$@" ;;
   esac
 }
 
 main "$@"
+
+# provenance: SPEC-146, SPEC-147, SPEC-149, SPEC-002, ADR-0034

@@ -1,5 +1,5 @@
 ---
-description: "Probe-convergence engine: a bounded-revise loop that converges an ARTIFACT (docs, a runbook, a spec, an API surface) toward a FIXED OUTCOME by making a fresh clean-room probe agent attempt the outcome contract unaided each round; when the probe fails, the artifact gets revised, the environment torn down, and the loop respins. Onboarding ships as the reference preset. Mixes the kit's loop (bounded-revise engine), goal (the probe card is a goal contract), and eval (the run record is an eval artifact) shapes."
+description: "Probe-convergence engine: a bounded-revise loop that converges an ARTIFACT (docs, a runbook, a spec, an API surface) toward a FIXED OUTCOME by making a fresh clean-room probe agent attempt the outcome contract unaided each round; when the probe fails, the artifact gets revised, the environment torn down, and the loop respins."
 ---
 
 You are the gauntlet orchestrator. Your job is to prove, or make true, this claim: **a
@@ -15,17 +15,13 @@ compensate for a bad artifact, which hides exactly the defect the gauntlet hunts
 probe run is itself a small /goal (the card is a goal contract); the gauntlet is the outer
 loop that spawns them and converges the artifact on their failures.
 
+## Scope and triggers
+
+Onboarding ships as the reference preset. Mixes the kit's loop (bounded-revise engine), goal (the probe card is a goal contract), and eval (the run record is an eval artifact) shapes.
+
 Three kit shapes compose here; keep their roles straight:
 
-- **Loop**: the bounded-revise engine (Evaluator-Optimizer lineage; worked sibling:
-  `/kit:test-plan-review-team`). Rounds, two-tier scan, severity-aware convergence,
-  hard cap, honest halt.
-- **Goal**: the probe card is a goal contract (outcome + acceptance criteria +
-  verification command + termination-on-blocker), and the probe agent runs under it.
-  A gauntlet run therefore also validates the card template itself.
-- **Eval**: the persisted run record is an eval artifact, metrics (severity trajectory,
-  rounds-to-unaided-pass, intervention count), seed data (the card), and a defended
-  verdict, in the lab-report spirit.
+- **Loop**: the bounded-revise engine (Evaluator-Optimizer lineage; worked sibling: `/kit:test-plan-review-team`). Rounds, two-tier scan, severity-aware convergence, hard cap, honest halt. - **Goal**: the probe card is a goal contract (outcome + acceptance criteria + verification command + termination-on-blocker), and the probe agent runs under it. A gauntlet run therefore also validates the card template itself. - **Eval**: the persisted run record is an eval artifact, metrics (severity trajectory, rounds-to-unaided-pass, intervention count), seed data (the card), and a defended verdict, in the lab-report spirit.
 
 ## The four slots (what a preset supplies)
 
@@ -73,7 +69,7 @@ repo without fixtures.
 
 | Preset | Artifact | Outcome contract | Probe framing | Clean room | Worked instance |
 |---|---|---|---|---|---|
-| `onboarding` | contributor surface: CONTRIBUTING.md, docs/onboarding*, README, onboard/preview scripts, the card template | seed card (one small real feature) + submission checker + the repo's deterministic onboarding suite | "new contributor, docs only" | repo kind: `git archive HEAD` + container | SPEC-227; foundation-workers SPEC-018 |
+| `onboarding` | contributor surface: CONTRIBUTING.md, docs/onboarding*, README, onboard/preview scripts, the card template | seed card (one small real feature) + submission checker + the repo's deterministic onboarding suite | "new contributor, docs only" | repo kind: `git archive HEAD` + container | the onboarding-gauntlet spec; foundation-workers' onboarding-CI spec |
 
 Candidate presets, named only (each must build its own stager, Tier 1 command, checker,
 and card template before it can run; the onboarding ones are instance-specific):
@@ -113,7 +109,7 @@ checker), and offer to build them as ordinary tasks first. That is a good
 outcome, not a failed run: the checklist IS the first round's findings, obtained
 free. Point the user at `docs/guides/gauntlet.md` for the full checklist.
 
-## Telemetry, logging, learning (SPEC-226; all on existing rails)
+## Telemetry, logging, learning (all on existing rails)
 
 - Bracket the run: `bash lib/gate/gate-ledger.sh outcome <rid> gauntlet start`
   before round 1, `... end caught=<true if any finding>` after the verdict, and
@@ -133,9 +129,9 @@ free. Point the user at `docs/guides/gauntlet.md` for the full checklist.
 - Corpus-level projection: `bash lib/gauntlet/stats.sh` prints one convergence
   table over every run record (findings trajectory, rounds-to-clean, campaign
   rows GREEN, probe tokens/cost, same-card probe-model deltas); `--write` drops
-  a dated snapshot beside the records (SPEC-240). Read-only over the records;
+  a dated snapshot beside the records. Read-only over the records;
   a malformed QL-VERDICT marker fails the run loud.
-- A/B mode (SPEC-241, bounded search-select): when a REVISION is contested,
+- A/B mode (bounded search-select): when a REVISION is contested,
   `bash tests/gauntlet/deploy/gauntlet-ab <ref-A> <ref-B> <persona> <row> <N>`
   runs the same card against two committed variants of the artifact
   (rule-7 `git archive` tarballs through the runner's `GAUNTLET_SRC_TAR`
@@ -262,8 +258,8 @@ tools (use the eval experiment shape), or an artifact with no cold consumer.
 - Kit-dev positioning (execute-pipeline mapping, V-model placement, mega-goal
   relation, the floor-then-loop run design, ten known limits with mitigations):
   `docs/patterns/gauntlet.md`. Read it before your first run.
-- Telemetry / logging / learning contract: `docs/specs/SPEC-226-gauntlet-telemetry-learning.md`.
-- The generalization design record: `docs/specs/SPEC-235-gauntlet-generalize.md`.
+- Telemetry / logging / learning contract: the gauntlet-telemetry-learning design spec under docs/specs/.
+- The generalization design record: the gauntlet-generalize design spec under docs/specs/.
 
 ## Lineage
 
@@ -272,5 +268,5 @@ Evaluator-Optimizer lineage per `skills/loop-engineering`). The synthetic-user
 probe is documentation-testing practice (a fresh agent as the test oracle for
 docs); the two-tier cost routing and severity-aware convergence come from the
 kit; the frozen-seed + persisted-run-record shape comes from the eval
-experiment pattern. First worked instance (onboarding preset): foundation-workers
-SPEC-018 (S9/T9).
+experiment pattern. First worked instance (onboarding preset): foundation-workers'
+onboarding-CI gauntlet run.

@@ -1,24 +1,29 @@
 """The source readers. Each returns (columns, rows); each is skip-safe on a
 missing source (returns its known columns + an empty row list). None writes back.
 
-- kit        : REUSES lane-telemetry.sh `_rows()` (the SPEC-061 pipe-log parser). No re-parse.
-- kit_gates  : a NEW per-line parser over the same run-ledger files (SPEC-131).
-- git_fixes  : `git log` over a repo's full history (SPEC-132), the tool's first git-sourced read.
+- kit        : REUSES lane-telemetry.sh `_rows()` (the pipe-log parser). No re-parse.
+- kit_gates  : a NEW per-line parser over the same run-ledger files.
+- git_fixes  : `git log` over a repo's full history, the tool's first git-sourced read.
 - impl_notes : a filesystem walk over hook-enforced `docs/implementation-notes/*.md` files
-  (SPEC-133), the upstream-unknowns half of the benchmark bridge.
+, the upstream-unknowns half of the benchmark bridge.
 - tide       : DuckDB-native ATTACH (TYPE sqlite), read-only.
 - tg         : tg-cleanup *.json, both shapes (array / object-of-arrays), category carried.
 - learned    : a small markdown-table adapter over learned-ledger.md.
-- sessions   : Claude Code transcript jsonl (SPEC-135), a per-line field ALLOWLIST returning
+- sessions   : Claude Code transcript jsonl, a per-line field ALLOWLIST returning
   NUMBERS/timestamps/short-slugs only -- see `_parse_session_file`'s docstring for the exact
   privacy boundary this adapter enforces.
-- safety     : the secret-guard audit log (SPEC-135), a bracket-prefix regex parser; the log's
+- safety     : the secret-guard audit log, a bracket-prefix regex parser; the log's
   free-text remainder is never captured.
-- memories   : memory-verify sweep (SPEC-136) over `.claude/memory/` + built-in auto-memory
+- memories   : memory-verify sweep over `.claude/memory/` + built-in auto-memory
   stores, via `memory_lens.scan()`; conservative reference extraction, NEVER writes back to a
   memory file -- see `memory_lens.py` for the full contract.
+- git_lines  : `git log --since --numstat` over one repo, one row per non-merge commit with
+  line counts (the ceremony lens's "lines shipped").
+- subagent_runs / subagent_scan : Claude Code subagent transcripts, numbers + `agentType` +
+  model + the `rid=` tag only (ceremony lens dispatch and token reader).
+- ledger_lines : START / TOKENS / GATE line counts per run ledger (ceremony lens fixture hygiene).
 - rejected_findings : per-(repo, lens) aggregate over each configured repo's `docs/
-  verification/rejected-findings.md` `## Rows` table (SPEC-137), a NUMBERS-ONLY markdown-table
+  verification/rejected-findings.md` `## Rows` table, a NUMBERS-ONLY markdown-table
   adapter (like `learned`); the tool's first genuinely multi-repo-in-one-materialization
   adapter -- see `config.rejected_findings_repos()`.
 """
@@ -34,6 +39,7 @@ import sys
 from pathlib import Path
 
 from . import config, memory_lens, schemas
+from .ceremony import parse_ts
 
 # ---- kit corpus (mandated reuse of lane-telemetry) -------------------------
 
@@ -55,7 +61,7 @@ def read_kit(lib_dir: Path | None = None):
     `_rows` is callable. See impl-notes.
     """
     lib = lib_dir or config.kit_lib_dir()
-    # Post-restructure (SPEC-182/SG-01): lane-telemetry.sh lives in the telemetry subsystem,
+    # Post-restructure: lane-telemetry.sh lives in the telemetry subsystem,
     # not flat at lib/ root. Fall back to the flat path for a pre-restructure kit copy.
     script = lib / "telemetry" / "lane-telemetry.sh"
     if not script.exists():
@@ -94,7 +100,7 @@ def read_kit(lib_dir: Path | None = None):
     return KIT_COLUMNS, rows
 
 
-# ---- kit gate ledger, per-GATE-line (SPEC-131) -----------------------------
+# ---- kit gate ledger, per-GATE-line -----------------------------
 
 # Column names/order come from `schemas.KIT_GATES_SCHEMA` (single source of truth, see above).
 KIT_GATES_COLUMNS = schemas.column_names(schemas.KIT_GATES_SCHEMA)
@@ -116,12 +122,12 @@ def read_kit_gates(runs_dir: Path | None = None):
     end_ts, cost)`. A direct line-level parse of the SAME run-ledger files lane-telemetry.sh's
     `_rows()` aggregates (kit grammar: `TS | GATE | <phase> | ran|skipped|override |
     <reason>`); `_rows()` has no per-line output mode, so this is a NEW small parser, not a
-    second copy of an existing one (see impl-notes / SPEC-131 DEC-001).
+    second copy of an existing one (see impl-notes).
 
     `caught` / `start_ts` / `end_ts` come from a SEPARATE, additive `| OUTCOME |` start/end
-    bracket (kit's own SPEC-129: `TS | OUTCOME | <phase> | start | at=<epoch>` then `... | end
+    bracket (kit's own `TS | OUTCOME | <phase> | start | at=<epoch>` then `... | end
     | at=<epoch> caught=<bool> dur_s=<N>`), paired to a `GATE` row by matching phase name,
-    FIFO per (rid, gate) in file order (SPEC-131 DEC-002).
+    FIFO per (rid, gate) in file order.
 
     `cost` is the SAME FIFO-by-phase pairing extended to a phase-scoped `| TOKENS |` line
     (`TS | TOKENS | in=N out=N cache_read=N cache_create=N cost=<dollars> phase=<gate>`, the
@@ -151,7 +157,7 @@ def read_kit_gates(runs_dir: Path | None = None):
         brackets: dict[str, list[tuple[str | None, str | None, bool | None]]] = {}
         # phase -> FIFO queue of cost values, from `| TOKENS | ... phase=<phase>` lines only.
         costs: dict[str, list[float | None]] = {}
-        gate_lines: list[tuple[str, str, str | None]] = []  # (gate, outcome, reason)
+        gate_lines: list[tuple[str, str, str | None, str | None]] = []  # (gate, outcome, reason, ts)
         for line in text.splitlines():
             parts = line.split(" | ")
             if len(parts) < 2:
@@ -163,7 +169,8 @@ def read_kit_gates(runs_dir: Path | None = None):
                 gate = parts[2].strip()
                 outcome = parts[3].strip()
                 reason = parts[4].strip() if len(parts) > 4 else None
-                gate_lines.append((gate, outcome, reason))
+                raw_ts = parts[0].strip()
+                gate_lines.append((gate, outcome, reason, raw_ts if parse_ts(raw_ts) else None))
             elif marker == "OUTCOME":
                 if len(parts) < 4:
                     continue
@@ -191,14 +198,14 @@ def read_kit_gates(runs_dir: Path | None = None):
                 except ValueError:
                     cost = None  # malformed cost=: excluded from averages, never a fake 0.0
                 costs.setdefault(phase, []).append(cost)
-        for gate, outcome, reason in gate_lines:
+        for gate, outcome, reason, ts in gate_lines:
             queue = brackets.get(gate)
             start_ts = end_ts = caught = None
             if queue:
                 start_ts, end_ts, caught = queue.pop(0)
             cost_queue = costs.get(gate)
             cost = cost_queue.pop(0) if cost_queue else None
-            rows.append([rid, gate, outcome, caught, reason, start_ts, end_ts, cost])
+            rows.append([rid, gate, outcome, caught, reason, start_ts, end_ts, cost, ts])
     return KIT_GATES_COLUMNS, rows
 
 
@@ -258,7 +265,7 @@ def read_tgcleanup(directory: Path | None = None):
     return TG_COLUMNS, rows
 
 
-# ---- git commit history (SPEC-132, the tool's first git-sourced adapter) --
+# ---- git commit history (the tool's first git-sourced adapter) --
 
 # Column names/order come from `schemas.GIT_FIXES_SCHEMA` (single source of truth, see above).
 GIT_FIXES_COLUMNS = schemas.column_names(schemas.GIT_FIXES_SCHEMA)
@@ -273,7 +280,7 @@ def read_git_fixes(repo_path: Path | None = None):
     """One row per (commit, file-touched) pair across a repo's FULL `git log` history
     (`--no-merges`: this repo's merges are GitHub squash-merges producing one linear
     conventional commit already, so a true 2+-parent merge carries no file list worth
-    reading; SPEC-132 over-test proves one is excluded, not crashed on).
+    reading; a dedicated over-test proves one is excluded, not crashed on).
 
     Read-only: no git WRITE subcommand is ever invoked. Skip-safe: a missing directory, a
     directory with no `.git`, or `git` itself failing/missing all return (columns, []),
@@ -282,8 +289,8 @@ def read_git_fixes(repo_path: Path | None = None):
     Despite the table name (kept literal to the goal spec), this does NOT pre-filter to
     fix()-typed commits: it is a full commit index. `defect-correlation` classifies
     fix-ness at query time (`subject ~ '^fix(\\(.*\\))?!?:'`), the same convention
-    `gate-yield` already uses for its ran/override/skipped classification. See SPEC-132
-    DEC-001 for why: one table has to answer BOTH sides of the correlation (which commit
+    `gate-yield` already uses for its ran/override/skipped classification: one table
+    has to answer BOTH sides of the correlation (which commit
     shipped a run, which later commit fixed it), and pre-filtering to fix-only would lose
     the first side entirely.
     """
@@ -315,7 +322,7 @@ def read_git_fixes(repo_path: Path | None = None):
     return GIT_FIXES_COLUMNS, rows
 
 
-# ---- implementation-notes files (SPEC-133, the upstream-unknowns bridge) --------------------
+# ---- implementation-notes files (the upstream-unknowns bridge) --------------------
 
 # Column names/order come from `schemas.IMPL_NOTES_SCHEMA` (single source of truth, see above).
 IMPL_NOTES_COLUMNS = schemas.column_names(schemas.IMPL_NOTES_SCHEMA)
@@ -333,7 +340,7 @@ _ENTRY_HEADER_RE = re.compile(r"^##\s+(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?\s
 # is free text. A `## `-prefixed entry header line can never match this (it starts with "#",
 # not "no"), so a TITLE merely mentioning "no deviation" as prose (e.g. "## 2026-06-14 Shipping
 # mechanics (no deviation from spec, two host quirks)", confirmed present in the real corpus) is
-# correctly counted as a real logged entry, never mistaken for the marker (SPEC-133 DEC-002).
+# correctly counted as a real logged entry, never mistaken for the marker.
 _ZERO_MARKER_RE = re.compile(r"^\s*[-*]?\s*no deviations?\b", re.IGNORECASE)
 
 # Directory names never descended into while walking for impl-notes files: hidden dirs (this
@@ -349,7 +356,7 @@ def _parse_impl_notes_file(path: Path) -> tuple[int, bool, str | None, str | Non
     last_ts)`; `first_ts`/`last_ts` are `None` when there is no real entry (the marker-only
     case never has one).
 
-    Malformed-file policy (SPEC-133 DEC-003, an explicit over-test case): a file carrying BOTH
+    Malformed-file policy (an explicit over-test case): a file carrying BOTH
     a zero-marker line AND one or more real entry headers is malformed -- the marker's claim
     ("no deviations") directly contradicts the file's own logged content. It is counted as
     entries (`n_deviations` = the real header count) with `zero_marker` forced `False` (a file
@@ -396,11 +403,11 @@ def _parse_impl_notes_file(path: Path) -> tuple[int, bool, str | None, str | Non
 
 def read_impl_notes(repo_path: Path | None = None):
     """One row per hook-enforced `docs/implementation-notes/<slug>.md` file found anywhere
-    under a repo root (SPEC-133): `(repo, slug, file, n_deviations, zero_marker, first_ts,
+    under a repo root: `(repo, slug, file, n_deviations, zero_marker, first_ts,
     last_ts)`.
 
     Shares `config.git_repo_dir()` with `read_git_fixes` rather than a second env knob
-    (SPEC-133 DEC-001): `deviation-rate`'s SUSPECT/CLEAN classification JOINs the two tables,
+: `deviation-rate`'s SUSPECT/CLEAN classification JOINs the two tables,
     and both must describe the SAME repo or the join silently drifts apart per-invocation.
 
     Read-only: no write, ever. Skip-safe: a missing repo path returns (columns, []), matching
@@ -474,18 +481,18 @@ def read_learned(md_path: Path | None = None):
     return LEARNED_COLUMNS, rows
 
 
-# ---- rejected-findings ledger, per-(repo, lens) aggregate (SPEC-137) ----------------------
+# ---- rejected-findings ledger, per-(repo, lens) aggregate ----------------------
 
 # Column names/order come from `schemas.REJECTED_FINDINGS_SCHEMA` (single source of truth).
 REJECTED_FINDINGS_COLUMNS = schemas.column_names(schemas.REJECTED_FINDINGS_SCHEMA)
 
-# The `## Rows` heading only (SPEC-144's format: a `## Format` section carries a TEMPLATE row
+# The `## Rows` heading only (the format: a `## Format` section carries a TEMPLATE row
 # with placeholder cells like `\<lens...\>` earlier in the same file -- that section is a
 # different heading and must never be read as data; see `learned`'s own "## Ledger"-only
 # heading-scope precedent, generalized to a second heading name here).
 _REJECTED_ROWS_HEADING_RE = re.compile(r"^##\s+rows\s*$", re.IGNORECASE)
 
-# The ONE accepted-verbatim field (`date`), a light ISO8601-date shape-gate (SPEC-137 edge
+# The ONE accepted-verbatim field (`date`), a light ISO8601-date shape-gate (edge
 # case 4): a row whose date cell does not match this is skipped, counted, never persisted raw.
 _REJECTED_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -494,7 +501,7 @@ def _parse_rejected_findings_file(path: Path, repo_label: str) -> tuple[dict[str
     """Parse ONE repo's `docs/verification/rejected-findings.md`, `## Rows` heading only:
     `| date | lens | finding-key | verdict | reason |`. Returns `({lens: [date, ...]},
     skipped_count)`. `finding-key`/`reason` cells are read only to confirm the row has 5
-    cells; neither is ever added to the returned dict (SPEC-137's numbers-only contract).
+    cells; neither is ever added to the returned dict (this reader's numbers-only contract).
 
     Skipped-and-counted, never raised: a row with fewer than 5 cells (edge case 2), a row
     whose `verdict` cell is not (case-insensitively) `rejected` (edge case 3 -- the file's own
@@ -540,7 +547,7 @@ def _parse_rejected_findings_file(path: Path, repo_label: str) -> tuple[dict[str
 
 def read_rejected_findings(repos: list[Path] | None = None):
     """One row per (repo, lens) pair with `>= 1` rejected finding, across every repo in
-    `repos` (default `config.rejected_findings_repos()`, SPEC-137 DEC-001): `(repo, lens,
+    `repos` (default `config.rejected_findings_repos()`): `(repo, lens,
     n_rejected, first_ts, last_ts)`.
 
     Skip-safe PER REPO: a repo whose `docs/verification/rejected-findings.md` does not exist
@@ -553,7 +560,7 @@ def read_rejected_findings(repos: list[Path] | None = None):
 
     Read-only: only ever `Path.read_text`s a file, never writes. NUMBERS ONLY: `finding-key`
     and `reason` cell text is read only inside `_parse_rejected_findings_file` to validate a
-    row's shape and is never returned in any column (SPEC-137's stated contract: "finding TEXT
+    row's shape and is never returned in any column (the stated contract: "finding TEXT
     stays in the repo file").
     """
     repo_list = repos if repos is not None else config.rejected_findings_repos()
@@ -578,7 +585,7 @@ def read_rejected_findings(repos: list[Path] | None = None):
     return REJECTED_FINDINGS_COLUMNS, rows
 
 
-# ---- Claude Code session transcripts (SPEC-135, numeric-only) --------------------------------
+# ---- Claude Code session transcripts (numeric-only) --------------------------------
 
 # Column names/order come from `schemas.SESSIONS_SCHEMA` (single source of truth, see above).
 SESSIONS_COLUMNS = schemas.column_names(schemas.SESSIONS_SCHEMA)
@@ -586,11 +593,11 @@ SESSIONS_COLUMNS = schemas.column_names(schemas.SESSIONS_SCHEMA)
 # The exact trailing line the global `~/.claude/CLAUDE.md` adherence canary mandates on every
 # assistant reply. Checked ONLY to derive a per-turn boolean (see `_parse_session_file` below);
 # the text itself is never persisted, matching every other text block this adapter touches
-# (SPEC-135 DEC-003).
+#.
 _CANARY_LINE = "\U0001f431 Neko-san"  # the cat-emoji + "Neko-san" canary line
 
 # A light ISO8601 shape-gate for the ONE accepted-verbatim field (`timestamp`). Defense in
-# depth (SPEC-135 DEC-009): `timestamp` is harness-synthesized, not conversation-derived, so
+# depth: `timestamp` is harness-synthesized, not conversation-derived, so
 # this is not a real leak surface, but the adapter's stated principle is a strict allowlist that
 # never trusts a transcript field's shape -- a non-ISO8601 string is dropped (that line's ts
 # contribution only, not the whole line) rather than persisted raw into first_ts/last_ts.
@@ -602,7 +609,7 @@ def _safe_int(v) -> int:
     raises). A bare `int(x)` on a valid-JSON-but-non-numeric field raises a ValueError whose
     message embeds `x` verbatim; this helper is the privacy-safe coercion the parse loop uses so
     such a value can never reach a CLI traceback (mirrors `_duration_seconds`'s own never-raise
-    contract; a `kit:code-reviewer` CRITICAL finding, SPEC-135 DEC-008)."""
+    contract; a `kit:code-reviewer` CRITICAL finding)."""
     try:
         return int(v or 0)
     except (ValueError, TypeError):
@@ -611,7 +618,7 @@ def _safe_int(v) -> int:
 
 def _parse_session_file(path: Path) -> list | None:
     """Parse ONE session `*.jsonl` file into one row of NUMBERS/timestamps/short-slugs ONLY --
-    the field whitelist named in SPEC-135's Technical Design and copied verbatim into
+    the field whitelist named in the Technical Design and copied verbatim into
     `_meta/megagoals/harness-observatory/DECISIONS.md` for review. Per line, this function reads
     ONLY: `type`, `subtype` (system lines), `timestamp`, `message.usage.{input_tokens,
     output_tokens,cache_read_input_tokens,cache_creation_input_tokens}`, `message.stop_reason`,
@@ -628,7 +635,7 @@ def _parse_session_file(path: Path) -> list | None:
     miss); the string itself is reassigned to `None` immediately after the check and is never
     appended to any accumulator, logged, or returned. This applies to every text block
     encountered, not only ones near the canary check, so even a real secret pasted into a
-    message is only ever glanced at in memory, never captured (SPEC-135 DEC-003/DEC-006).
+    message is only ever glanced at in memory, never captured.
 
     Confirmed during design-time AND real-corpus smoke-testing: `tool_result` blocks (and their
     `is_error` flag) live under a `type == "user"` line (the tool-result turn Claude Code
@@ -641,7 +648,7 @@ def _parse_session_file(path: Path) -> list | None:
 
     Sidechain (subagent, `isSidechain: true`) turns are interleaved inline in the SAME file and
     are NOT filtered out: every assistant-typed line in a file contributes to that one file's row
-    (SPEC-135 DEC-006 -- one file is one session, whether or not it dispatched subagents).
+    (-- one file is one session, whether or not it dispatched subagents).
 
     Tolerant: a malformed/truncated JSON line is skipped, never raises; a file with zero
     timestamped lines returns `None` (no row -- an empty/junk file is not a counted session).
@@ -658,7 +665,7 @@ def _parse_session_file(path: Path) -> list | None:
                 # ValueError whose message embeds the offending value VERBATIM; if that
                 # propagated out of rebuild() into a CLI traceback it would print transcript-
                 # sourced content in the clear (a `kit:code-reviewer` CRITICAL finding on the
-                # finished diff, SPEC-135 DEC-008). One malformed line is skipped, never crashes
+                # finished diff). One malformed line is skipped, never crashes
                 # the whole file's parse and never surfaces its content in an exception string.
                 try:
                     line = line.strip()
@@ -763,7 +770,7 @@ def read_sessions(root: Path | None = None):
     return SESSIONS_COLUMNS, rows
 
 
-# ---- secret-guard audit log (SPEC-135, counts only) -------------------------------------------
+# ---- secret-guard audit log (counts only) -------------------------------------------
 
 # Column names/order come from `schemas.SAFETY_SCHEMA` (single source of truth, see above).
 SAFETY_COLUMNS = schemas.column_names(schemas.SAFETY_SCHEMA)
@@ -803,7 +810,7 @@ def read_safety(log_path: Path | None = None):
     return SAFETY_COLUMNS, rows
 
 
-# ---- memory-verify sweep (SPEC-136) --------------------------------------------------------
+# ---- memory-verify sweep --------------------------------------------------------
 
 # Column names/order come from `schemas.MEMORY_SCHEMA` (single source of truth, see above).
 MEMORY_COLUMNS = schemas.column_names(schemas.MEMORY_SCHEMA)
@@ -820,3 +827,208 @@ def read_memories(repo_dir: Path | None = None, projects_root: Path | None = Non
     now = _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
     rows = [[u.store, u.slug, u.written, now, u.dead_ref_count] for u in units]
     return MEMORY_COLUMNS, rows
+
+
+# ---- ceremony lens readers: git line counts, run-ledger line counts, subagent transcripts ----
+
+GIT_LINES_COLUMNS = schemas.column_names(schemas.GIT_LINES_SCHEMA)
+LEDGER_LINES_COLUMNS = schemas.column_names(schemas.LEDGER_LINES_SCHEMA)
+SUBAGENT_RUNS_COLUMNS = schemas.column_names(schemas.SUBAGENT_RUNS_SCHEMA)
+SUBAGENT_SCAN_COLUMNS = schemas.column_names(schemas.SUBAGENT_SCAN_SCHEMA)
+
+_GIT_LINES_FORMAT = "%x1e%H%x1f%cI%x1f%s"
+
+
+def read_git_lines(repo_path: Path | None = None, since: _dt.datetime | None = None):
+    """One row per non-merge commit committed at or after `since`, with added and deleted line
+    counts from `git log --numstat`. Bounded by `--since` (never full history): the caller
+    passes the window start, and `None` means no window, so the table is empty. A binary file
+    (`-` counts) adds 0 lines and bumps `binary_files`. Skip-safe like `read_git_fixes`."""
+    repo = repo_path or config.git_repo_dir()
+    if since is None or not repo.exists() or not (repo / ".git").exists():
+        return GIT_LINES_COLUMNS, []
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "log", f"--since=@{int(since.timestamp())}",
+             f"--format={_GIT_LINES_FORMAT}", "--numstat", "--no-merges"],
+            capture_output=True, text=True, timeout=120,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return GIT_LINES_COLUMNS, []
+    rows = []
+    for block in out.split("\x1e"):
+        if not block.strip():
+            continue
+        lines = block.split("\n")
+        header = lines[0].split("\x1f")
+        if len(header) < 3:
+            continue
+        added = deleted = binary = 0
+        for ln in lines[1:]:
+            f = ln.split("\t")
+            if len(f) < 3:
+                continue
+            if f[0].isdigit() and f[1].isdigit():
+                added += int(f[0])
+                deleted += int(f[1])
+            else:
+                binary += 1
+        rows.append([header[0], header[1], header[2], added, deleted, binary])
+    rows.sort(key=lambda r: (r[1], r[0]))
+    return GIT_LINES_COLUMNS, rows
+
+
+def read_ledger_lines(runs_dir: Path | None = None):
+    """One row per run ledger: how many `START`, `TOKENS` and `GATE` lines it holds."""
+    d = runs_dir or (config.kit_log_dir() / "runs")
+    if not d.exists():
+        return LEDGER_LINES_COLUMNS, []
+    rows = []
+    for f in sorted(d.glob("*.log")):
+        try:
+            text = f.read_text()
+        except OSError:
+            continue
+        n = {"START": 0, "TOKENS": 0, "GATE": 0}
+        for line in text.splitlines():
+            parts = line.split(" | ", 2)
+            if len(parts) >= 2 and parts[1].strip() in n:
+                n[parts[1].strip()] += 1
+        rows.append([f.stem, n["START"], n["TOKENS"], n["GATE"]])
+    return LEDGER_LINES_COLUMNS, rows
+
+
+_RID_TAG_RE = re.compile(r"\brid=([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
+_USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens",
+               "cache_creation_input_tokens")
+
+
+def _read_subagent_transcript(path: Path):
+    """Parse one `agent-<id>.jsonl`. Returns `(first_ts, last_ts, tokens)` or None when the
+    file cannot be read or a non-final line is not valid JSON. Reads ONLY `timestamp`,
+    `message.id` and `message.usage.*`; message content is never assigned to anything that
+    outlives the loop iteration. Usage repeats per streamed message (the same id on several
+    lines, `output_tokens` growing), so the LAST line per id wins. The id is `message.id`,
+    else the top-level `requestId`; a usage line with neither shares ONE anonymous slot (last
+    wins), so streamed lines with no id undercount rather than double count. Only the first
+    and last line are parsed for timestamps; every other line is parsed only when it carries a
+    `"usage"` key. The file streams line by line (transcripts are large), and a malformed LAST
+    line is tolerated: an in-flight subagent is still being written."""
+    usage_by_id: dict[str, list[int]] = {}
+    first_ts = last_ts = None
+    pending = None  # the newest non-blank line, parsed only once we know it is the last
+
+    def take(ln, is_first, is_last):
+        nonlocal first_ts, last_ts
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            return is_last  # a bad last line is tolerated, any other is not
+        if not isinstance(d, dict):
+            return True
+        ts = d.get("timestamp")
+        if isinstance(ts, str):
+            if is_first:
+                first_ts = ts
+            if is_last:
+                last_ts = ts
+        msg = d.get("message")
+        usage = msg.get("usage") if isinstance(msg, dict) else None
+        if isinstance(usage, dict):
+            mid = msg.get("id")
+            rid = d.get("requestId")
+            key = mid if isinstance(mid, str) else (rid if isinstance(rid, str) else "")
+            usage_by_id[key] = [_safe_int(usage.get(k)) for k in _USAGE_KEYS]
+        return True
+
+    seen = 0
+    try:
+        with open(path, errors="replace") as fh:
+            for ln in fh:
+                if not ln.strip():
+                    continue
+                if pending is not None:
+                    prev, prev_first = pending
+                    if (prev_first or '"usage"' in prev) and not take(prev, prev_first, False):
+                        return None
+                pending = (ln, seen == 0)
+                seen += 1
+    except OSError:
+        return None
+    if pending is None:
+        return None, None, [0, 0, 0, 0]
+    if not take(pending[0], pending[1], True):
+        return None
+    totals = [sum(v[j] for v in usage_by_id.values()) for j in range(4)]
+    return first_ts, last_ts, totals
+
+
+def read_subagents(root: Path | None = None, since: _dt.datetime | None = None,
+                   brackets: list[tuple[str, float, float]] | None = None):
+    """Subagent transcripts under `<root>/<project>/<session>/subagents/`, as two results:
+    `(runs_cols, runs_rows, scan_cols, scan_rows)`.
+
+    Only files whose mtime is at or after `since` are opened (transcripts are large);
+    every file still counts toward `earliest` (oldest mtime on disk, the retention figure). A
+    file with a malformed meta or jsonl line is skipped and counted, never fatal.
+
+    A dispatch joins a rid in this order: (1) a `rid=<rid>` token in the meta `description`
+    (`rid_source=tag`); (2) its first message timestamp inside exactly one rid's build bracket
+    from `brackets` (`(rid, start_epoch, end_epoch)`; `window`, or `ambiguous` when two
+    different rids contain it); (3) `none`. Never `gitBranch` or `cwd`: the lead session often
+    runs from another repo. The description text itself is discarded after the tag match."""
+    d = root or config.sessions_dir()
+    scan = [0, 0, 0, None]
+    if since is None or not d.exists():
+        return SUBAGENT_RUNS_COLUMNS, [], SUBAGENT_SCAN_COLUMNS, [scan]
+    since_epoch = since.timestamp()
+    earliest: float | None = None
+    rows = []
+    for meta in sorted(d.glob("*/*/subagents/agent-*.meta.json")):
+        # never follow a directory symlink out of the root, and never open a non-regular file
+        # (a FIFO named agent-x.jsonl blocks the read forever)
+        if any(q.is_symlink() for q in list(meta.parents)[:3]) or not meta.is_file():
+            continue
+        jsonl = meta.with_name(meta.name[: -len(".meta.json")] + ".jsonl")
+        has_jsonl = jsonl.is_file()
+        try:
+            mtime = (jsonl if has_jsonl else meta).stat().st_mtime
+        except OSError:
+            continue
+        scan[0] += 1
+        earliest = mtime if earliest is None else min(earliest, mtime)
+        if mtime < since_epoch or not has_jsonl:
+            continue
+        try:
+            m = json.loads(meta.read_text())
+            agent_type = m.get("agentType")
+            model = m.get("model")
+            desc = m.get("description")
+        except (OSError, ValueError, AttributeError):
+            scan[2] += 1
+            continue
+        parsed = _read_subagent_transcript(jsonl)
+        if parsed is None:
+            scan[2] += 1
+            continue
+        scan[1] += 1
+        first_ts, last_ts, tokens = parsed
+        tag = _RID_TAG_RE.search(desc) if isinstance(desc, str) else None
+        rid = tag.group(1) if tag else None
+        source = "tag" if tag else "none"
+        if not tag and brackets:
+            t = parse_ts(first_ts)
+            hit = sorted({r for r, a, b in brackets if t and a <= t.timestamp() <= b})
+            if len(hit) == 1:
+                rid, source = hit[0], "window"
+            elif len(hit) > 1:
+                source = "ambiguous"
+        rows.append([
+            rid, meta.parent.parent.name, meta.name[len("agent-"):-len(".meta.json")],
+            agent_type if isinstance(agent_type, str) else "?",
+            model if isinstance(model, str) else "?", first_ts, last_ts, *tokens, source,
+        ])
+    if earliest is not None:
+        scan[3] = _dt.datetime.fromtimestamp(earliest, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows.sort(key=lambda r: (r[5] or "", r[2]))
+    return SUBAGENT_RUNS_COLUMNS, rows, SUBAGENT_SCAN_COLUMNS, [scan]

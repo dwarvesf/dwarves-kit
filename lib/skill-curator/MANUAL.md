@@ -1,7 +1,7 @@
 # skill-curator MANUAL
 
 Daily-use guide. What it is + the design: [README.md](./README.md) and
-[docs/architecture.md](./docs/architecture.md). When something breaks: [RUNBOOK.md](./RUNBOOK.md).
+[docs/architecture.md](./docs/architecture.md). When something breaks: [RUNBOOK.md](./docs/RUNBOOK.md).
 
 | Task | Section |
 |---|---|
@@ -50,13 +50,13 @@ draft into the live library; reject sets it aside (recoverable).
 
 ```bash
 skill-review list                 # pick a slug
-# read ~/.claude/skill-proposals/<slug>/SKILL.md and vet it against superpowers:writing-skills
+# read ~/.claude/skill-proposals/<slug>/SKILL.md and vet it against the skill-review quality bar
 skill-review promote <slug>       # mv into ~/.claude/skills/<slug>/
 skill-review promote <slug> --force   # only if a live skill of that name already exists
 skill-review reject <slug>        # mv to skill-proposals/_rejected/<slug>/ (recoverable, not deleted)
 ```
 
-Or run the `/skill-review` skill for the guided, vet-each-draft flow (it runs the writing-skills
+Or run the `/skill-review` skill for the guided, vet-each-draft flow (it runs the quality-bar
 checklist for you, then calls these commands).
 
 **Gotcha:** exit codes tell you why a promote refused: `2` no such draft, `3` the draft still
@@ -112,7 +112,7 @@ to skip the model entirely on sessions with no signal markers (opt-in; skips are
 `skip-no-signal` so you can audit what it dropped before trusting it , see ADR-0010).
 
 **Gotcha:** the reviewer always runs `--allowedTools ""` (the model can write nothing); that is not
-configurable by design (SPEC-103 DEC-008 / ADR-0001).
+configurable by design.
 
 ## 6. Turn it off
 

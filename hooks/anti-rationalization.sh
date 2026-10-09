@@ -1,4 +1,5 @@
 #!/bin/bash
+# anti-rationalization.sh -- Stop hook that blocks Claude from declaring work done while rationalizing incomplete work or guess-fixes.
 # anti-rationalization.sh — Stop hook
 # Catches Claude declaring work complete while rationalizing incomplete work.
 # Source: Trail of Bits anti-rationalization pattern (command-based v1)
@@ -20,6 +21,20 @@ STOP_ACTIVE=$(echo "$INPUT" | jq -r '.stop_hook_active // false')
 RESPONSE=$(echo "$INPUT" | jq -r '.assistant_response // empty')
 [ -z "$RESPONSE" ] && exit 0
 
+# Off by config? `[gate] understanding_gate = false` in the project's gate config (or the
+# operator overlay), resolved by lib/gate/gate-policy.sh; this hook reads no config itself.
+# Only exit 1 from the reader means off; a broken reader means on.
+POLICY="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-policy.sh"
+if [ -f "$POLICY" ]; then
+  PRC=0; bash "$POLICY" enabled understanding_gate "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || PRC=$?
+  if [ "$PRC" -eq 1 ]; then
+    LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+    mkdir -p "$LOG_DIR" 2>/dev/null || true
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | OFF-BY-CONFIG | understanding_gate | ${DWARVES_KIT_INVOCATION_CWD:-$(pwd)}" >> "$LOG_DIR/anti-rationalization.log" 2>/dev/null || true
+    exit 0
+  fi
+fi
+
 # Debug logging
 if [ "${DWARVES_KIT_DEBUG:-0}" = "1" ]; then
   echo "[dwarves-kit:anti-rat] checking response (${#RESPONSE} chars)" >&2
@@ -37,11 +52,11 @@ PATTERNS=(
 )
 
 for PATTERN in "${PATTERNS[@]}"; do
-  if echo "$RESPONSE" | grep -qi "$PATTERN"; then
+  if grep -qi "$PATTERN" < <(echo "$RESPONSE"); then
     # Log for future eval corpus
     LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
     mkdir -p "$LOG_DIR"
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | $PATTERN | $(pwd)" >> "$LOG_DIR/anti-rationalization.log"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED | $PATTERN | ${DWARVES_KIT_INVOCATION_CWD:-$(pwd)}" >> "$LOG_DIR/anti-rationalization.log"
 
     [ "${DWARVES_KIT_DEBUG:-0}" = "1" ] && echo "[dwarves-kit:anti-rat] BLOCKED on pattern: $PATTERN" >&2
 
@@ -50,7 +65,7 @@ for PATTERN in "${PATTERNS[@]}"; do
   fi
 done
 
-# Guess-fix guard (SPEC-013). Backstop for the debug iron law:
+# Guess-fix guard. Backstop for the debug iron law:
 # "no fix without a recorded root cause". Gated so it is silent outside a
 # debug session: it fires ONLY when an active ledger under .claude/debug/
 # still has an empty "## Root cause" AND the response shows a guess-fix smell.
@@ -82,10 +97,10 @@ if [ -d ".claude/debug" ]; then
 
   if [ "$UNDIAGNOSED" = "1" ]; then
     for PATTERN in "${GUESS_FIX_PATTERNS[@]}"; do
-      if echo "$RESPONSE" | grep -qi "$PATTERN"; then
+      if grep -qi "$PATTERN" < <(echo "$RESPONSE"); then
         LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
         mkdir -p "$LOG_DIR"
-        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED-GUESSFIX | $PATTERN | $(pwd)" >> "$LOG_DIR/anti-rationalization.log"
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED-GUESSFIX | $PATTERN | ${DWARVES_KIT_INVOCATION_CWD:-$(pwd)}" >> "$LOG_DIR/anti-rationalization.log"
 
         [ "${DWARVES_KIT_DEBUG:-0}" = "1" ] && echo "[dwarves-kit:anti-rat] BLOCKED guess-fix: $PATTERN" >&2
 
@@ -96,11 +111,11 @@ if [ -d ".claude/debug" ]; then
   fi
 fi
 
-# Phantom-implementation guard (SPEC-014). On a completion claim, block if the
+# Phantom-implementation guard. On a completion claim, block if the
 # uncommitted diff's ADDED lines contain a strong "not implemented" stub marker.
 # Scoped tight (completion claim + added lines + strong markers only) so bare
 # TODO/FIXME and mid-work states never trip it. Source: claudekit self-review.
-if echo "$RESPONSE" | grep -qiE '\b(all done|done\b|complete|completed|finished|ready for review|ready to ship|all set|implemented (it|the))' \
+if grep -qiE '\b(all done|done\b|complete|completed|finished|ready for review|ready to ship|all set|implemented (it|the))' < <(echo "$RESPONSE") \
    && command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
   # Anchor to lines that ARE a stub statement, not lines that merely mention the
   # token (so code that defines/tests these markers does not self-trigger).
@@ -109,7 +124,7 @@ if echo "$RESPONSE" | grep -qiE '\b(all done|done\b|complete|completed|finished|
   if [ -n "$PHANTOM" ]; then
     LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
     mkdir -p "$LOG_DIR"
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED-PHANTOM | $(pwd)" >> "$LOG_DIR/anti-rationalization.log"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | BLOCKED-PHANTOM | ${DWARVES_KIT_INVOCATION_CWD:-$(pwd)}" >> "$LOG_DIR/anti-rationalization.log"
 
     [ "${DWARVES_KIT_DEBUG:-0}" = "1" ] && echo "[dwarves-kit:anti-rat] BLOCKED phantom-impl" >&2
 

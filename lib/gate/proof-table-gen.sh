@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # proof-table-gen.sh -- thin launcher for the proof-of-done confirmation-table
-# generator (SPEC-132). Resolves the kit's durable log dir the exact way
+# generator. Resolves the kit's durable log dir the exact way
 # lib/gate/gate-ledger.sh does (sources lib/telemetry/kit-log-dir.sh, so there is ONE resolver, not
 # a second copy), then delegates ledger-parsing + table rendering to the sibling
 # Python module -- bash-3.2 (the macOS CI runner's default /bin/bash, the same
@@ -16,7 +16,7 @@ set -euo pipefail
 # SCRIPT_ROOT = where this script + its libs live (always the real repo); used to source
 # libs and locate the .py. KIT_ROOT = the LOGICAL kit root the generator confines output
 # under (docs/verification/generated) and derives the default out-path from. KIT_ROOT defaults
-# to SCRIPT_ROOT but honors a pre-set env override (SPEC-134 test seam), so the SPEC-134 path
+# to SCRIPT_ROOT but honors a pre-set env override (test seam), so the path
 # confinement can be exercised against a throwaway docs/verification/generated without polluting
 # the real repo. Libs are always sourced from SCRIPT_ROOT, so a fake KIT_ROOT can never break
 # sourcing.

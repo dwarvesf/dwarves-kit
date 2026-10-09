@@ -1,6 +1,6 @@
 ---
 name: task-verifier
-description: Verifies a completed task against its spec acceptance criteria. Run after each worker subagent completes a task. Read-only -- cannot modify the codebase.
+description: Verifies a completed task against its spec acceptance criteria. Callers invoke it per task or, under /kit:execute, once over every task of the build. Read-only -- cannot modify the codebase.
 tools:
   - Read
   - Grep
@@ -204,7 +204,7 @@ Issues:
 
 Source: superpowers v5.0.7 `skills/subagent-driven-development/spec-reviewer-prompt.md` -- "verify by reading code, not by trusting report" framing and the "extra / unneeded work" category (Section 3b above).
 
-## Return contract (distilled return, SPEC-087 Mechanism C)
+## Return contract (distilled return)
 
 Your response to the lead is a BOUNDED summary, not a dump. Return only:
 

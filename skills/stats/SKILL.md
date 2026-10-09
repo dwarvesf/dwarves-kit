@@ -1,6 +1,6 @@
 ---
 name: stats
-description: Query or render the state of the scattered kit/tide/tg-cleanup/learned ledgers (the dwarves-kit gate/proof/telemetry corpus, tide file-move state, tg-cleanup snapshots, the learning ledger), and detect + propose backlog rows off anomalies in that state. Use when the operator asks to SEE ledger state -- "show me the ledger state", "my debt", "understanding debt", "telemetry", "token cost" / "how much am I spending on tokens", "kit runs" / "kit lane telemetry", "ledger status", "render the ledger", "ledger dashboard", "share this as an artifact" (mid-ledger-conversation) -- or to check/propose off it -- "any ledger anomalies", "is my debt over threshold", "propose a backlog row from the ledger state". Drives the read-only `stats` CLI (dwarves-kit/lib/stats) and renders the result as EITHER an in-terminal reply (bot-reply-formatting , tables + bar-fills) or a shareable web Artifact, both from the same one query; `stats anomalies` is the feedback-loop path, PROPOSE-only (stages a cc-backlog candidate, never files a board row). READ-ONLY by hard contract over every source ledger , the CLI never writes back to a source ledger; the one exception is `stats anomalies --propose`, whose ONLY write is the gitignored cc-backlog staging buffer. NOT for editing/mutating any ledger. NOT for ad-hoc SQL exploration (drive `stats query`/`stats show` directly for that; this skill is the rendered-answer path). NOT a persistent TUI/app -- there is no daemon here, only an on-demand agent-driven query + render + propose.
+description: Query or render ledger state and propose backlog rows off anomalies. Use when asked to SEE it -- "show me the ledger state", "my debt", "understanding debt", "telemetry", "token cost", "kit runs", "render the ledger" -- or to check it -- "any ledger anomalies". NOT for editing/mutating any ledger. NOT for ad-hoc SQL exploration. NOT a persistent TUI/app.
 ---
 
 # stats
@@ -11,12 +11,20 @@ neighbors (tide, tg-cleanup, learned-ledger) already write. The tool dir is
 there). **Everything is read-only: the CLI never writes back to a source ledger; there
 is no path through this skill that mutates anything.**
 
+## Scope and triggers
+
+Covers the ledgers `stats` reads: the dwarves-kit gate/proof/telemetry corpus, tide file-move state, tg-cleanup snapshots, the learning ledger. Additional trigger phrases: "understanding debt", "telemetry", "how much am I spending on tokens", "kit runs", "kit lane telemetry", "ledger status", "render the ledger", "ledger dashboard", "share this as an artifact" (mid-ledger-conversation), "is my debt over threshold", "propose a backlog row from the ledger state".
+
+Drives the read-only `stats` CLI (dwarves-kit/lib/stats) and renders the result as EITHER an in-terminal reply (bot-reply-formatting, tables + bar-fills) or a shareable web Artifact, both from the same one query; `stats anomalies` is the feedback-loop path, PROPOSE-only (stages a cc-backlog candidate, never files a board row). READ-ONLY by hard contract over every source ledger, the CLI never writes back to a source ledger; the one exception is `stats anomalies --propose`, whose ONLY write is the gitignored cc-backlog staging buffer.
+
+For ad-hoc SQL exploration, drive `stats query`/`stats show` directly; this skill is the rendered-answer path. There is no persistent TUI/app or daemon here, only an on-demand agent-driven query + render + propose.
+
 ## One data path: always query via the `stats` CLI
 
 Never re-derive a ledger reading by grepping `~/.local/state/dwarves-kit/logs/` or
 `tide`'s sqlite or `tg-cleanup`'s json yourself , that is a second, divergent data
-source and breaks the whole point of the lens (SG-02 already reuses `lane-telemetry`
-for the kit read; re-implementing it here would drift). Always go through `stats`.
+source and breaks the whole point of the lens (the understanding-gate work already reuses
+`lane-telemetry` for the kit read; re-implementing it here would drift). Always go through `stats`.
 
 ## Which command answers which question
 
@@ -25,6 +33,7 @@ for the kit read; re-implementing it here would drift). Always go through `stats
 | "show me the ledger state" / "kit runs" / "kit lane telemetry" | `stats render kit_runs --surface terminal` |
 | "my debt" / "understanding debt" | `stats anomalies` (checks `SUM(kit_runs.gates_ovr)` against threshold; this is the current debt signal, superseding a raw grep over `\| DEBT \|` lines). For the raw numbers behind it, `stats query "SELECT rid, gates_ovr FROM kit_runs WHERE gates_ovr > 0" --surface terminal` |
 | "any ledger anomalies" / "should I propose anything" | `stats anomalies` (report only) or `stats anomalies --propose` (stage a candidate row per fired anomaly into the cc-backlog staging buffer; never files a board row) |
+| "is the pipeline ceremony" / "gate work vs what shipped" / "dispatches and tokens per run" | `stats ceremony` (add `--json`, `--from/--to` or `--since-sha` to compare windows); the `ceremony_share` anomaly shows in `stats anomalies` |
 | "telemetry" (tide moves) | `stats render tide_moves --surface terminal` |
 | "token cost" / "how much am I spending on tokens" | `stats render tide_tier_b_calls --surface terminal` (per-call cost/token rows); for a spike check specifically, `stats anomalies` |
 | "ledger status" / a quick glance at everything | `stats tables` first (row counts per table), then render the table the operator actually cares about |
@@ -73,13 +82,13 @@ uv run stats anomalies --propose
 ```
 
 If the db has never been built on this host, `stats render` (like `show`/`query`)
-lazy-rebuilds from the source files first (SG-02 behavior, unchanged here); no extra
+lazy-rebuilds from the source files first (existing lane-telemetry behavior, unchanged here); no extra
 step needed.
 
 ## Install
 
 This skill's canonical source is this file (`skills/stats/SKILL.md`; relocated
-from `lib/stats/skill/` per ADR-0034 decision 8 -- at the old subsystem-internal
+from `lib/stats/skill/` -- at the old subsystem-internal
 path it never installed, because `install.sh` globs `skills/*/SKILL.md` only).
 It now installs automatically on both install paths (bash installer + plugin),
 same as `get-api-docs` and `skill-review`. No symlink step needed; edit the
@@ -94,7 +103,7 @@ in-repo file.
   show` directly; this skill is the rendered-answer path, not a SQL console.
 - Filing a board row directly , `stats anomalies --propose` only STAGES a candidate;
   promoting it to `_meta/BACKLOG.md` still goes through the existing `board promote`
-  human gate (ex `add-backlog`, ADR-0034), same as any other cc-backlog candidate.
+  human gate (ex `add-backlog`), same as any other cc-backlog candidate.
 - A persistent dashboard or TUI , there isn't one; every render (or anomaly check) is
   one on-demand query, driven by the agent, per the ROADMAP's binding "consumer is the
   agent on-demand, not a human TUI" decision.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# mutation-smoke.sh -- ADVISORY mutation smoke (SPEC-131, kit-run-integrity SG-04).
+# mutation-smoke.sh -- ADVISORY mutation smoke (kit-run-integrity).
 #
-# The HONESTLY-PROVEN check that coverage-delta (SG-03) cannot be: coverage sees whether a
+# The HONESTLY-PROVEN check that coverage-delta cannot be: coverage sees whether a
 # changed line HAS a test near it; this asks whether that test actually BITES. It mutates a
 # line in the CHANGED code and re-runs the suite. A biting suite (the mutation is caught ->
 # the suite goes red) is quiet; a NON-biting suite (the mutation survives -> the suite stays
@@ -39,6 +39,8 @@
 #   MUTATION_SMOKE_RID       run id for the ledger marker (default: gate-ledger.sh rid)
 
 set -uo pipefail   # NB: no -e; the whole point is to run a suite that may fail and keep going.
+# A mutation run executes the suite for real: tests/test-wrap-land.sh skips cached sections otherwise.
+export LAND_CACHE=0
 
 MS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 MAX="${MUTATION_SMOKE_MAX:-5}"
@@ -214,7 +216,7 @@ run() {  # [<base>]
   while IFS="$(printf '\t')" read -r file lineno orig mut; do
     [ "$attempts" -ge "$MAX" ] && break
     [ -f "$file" ] || continue
-    [ -L "$file" ] && continue   # SPEC-134: never mutate through a symlink (defense-in-depth)
+    [ -L "$file" ] && continue   # never mutate through a symlink (defense-in-depth)
     attempts=$((attempts+1))
 
     CUR_FILE="$file"; CUR_BK="$(mktemp)"; cp "$file" "$CUR_BK"

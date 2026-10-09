@@ -16,7 +16,7 @@ lint and this page ever disagree, the lint wins and this page is the bug.
 | **C2 Wiring** | Every module executable is reachable from an operator surface: a `bin/` entry or a `lib/<mod>/<mod>.sh` dispatcher case. A tool nobody can invoke is a tool nobody runs. | `session-audit` shipped with tests, docs and a proof, and no dispatcher case: the advertised `session audit run` did not resolve. `plugin-check` lived only at its deep lib path for 9 days. |
 | **C3 Docs** | Every module has `README.md`, a spec (`SPEC.md` or `docs/specs/SPEC-NNN-*.md`), and `docs/proof-of-done.md`. | `plugin-check` had a 27-assertion suite and no proof-of-done, so the kit's own done-gate had nothing to read. The evidence existed; the artifact did not. |
 | **C4 Tests** | Every module has at least one `tests/*.sh`. | Baseline. A module with no test is a claim with no evidence. |
-| **C5 Currency** | Every proposer emits `## [staged]` blocks through `lib/learn/staging-format.py` and never writes a board directly. The human gate (`board promote`) owns that write. | Three proposal shapes for one gate. `session-audit triage` invented a fourth before review caught it. `session intel` (T6) and `/kit:retro` (T7) emitted prose nobody could promote until 2026-07-15; every proposer now speaks the one currency. |
+| **C5 Currency** | Every proposer emits `## [staged]` blocks through `lib/reflect/staging-format.py` and never writes a board directly. The human gate (`board promote`) owns that write. | Three proposal shapes for one gate. `session-audit triage` invented a fourth before review caught it. `session intel` (T6) and `/kit:retro` (T7) emitted prose nobody could promote until 2026-07-15; every proposer now speaks the one currency. |
 | **C6 Durable root** | Anything that persists resolves its path through `lib/telemetry/kit-log-dir.sh` (SPEC-097). Never hardcode `~/.claude/dwarves-kit/logs`. | `queue.sh` defaulted its journal into the exact path a plugin reinstall wipes: the one telemetry corpus SPEC-097 did not protect. |
 | **C7 Portable tests** | No test invokes a tool CI lacks (`rg`, `fd`, `sd`, `bat`...). Use POSIX `grep`/`find`. | The C1 lint's first cut used `rg`. On CI, `rg` is absent, the sweep produced no output, and the emptiness-assert **passed vacuously**. Only its negative control caught it. |
 
@@ -106,13 +106,13 @@ Work the list, in this order. Every step has a check you can run.
 5. **If it proposes anything, use the currency.** `## [staged]` blocks via `staging-format.py`, deduped against staging + board, promoted by a human. Never write a board. Check: C5.
 6. **If it persists anything, use the root.** `kit_resolve_log_dir`. Check: C6.
 7. **Docs + proof + tests ride in the same PR.** README, spec, `docs/proof-of-done.md` with a run-table and at least one negative control, `tests/*.sh`. Check: C3, C4.
-8. **Run the contract before the PR.** `bash tests/test-kit-contract.sh`. It is the same lint CI runs; failing it locally costs a minute, failing it on CI costs a round trip.
+8. **Run the contract before the PR.** `bash tests/test-kit-contract.sh`. A bare `bash tests/run-all.sh` runs it too: it is one of the six always-on lints, on every diff. Nothing in CI runs on a push or a pull request, so this local run is the only thing standing between a broken shape and master.
 
 ## Where this sits in the harness loop
 
 The contract is a **Check**-stage gate, and it fires at two boundaries:
 
-- **Build -> Check**: `tests/test-kit-contract.sh` runs in CI on every PR. Mechanical rules only (naming, wiring, docs presence, currency, root, portability). It cannot judge whether the docs are any *good*.
+- **Build -> Check**: `tests/test-kit-contract.sh` runs locally on every diff, as an always-on suite of `tests/run-all.sh`, and again in the release-tag CI run. Mechanical rules only (naming, wiring, docs presence, currency, root, portability). It cannot judge whether the docs are any *good*.
 - **Check (judgment)**: for that, dispatch the review lenses. `kit:advisor` (the cross-cutting lens) plus a domain reviewer, and for a new module `kit:agent-effectiveness` if it ships an agent. A lint proves the shape; a reviewer proves the substance. Run both; the lint is cheap and the reviewer is not fooled by a technically-compliant README.
 
 Neither replaces the other. The 2026-07-14 sweep found 19 pipelines that all passed CI and

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# mega-merge.sh -- ship-layer auto-merge ENFORCEMENT for the mega lane (ADR-0028 P2/P3,
-# kit-hardening SG-08). Auto-merge RIDES ON the ship-gate; it never bypasses it.
+# mega-merge.sh -- ship-layer auto-merge ENFORCEMENT for the mega lane (P2/P3,
+# kit-hardening). Auto-merge RIDES ON the ship-gate; it never bypasses it.
 #
 # DECISION is separated from ACTION (two verbs) so the decision is testable without side
 # effects, and the action is dry-run by default so a passing gate alone never touches `gh`:
@@ -18,30 +18,30 @@
 #                                           gate REFUSES unconditionally (prints BLOCKED,
 #                                           logs it, exits nonzero, never touches `gh`) --
 #                                           a failing/missing gate can never auto-merge,
-#                                           the exact mis-build ADR-0028 names as the risk.
+#                                           the exact mis-build this design names as the risk.
 #                                           A passing gate still only PRINTS the `gh pr
 #                                           merge` it would run unless --execute is given.
 #
 # Per-run merge posture (mirrors the ops-toolkit plan-for-mega-goal skill's
-# merge_autonomy knob; the ONE team-facing flag ADR-0028 calls out):
+# merge_autonomy knob; the ONE team-facing flag this design calls out):
 #   MEGA_MERGE_POSTURE=auto-to-final (default) | per-pr-review
 #     auto-to-final  -- an `auto`-tagged sub-goal's PR merges once its gate passes
 #                       (still requires --execute to actually call gh; see above).
 #     per-pr-review  -- merge ALWAYS dry-runs, regardless of --execute or the gate
 #                       result, so a team run keeps a human on every PR.
-#   Resolution (SPEC-187 / SG-03): --posture=<value> flag > MEGA_MERGE_POSTURE env >
+#   Resolution: --posture=<value> flag > MEGA_MERGE_POSTURE env >
 #   the config layer's [mega].mega_merge_posture (project .kit.toml > kit-root kit.toml) >
 #   default auto-to-final. The env var still wins over config outright, same as every other
 #   `[mega]` knob orchestrate.sh resolves.
 #
 # commands/mega.md routes a `gate`-tagged sub-goal or the held final PR away from `merge`
 # at the PROMPT level (mirrors /kit:dispatch and the skill: a human always merges those).
-# SPEC-100 (ID-083) adds a CODE-LEVEL backstop: `merge` itself calls `_merge_exclusion`,
+# A CODE-LEVEL backstop: `merge` itself calls `_merge_exclusion`,
 # which reads the PR's GitHub STATE (draft / hold-label / bracketed title marker) and
 # refuses , fail-closed on unreadable OR malformed state , so a prompt-rationalizing model
 # cannot merge past the exclusion for a MARKED held PR even if the prompt-level rule is
 # absent. It defends a MARKED PR; it does not synthesize a mark (an un-marked held PR must be
-# opened draft/labelled at creation , enforcement tracked as ID-089). Defense-in-depth, not a
+# opened draft/labelled at creation). Defense-in-depth, not a
 # replacement for the routing.
 #
 # Subcommands:
@@ -52,12 +52,14 @@ set -uo pipefail
 MM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_ROOT="$(cd "$MM_DIR/.." && pwd)"  # the lib/ dir; cross-subsystem siblings resolve as "$LIB_ROOT/<subsystem>/<file>"
 GATE_LEDGER="${MEGA_MERGE_GATE_LEDGER:-$LIB_ROOT/gate/gate-ledger.sh}"
-# Config layer (SPEC-187 / SG-03): see kit-config.sh header. Sourced once; idempotent if a
+SHIP_RULES="$LIB_ROOT/gate/ship-rules.sh"
+SPEC_FIND="$LIB_ROOT/spec/spec-find.sh"
+# Config layer: see kit-config.sh header. Sourced once; idempotent if a
 # caller already sourced it.
 CONFIG_LIB="${CONFIG_LIB:-$LIB_ROOT/config/kit-config.sh}"
 # shellcheck source=lib/config/kit-config.sh
 [ -f "$CONFIG_LIB" ] && . "$CONFIG_LIB"
-# Durable run-telemetry root (SPEC-097): resolve + one-time additive migration.
+# Durable run-telemetry root: resolve + one-time additive migration.
 # shellcheck source=lib/telemetry/kit-log-dir.sh
 source "$LIB_ROOT/telemetry/kit-log-dir.sh" || { echo "FATAL: lib/telemetry/kit-log-dir.sh missing or unreadable" >&2; exit 1; }
 kit_migrate_log_dir || true
@@ -76,12 +78,52 @@ _log() {  # rid text
 
 # gate <rid> <lane> -- DECISION ONLY. No file writes, no gh calls. Reuses
 # gate-ledger.sh check() byte-for-byte (same lane x phase matrix hooks/ship-gate.sh
-# enforces at push), so this can never drift looser than the ship-gate itself.
+# enforces at push), so its ledger arm never drifts looser than the ship-gate's. The
+# ship-gate's full-lane implementation-notes check reads repo files and is NOT mirrored
+# here: a PR reaching this merge was already pushed through that hook.
+#
+# The two ship-gate rules that read the diff and the spec run from the SAME helper the hook
+# sources (lib/gate/ship-rules.sh), so a green gate means the push passes them too:
+#   - a large normal-lane spec needs a validate ran/override record (spec found by spec_for_slug);
+#   - a diff touching a hard path owes the full lane's gates whatever <lane> says.
+# They read the repo at $MEGA_MERGE_ROOT (default: the cwd's repo) and its HEAD against the
+# merge base with the remote default branch. No repo, no base, or no helper means the rules
+# are skipped, the same fail-open the hook has. The hook's lane is the ledger START-AMEND over
+# the spec header; here the caller's <lane> argument is that lane.
 gate() {
-  local rid="${1:-}" lane="${2:-}"
+  local rid="${1:-}" lane="${2:-}" rc=0 root="" head="" base=""
   [ -n "$rid" ] && [ -n "$lane" ] || { echo "usage: gate <rid> <lane>" >&2; return 64; }
   [ -f "$GATE_LEDGER" ] || { echo "gate: gate-ledger.sh not found at $GATE_LEDGER" >&2; return 1; }
-  bash "$GATE_LEDGER" check "$lane" "$rid"
+  root="${MEGA_MERGE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || true)}"
+  # No repo: the ledger check runs bare and the diff rules are skipped, the same fail-open the hook has.
+  [ -n "$root" ] || { bash "$GATE_LEDGER" check "$lane" "$rid"; return; }
+  # A helper that fails to load fails the gate (the hook blocks too), never a silent bare check.
+  # shellcheck source=lib/gate/ship-rules.sh
+  if ! { [ -f "$SHIP_RULES" ] && source "$SHIP_RULES" 2>/dev/null; }; then
+    echo "$(now) | FAIL-OPEN | ship-rules unavailable | $SHIP_RULES" >&2
+    echo "BLOCKED: ship-gate. lib/gate/ship-rules.sh failed to load; reinstall or fix the kit" >&2
+    return 1
+  fi
+  head="$(git -C "$root" rev-parse HEAD 2>/dev/null || true)"
+  [ -z "$head" ] || base="$(ship_rules_merge_base "$root" "$head")"
+  # Same call as the hook: the project .kit.toml lanes come from the merge base, so a project lane
+  # override reads the same in both gates and a change under review cannot rewrite its own lanes.
+  ship_rules_ledger_check "$root" "$lane" "$rid" "$GATE_LEDGER" "$base" || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  _ship_rules_gate "$rid" "$lane" "$root" "$head" "$base"
+}
+
+_ship_rules_gate() {
+  local rid="$1" lane="$2" root="$3" head="$4" base="$5" spec=""
+  [ -n "$head" ] || return 0
+  # shellcheck source=lib/spec/spec-find.sh
+  if [ -r "$SPEC_FIND" ] && source "$SPEC_FIND" 2>/dev/null; then spec="$(spec_for_slug "$root" "$rid")"; fi
+  # The hook runs the large-spec rule only with a spec and only while [gate] lane_gates is on at the merge base.
+  if [ -n "$spec" ] && ship_rules_switch_on lane_gates "$root" "$base"; then
+    ship_rule_large_spec "$spec" "$rid" "$lane" "$GATE_LEDGER" || return 1
+  fi
+  ship_rule_floor "$root" "$base" "$head" "$rid" "$spec" "$GATE_LEDGER" || return 1
+  return 0
 }
 
 _resolve_posture() {
@@ -103,7 +145,7 @@ _pr_info() {
     --jq '[(.isDraft|tostring), ([.labels[].name]|join(",")), .title] | join("")' 2>/dev/null
 }
 
-# _merge_exclusion <pr> -- the CODE-LEVEL gate/held-final exclusion (SPEC-100, ID-083),
+# _merge_exclusion <pr> -- the CODE-LEVEL gate/held-final exclusion,
 # defense-in-depth over commands/mega.md's prompt-only rule. Reads PR STATE:
 #   return 0 + a reason  -> this PR must NOT auto-merge (draft / hold-label / title marker)
 #   return 1             -> clear to auto-merge (normal `auto` sub-goal PR)
@@ -176,7 +218,7 @@ merge() {
   done
   local posture; posture="$(_resolve_posture "$posture_flag")"
 
-  # CODE-LEVEL gate/held-final exclusion (SPEC-100, ID-083), checked BEFORE the gate so a
+  # CODE-LEVEL gate/held-final exclusion, checked BEFORE the gate so a
   # held PR is refused even if its gates pass. Fail-closed: unreadable state is refused.
   local excl rc
   excl="$(_merge_exclusion "$pr")"; rc=$?
@@ -219,7 +261,7 @@ merge() {
   gh pr merge "$pr" --squash --delete-branch
 }
 
-# mark <pr> [repo] -- the MARK half of the SPEC-100 guard (SG-04, ID-089). The guard
+# mark <pr> [repo] -- the MARK half of the merge-exclusion guard. The guard
 # (_merge_exclusion) defends a PR that CARRIES a mark but cannot synthesize one, so an
 # UN-marked gate/gated-final PR would slip through. This opens the mark: it puts a
 # gate-tagged sub-goal PR (and the held final PR) into exactly the state the guard refuses
@@ -242,7 +284,7 @@ mark() {
   "$gh" pr ready "$pr" ${rf[@]+"${rf[@]}"} --undo >/dev/null 2>&1 || true
   # do-not-merge label = the mark the code guard (_merge_exclusion) reads
   "$gh" pr edit "$pr" ${rf[@]+"${rf[@]}"} --add-label do-not-merge >/dev/null 2>&1 || true
-  # Confirm the mark actually landed (SPEC-104 TIER-4 security review, Medium). The three calls
+  # Confirm the mark actually landed (TIER-4 security review, Medium). The three calls
   # above are best-effort (|| true) so a gh auth/rate-limit/wrong-repo/creation-race failure never
   # crashes the loop -- but a silent no-op that still reported success would leave a held PR
   # UNPROTECTED while claiming otherwise. Reuse _merge_exclusion as the verifier: mark succeeded

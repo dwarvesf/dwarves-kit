@@ -9,6 +9,7 @@ This folder is large because the kit was built **through its own workflow**: eve
 | Path | What it is | Read it if you want to... |
 |---|---|---|
 | [`architecture.md`](architecture.md) | Components, data flow, the state model, the verification pipeline | understand how the pieces fit before extending the kit |
+| [`execution-planes.md`](execution-planes.md) | The four ways the kit runs agents: board, orchestrator, queue, gauntlet, and their trust models | work out which engine to reach for, or why two of them share a directory |
 | [`PHILOSOPHY.md`](PHILOSOPHY.md) | Design principles, target user, the rejection list | know why a feature was kept out (load-bearing for contributors) |
 | [`MANUAL.md`](MANUAL.md) | The full command reference | look up a `/kit:*` command's exact behavior |
 | [`WORKFLOW.md`](WORKFLOW.md) | The full lifecycle write-up (root `WORKFLOW.md` is now a thin pointer stub to this) | understand the think -> spec -> execute -> review -> ship loop end to end |
@@ -53,8 +54,9 @@ map, not per-dir READMEs , `specs/` and `verification/` keep their own, delibera
   proof-of-done marker the ship-gate keys on (`hooks/ship-gate.sh`) , link it, never move it.
   `verification/generated/` holds the machine-generated companion run-tables (`proof-table-gen.sh`
   writes here; this folded the old repo-root `docs/runs/` in , never overwrites a canonical
-  `proof-of-done.md`). There is no separate `docs/proof/`: that fold is complete, its content lives
-  under `verification/` too.
+  `proof-of-done.md`). The old `docs/proof/` pre-convention captures are migrated into
+  `verification/loop-07-mega-dashboard/` and `verification/loop-09-onboard-wizard/`; all
+  proof output now goes to `verification/` exclusively.
 - [`retro/`](retro/) , per-cycle retrospectives (output of `/kit:retro`).
 - [`releases/`](releases/) , per-version release artifacts (one dir per shipped version).
 

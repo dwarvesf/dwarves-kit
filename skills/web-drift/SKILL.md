@@ -1,10 +1,14 @@
 ---
 name: web-drift
-description: Use for the live-website agent-readiness audit, "run the web-drift loop", "audit our websites", "are our sites still readable by an agent", "web drift sweep", "check the public sites", or a scheduled site-audit cadence run. Enumerates every site the consumer declared in WEB_DRIFT_SITES, probes each over read-only HTTP with lib/webcheck (groundwork, page, and API tiers), verdicts each check with evidence, and files the fixes as board rows in the repo that owns the site's source plus a report. NOT for auditing docs or code inside a checkout (that is kit:doc-drift), NOT for CI and release state (that is kit:ci-drift), NOT for the kit's own feature registry (that is kit:topology-drift), NOT for page-speed, Lighthouse, or Core Web Vitals (a different tool and a different question), NOT for measuring whether answer engines cite the site (no engine probe ships here), NOT for fixing a site (this repo holds no website source; the loop files rows, it never edits a site).
+description: Use for the live-website agent-readiness audit, "run the web-drift loop", "web drift sweep", "check the public sites", or a scheduled cadence run. NOT for docs/code in a checkout (doc-drift), NOT for CI/release state (ci-drift), NOT for the kit's feature registry (topology-drift), NOT for page-speed/Core Web Vitals, NOT for answer-engine citation, NOT for fixing a site (files rows only).
 disable-model-invocation: false
 ---
 
 # Web drift
+
+## Scope and triggers
+
+Also fires on "audit our websites", "are our sites still readable by an agent". Enumerates every site the consumer declared in `WEB_DRIFT_SITES`, probes each over read-only HTTP with `lib/webcheck` (groundwork, page, and API tiers), verdicts each check with evidence, and files the fixes as board rows in the repo that owns the site's source, plus a report. Page-speed/Lighthouse/Core Web Vitals is a different tool and a different question. No answer-engine-citation probe ships here. This repo holds no website source: the loop files rows, it never edits a site.
 
 ## Overview
 
@@ -27,7 +31,7 @@ one. A deploy can break any of those silently, and nothing in a repo notices.
 | Item set | one `(site, check)` pair. The site axis is `WEB_DRIFT_SITES`, enumerated by `python3 lib/webcheck/webcheck.py sites` (comma or whitespace separated, never colon: every URL carries one). The check axis is fixed by the contract below. A site is not the item: a site with one hard fail and eight warnings has no single verdict, and a tier that does not apply has to drop out of the denominator, which only works per check. `WEB_DRIFT_SITES` unset means no sites are declared: report that and stop. The kit ships no hostname. |
 | Contract | each site stays discoverable, fetchable, and understandable without JavaScript: the groundwork tier (robots, sitemap, llms.txt, unknown-path status, markdown negotiation with `Vary`), the page tier (title, meta description, one h1, 500+ visible characters, canonical, OG, JSON-LD, internal links), and the API tier where the site exposes an API |
 | Evidence class | live HTTP responses, quoted from `webcheck audit` output. A hard fail and a warning are each quoted evidence. No response at all is not evidence. |
-| Apply mechanics | no code edit lands in this repo. Each FIX becomes one row appended to the `_meta/BACKLOG.md` of the CONSUMER repo that owns the site's source, in the shared kanban format (`\| ID \| Item \| Notes & source \| Status \|`, status `queued`). The board CLI has no add verb, so the row is written directly; `bin/board board --backlog-file <path>` (in the kit install root) renders it back and `bin/board set <ID> <state>` moves it afterwards. Plus a report listing every verdict. UNSURE items go in the report for the operator, never into a row. A consumer with no `_meta/BACKLOG.md` has nowhere to file: the refusal guard (Step 1) stops the whole run against that consumer rather than falling back to a local ledger this skill would then own (ID-484). |
+| Apply mechanics | no code edit lands in this repo. Each FIX becomes one row appended to the `_meta/BACKLOG.md` of the CONSUMER repo that owns the site's source, in the shared kanban format (`\| ID \| Item \| Notes & source \| Status \|`, status `queued`). The board CLI has no add verb, so the row is written directly; `bin/board board --backlog-file <path>` (in the kit install root) renders it back and `bin/board set <ID> <state>` moves it afterwards. Plus a report listing every verdict. UNSURE items go in the report for the operator, never into a row. A consumer with no `_meta/BACKLOG.md` has nowhere to file: the refusal guard (Step 1) stops the whole run against that consumer rather than falling back to a local ledger this skill would then own. |
 | Closing evidence | a row closes only when a later `webcheck audit <url>` shows that `(site, check)` pair green. The next run re-audits every site carrying an open row FIRST and reports each open row as still-failing or now-green. Without that the loop cannot fail, because a filed row proposes a fix and nothing re-tests it. |
 
 ## Verdict mapping
@@ -37,7 +41,7 @@ Tier 1 is the tool. Its hard fails and warnings map to the audit-loop grammar:
 | Tool output | Verdict | Note |
 |---|---|---|
 | hard fail | FIX | the tool's own message carries the "say how"; add the recipe from the reference table below |
-| warning with one obvious fix (missing canonical, missing OG tag, no Organization block, no llms.txt guidance section) | FIX | |
+| warning with one obvious fix (missing canonical, missing OG tag, og:image is an SVG, no Organization block, no llms.txt guidance section) | FIX | |
 | warning whose fix depends on intent (meta description length, h1 count, internal-link count, unversioned API base) | UNSURE | someone decided that on purpose or did not; you cannot tell from outside |
 | site unreachable, network error, groundwork fetch that did not answer | UNTESTABLE | the evidence exists but not from where you ran: a WAF block, a transient 503, a DNS hiccup. Re-run from another vantage or at the next cadence. Never REMOVE, never FIX, and NOT UNSURE, which means only the operator can answer and would escalate every flaky 503 to a human forever. |
 | tier reports not applicable | not a finding | it drops out of the denominator, the way the rubric excludes a check rather than failing a site it cannot apply to |
@@ -100,7 +104,7 @@ evidence is the saved output, never a memory of it.
    the repo that owns the domain. A static site built from a separate engine repo takes its fix
    in the engine, and the content repo cannot carry it.
 
-   **Refusal guard (ID-484): a boardless target repo REFUSES THE RUN, no local ledger.** Before
+   **Refusal guard: a boardless target repo REFUSES THE RUN, no local ledger.** Before
    filing anything, check the target repo has `_meta/BACKLOG.md`:
    ```
    test -f _meta/BACKLOG.md || { echo "REFUSE: <repo> has no _meta/BACKLOG.md -- a FIX has nowhere to file and no closing loop. Fix: run 'bin/board init' in <repo> to give it a kit board, then re-run web-drift."; exit 1; }
@@ -155,9 +159,15 @@ enumeration list.
 - Reporting a finding for a site that did not answer: that is UNTESTABLE, always.
 - Filing rows and never re-auditing them: a loop with no closing evidence cannot fail.
 - Filing a row against the repo that owns the domain when a different repo owns the site's source.
-- Falling back to a local ledger when the target repo has no board. Refuse the run instead (ID-484): a second, skill-owned source of truth is the same drift class the closing-evidence rule exists to prevent.
+- Falling back to a local ledger when the target repo has no board. Refuse the run instead: a second, skill-owned source of truth is the same drift class the closing-evidence rule exists to prevent.
 - Asking `kit:audit-scanner` to FETCH anything: it has no network verb. Save the output first, then hand it the file.
 - Calling a DANGER on an llms.txt nobody opened. Tier 1 never produces that verdict.
 - Re-running the checks by hand in a browser when the tool already quoted the response.
 - Believing a finding measured before the fix deployed.
 - Hardcoding a site list anywhere in this repo. The list is the consumer's, and it has no default.
+
+## Cadence
+
+This instance has a declared cadence in the `## Cadence` table of `docs/patterns/audit-loop.md`.
+Record a finished pass with `bin/audit ran web-drift "<one line>"`, including a CLEAN one, so
+`bin/audit due` stops naming it. The kit ships no scheduler: `due` is what a human or a job reads.

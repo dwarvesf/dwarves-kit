@@ -1,11 +1,11 @@
-"""Anomaly detection over the SG-02 lens + a PROPOSE-not-autofile stager.
+"""Anomaly detection over the lens + a PROPOSE-not-autofile stager.
 
 The feedback loop that stops the ledgers being write-only: ledgers -> lens -> anomaly ->
 PROPOSED backlog row -> operator gate -> improvement.
 
 Two hard contracts:
 
-1. ONE DATA PATH. Every detector reads ONLY through `materialize.query` (the SG-02 lens).
+1. ONE DATA PATH. Every detector reads ONLY through `materialize.query` (the lens).
    This module imports `materialize`; it never opens DuckDB itself and never reads a raw
    ledger file. Detection is pure read: `detect()` writes nothing.
 
@@ -13,7 +13,7 @@ Two hard contracts:
    block to the STAGING BUFFER (`_meta/backlog-staging.md`, env `BACKLOG_STAGE_STAGING`)
    in the exact format `tools/cc-backlog` writes and `board promote` consumes. It opens the board
    `BACKLOG.md` READ-ONLY (for dedup) and NEVER writes it. The operator promotes via the existing
-   `board promote` human gate (ex `add-backlog`, ADR-0034). This tool has no path to a board row.
+   `board promote` human gate (ex `add-backlog`). This tool has no path to a board row.
 
 Thresholds (open-fork 3) are defensible-default scaffolds + one `--threshold KEY=VALUE` flag to
 tune. The two min-sample floors (`cost_window`, `misfire_min_runs`) are the load-bearing
@@ -30,6 +30,7 @@ import statistics
 import sys
 from dataclasses import dataclass
 
+from . import ceremony
 from . import materialize
 
 # --- thresholds (open-fork 3: defensible scaffolds, tune via --threshold) ----------------
@@ -41,29 +42,35 @@ DEFAULTS: dict[str, float] = {
     "cost_multiplier": 3.0,   # latest cost > 3x the recent median = a spike, not variance
     "misfire_rate_max": 0.25,  # >25% of runs misrouting is signal, not noise
     "misfire_min_runs": 4.0,  # <4 runs => a rate is meaningless (1-of-1 = 100% false positive)
-    "deviation_window": 5.0,      # rolling-median window AND min-sample floor (SPEC-133)
+    "deviation_window": 5.0,      # rolling-median window AND min-sample floor
     "deviation_median_max": 2.0,  # rolling median n_deviations over this = unknown-density fire
-    "ceremony_min_ran": 5.0,          # min-sample floor (SPEC-134): the gate's ran+override
+    "ceremony_min_ran": 5.0,          # min-sample floor: the gate's ran+override
                                       # count AND the evidence-sufficiency floor for
                                       # caught_known/bridged below -- NEVER conditioned on
                                       # skip-rate, see _detect_ceremony
     "serial_min_minutes_saved": 10.0,  # min plausible minutes-saved before the
                                        # serial-when-parallel advisor bothers proposing (a
                                        # 1-2 min saving is real-corpus noise, not worth a row)
-    "token_budget_max": 50_000_000.0,  # per-session token-runaway budget (SPEC-135): total
+    "token_budget_max": 50_000_000.0,  # per-session token-runaway budget: total
                                        # input+output+cache tokens across a whole session's
                                        # transcript. Loose on purpose (open-fork 3 convention):
                                        # cache-read tokens are billed PER assistant turn, not
                                        # once, so even a normal long session can legitimately
                                        # sum into the tens of millions; tune down via
                                        # --threshold once real sessions data accrues.
-    "memory_min_notes": 5.0,             # min-sample floor (SPEC-136): thin data proposes
+    "memory_min_notes": 5.0,             # min-sample floor: thin data proposes
                                           # nothing, same convention as cost_window/deviation_window
     "memory_dead_ref_rate_max": 0.15,    # >15% of memory units carrying >=1 dead ref is signal
-    "review_fp_min_n": 5.0,       # dual min-sample floor (SPEC-137): BOTH a lens's own
+    "review_fp_min_n": 5.0,       # dual min-sample floor: BOTH a lens's own
                                   # n_rejected AND the global raised denominator must clear
                                   # this before the rate means anything -- same convention as
                                   # `review-yield --min-n`'s own low_n floor
+    "ceremony_min_records": 30.0,      # floor: ceremony (ran+override) gate records in the window
+    "ceremony_min_known_caught": 10.0,  # floor: ran+override rows that carry an OUTCOME bracket, so
+                                        # "zero catches" is evidence, not absence of data
+    "ceremony_share_max": 0.70,        # ceremony records / all ran+override records; scaffold, the
+                                       # baseline report sets the shipped default
+    "ceremony_window_days": 14.0,      # window length, ending at the latest GATE timestamp
     "review_fp_rate_max": 0.5,    # >50% of the (approximated) raised total attributed to one
                                   # lens's rejections is disproportionate, signal not noise
 }
@@ -84,7 +91,7 @@ class Anomaly:
 
 def _detect_debt(th: dict) -> Anomaly | None:
     """Unpaid understanding-debt: SUM(kit_runs.gates_ovr). A gate override is a consciously
-    WAVED gate = unpaid debt (the signal materialized in the lens today; see SPEC-129 DEC-004)."""
+    WAVED gate = unpaid debt (the signal materialized in the lens today;)."""
     _cols, rows = materialize.query("SELECT COALESCE(SUM(gates_ovr), 0) AS n FROM kit_runs")
     n = int(rows[0][0] or 0) if rows else 0
     if n <= th["debt_max"]:
@@ -159,11 +166,11 @@ def _detect_misfire(th: dict) -> Anomaly | None:
 
 
 def _detect_unknown_density(th: dict) -> Anomaly | None:
-    """Unknown-density (SPEC-133): rolling median `n_deviations` over the last
+    """Unknown-density: rolling median `n_deviations` over the last
     `deviation_window` implementation-notes files (`impl_notes`), the upstream half of the
     benchmark bridge. Ordered by `first_ts` (a zero-marker file with no logged entry has no
     `first_ts` and sorts first via a sentinel -- the schema carries no filesystem mtime by
-    design, see SPEC-133 -- a stated approximation, not true wall-clock order for those rows).
+    design -- a stated approximation, not true wall-clock order for those rows).
     `deviation_window` doubles as the min-sample floor (thin data proposes nothing, same
     convention as `cost_spike`'s `cost_window`)."""
     window = int(th["deviation_window"])
@@ -197,15 +204,14 @@ def _detect_unknown_density(th: dict) -> Anomaly | None:
 
 
 # conventional-commit fix() subject, same convention cli.py's defect-correlation/deviation-rate
-# use (a small deliberate duplication of that private literal, not a new shared module -- see
-# SPEC-134 "After state").
+# use (a small deliberate duplication of that private literal, not a new shared module).
 _FIX_SUBJECT_RE = r"^fix(\(.*\))?!?:"
 
 
 def _detect_ceremony(th: dict) -> Anomaly | None:
-    """Ceremony (SPEC-134): a kit gate that structurally never mattered. Reads `kit_gates`
+    """Ceremony: a kit gate that structurally never mattered. Reads `kit_gates`
     (gate-yield's own GROUP BY gate shape) joined to a PER-GATE generalization of
-    defect-correlation's rid-to-git bridge (SPEC-132 DEC-001's two-stage bridge: a textual
+    defect-correlation's rid-to-git bridge (the two-stage bridge: a textual
     rid-in-subject match once, then genuine file-equality thereafter -- same technique, applied
     to every gate's rids instead of only `gate='ship'`).
 
@@ -326,14 +332,14 @@ def _detect_ceremony(th: dict) -> Anomaly | None:
 
 
 def _detect_token_runaway(th: dict) -> Anomaly | None:
-    """Token-runaway (SPEC-135: ARMED). Reads ONLY the `sessions` table (numbers-only,
+    """Token-runaway (: ARMED). Reads ONLY the `sessions` table (numbers-only,
     `materialize.query()`, the one-data-path contract every detector in this module follows):
     flags the single highest-total session (input+output+cache_read+cache_creation tokens) when
     it exceeds `token_budget_max`. `None` when the top session is at/under budget, or when
     `sessions` is empty (no data, no fire -- same honest-empty convention `unknown_density`/
     `ceremony` already use).
 
-    A flat per-session threshold, NOT a per-rid budget (SPEC-135 DEC-004): `sessions` carries no
+    A flat per-session threshold, NOT a per-rid budget: `sessions` carries no
     rid/repo column in v1 (a session transcript has no structural link to a kit rid), so
     attributing cost to a specific sub-goal would need the SAME time-containment bridge
     `ledger digest`'s cost-per-verified-outcome JOIN already builds -- duplicating that bridge
@@ -378,7 +384,7 @@ def _seconds_between(start: str, end: str) -> float | None:
 
 
 def _detect_serial_when_parallel(th: dict) -> Anomaly | None:
-    """Time-to-done advisor, serial-when-parallel (SPEC-134): two candidate rids (any rid seen
+    """Time-to-done advisor, serial-when-parallel: two candidate rids (any rid seen
     in `kit_gates`) bridged to git the same way `defect-correlation`/`_detect_ceremony` bridge
     (textual rid-in-subject match), windowed by `MIN(ts)..MAX(ts)` across ALL of a rid's own
     bridged commits.
@@ -401,7 +407,7 @@ def _detect_serial_when_parallel(th: dict) -> Anomaly | None:
     2. Their `[MIN(ts), MAX(ts)]` windows do NOT overlap (ran in separate waves, one strictly
        after the other).
     3. They share NO touched file across ALL their bridged commits (a dependency-INDEPENDENCE
-       proxy, not a real dep-graph read -- no new adapter in scope; SPEC-134 DEC-002). ANY
+       proxy, not a real dep-graph read -- no new adapter in scope). ANY
        shared file means genuinely dependent, correctly serial, never propose.
 
     Proposes collapsing the two waves into one, with the shorter rid's own window duration as
@@ -412,7 +418,7 @@ def _detect_serial_when_parallel(th: dict) -> Anomaly | None:
     Only the serial-when-parallel signal is implemented: slow-gate ranking, kill-churn, and
     discovery-heavy (also named in the goal file's Outcome paragraph) need per-session data that
     lands with the sessions table (sub-goal 05) and are deliberately left for then, not faked
-    here (SPEC-134 "Out of Scope")."""
+    here ("Out of Scope")."""
     min_save = th["serial_min_minutes_saved"]
     sql = """
     WITH candidates AS (
@@ -467,7 +473,7 @@ def _detect_serial_when_parallel(th: dict) -> Anomaly | None:
 
 
 def _detect_memory_hygiene(th: dict) -> Anomaly | None:
-    """Memory hygiene (SPEC-136): dead-ref RATE over the `memories` lens table, the v1
+    """Memory hygiene: dead-ref RATE over the `memories` lens table, the v1
     retrieval-precision proxy for "stale-but-confident" memory notes (a note that reads as
     confidently as ever but points at a path/command that no longer exists). Reads ONLY
     `materialize.query()` (the one-data-path contract every detector in this module follows --
@@ -501,16 +507,16 @@ def _detect_memory_hygiene(th: dict) -> Anomaly | None:
 
 
 def _detect_review_fp(th: dict) -> Anomaly | None:
-    """Review-yield FP-rate anomaly (SPEC-137, gate-review-absorptions SG-04): a review lens
+    """Review-yield FP-rate anomaly (gate-review-absorptions): a review lens
     whose (repo, lens) `rejected_findings` count is disproportionate against the run-level
     `raised` denominator -- the SAME approximation `review-yield` itself reports (a per-lens
     numerator over a per-run, not per-lens, denominator; `kit_gates` carries no lens column,
-    SPEC-137 DEC-002), read via the identical SQL shape, not a second detection path.
+    read via the identical SQL shape, not a second detection path.
     `review_fp_min_n` is a DUAL min-sample floor (both `n_rejected` and `raised` must clear
     it), the same convention `review-yield --min-n`'s own `low_n` column uses -- thin data on
     either side proposes nothing, same discipline as every other detector's floor.
 
-    `suppressed=` is never read here either (SPEC-137 DEC-003, same as `review-yield` itself).
+    `suppressed=` is never read here either (same as `review-yield` itself).
     Reads ONLY `materialize.query()` (the one-data-path contract every detector in this module
     follows). Gates are checked in (repo, lens) alphabetical order (deterministic); the FIRST
     row over threshold fires. Returns `None` on honest-empty (no row clears the dual floor, or
@@ -559,10 +565,51 @@ def _detect_review_fp(th: dict) -> Anomaly | None:
     return None
 
 
+def _detect_ceremony_share(th: dict) -> Anomaly | None:
+    """Ceremony share: most gate records in the window sit in ceremony phases and no known
+    gate row caught a problem. Fires only when both floors clear (ceremony records and
+    known-caught rows), so a window with no OUTCOME brackets proposes nothing. Reads the lens
+    through `ceremony.from_lens`, gate rows only; the transcript read (slow) happens only on
+    a fire, to fill the metric string. Progress, dispatch and token figures are context and
+    never gate the fire."""
+    days = int(th["ceremony_window_days"])
+    s = ceremony.from_lens(days, context=False)
+    rec, cat = s["records"], s["catches"]
+    caught_true = cat["caught"]
+    if rec["ceremony"] < th["ceremony_min_records"]:
+        return None
+    if cat["known"] < th["ceremony_min_known_caught"]:
+        return None
+    if caught_true != 0:
+        return None
+    if rec["share"] is None or rec["share"] < th["ceremony_share_max"]:
+        return None
+    full = ceremony.from_lens(days, context=True)
+    prog, dsp = full["progress"], full["dispatch"]
+    tokens = "?" if dsp["tokens_net"] is None else str(dsp["tokens_net"])
+    lines = "?" if prog is None else f"{prog['lines']} prs={prog['prs']}"
+    return Anomaly(
+        key="ceremony_share",
+        title="Feedback: most gate work, no problem caught in the window",
+        intent=(f"Review the gate mix: {rec['ceremony']} of {rec['active']} gate records "
+                f"({rec['share']:.0%}) sit in ceremony phases, and none of {cat['known']} gate rows "
+                f"with a recorded outcome caught a problem, over {full['window']['start']} to "
+                f"{full['window']['end']}."),
+        approach=("Compare against the baseline in docs/verification/ceremony-lens/baseline.md and "
+                  "run `stats ceremony` for the per-run view. Detected via `ledger anomalies`; "
+                  "the share counts gate records, never tokens or time."),
+        tags="#u-mid #f-mid",
+        home="dwarves-kit",
+        metric=(f"ceremony_records={rec['ceremony']} gate_records={rec['active']} "
+                f"share={rec['share']:.2f} known_caught={cat['known']} caught={caught_true} "
+                f"lines={lines} dispatches={dsp['count']} tokens_net={tokens}"),
+    )
+
+
 DETECTORS = (
     _detect_debt, _detect_cost_spike, _detect_misfire, _detect_unknown_density,
     _detect_ceremony, _detect_token_runaway, _detect_serial_when_parallel,
-    _detect_memory_hygiene, _detect_review_fp,
+    _detect_memory_hygiene, _detect_review_fp, _detect_ceremony_share,
 )
 
 
@@ -584,7 +631,7 @@ def parse_thresholds(pairs: list[str]) -> dict:
     """Parse `KEY=VALUE` overrides. Unknown key or non-numeric value raises ValueError.
 
     Rejects non-finite values (`nan`/`inf`/`-inf`) explicitly (a `kit:code-reviewer` LOW
-    finding on `_detect_review_fp`, SPEC-137): `float("nan")` parses successfully in Python,
+    finding on `_detect_review_fp`): `float("nan")` parses successfully in Python,
     so an unvalidated override would splice a bare `nan`/`inf` token into
     `_detect_review_fp`'s f-string SQL (`... WHERE rf.n_rejected >= {min_n} ...`) rather than
     the intended "disable this floor" behavior. Not an injection (no quote-breaking is
@@ -628,11 +675,11 @@ def _ops_toolkit_root() -> str | None:
 
 
 def _staging_env(canonical: str, legacy: str) -> str | None:
-    """Read the canonical env name, falling back to the pre-SPEC-200 `CC_*` name with
+    """Read the canonical env name, falling back to the legacy `CC_*` name with
     a one-line deprecation on stderr. The kit's naming invariant bans host-agent
     prefixes (docs/verification/kit-foldin-hooks.md renamed the legacy backlog vars to
     BACKLOG_STAGE_* once already); stats entered the kit after that sweep and kept the
-    banned name, so board/learn/hooks/session-audit and stats addressed the SAME two
+    banned name, so board/reflect/hooks/session-audit and stats addressed the SAME two
     files under different env names. Canonical wins; the alias keeps existing setups
     working for one release."""
     v = os.environ.get(canonical)
@@ -640,7 +687,7 @@ def _staging_env(canonical: str, legacy: str) -> str | None:
         return v
     v = os.environ.get(legacy)
     if v:
-        print(f"stats: {legacy} is deprecated, use {canonical} (SPEC-200)", file=sys.stderr)
+        print(f"stats: {legacy} is deprecated, use {canonical}", file=sys.stderr)
         return v
     return None
 
@@ -648,7 +695,7 @@ def _staging_env(canonical: str, legacy: str) -> str | None:
 def staging_path() -> str | None:
     """The staging buffer (the PROPOSAL surface, the ONLY write target of `--propose`).
     Canonical env `BACKLOG_STAGE_STAGING` (deprecated alias `CC_BACKLOG_STAGING`), the
-    same name board/learn/hooks/session-audit read. None when neither it nor
+    same name board/reflect/hooks/session-audit read. None when neither it nor
     `OPS_TOOLKIT` is set (05K: ops-toolkit-specific, required-explicit post-move);
     `stage_proposals` refuses to write rather than silently resolving a bogus relative
     path off an empty root."""
@@ -697,10 +744,10 @@ def _existing_titles(backlog: str | None, staging: str | None) -> set[str]:
 
 
 def _staging_format():
-    """The kit's ONE staging-block grammar (ADR-0034 decision 1 / SPEC-200 I1)."""
+    """The kit's ONE staging-block grammar (decision 1 / I1)."""
     import importlib.util
     from . import config as _cfg
-    path = _cfg._kit_repo_root() / "lib" / "learn" / "staging-format.py"
+    path = _cfg._kit_repo_root() / "lib" / "reflect" / "staging-format.py"
     spec = importlib.util.spec_from_file_location("staging_format", str(path))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

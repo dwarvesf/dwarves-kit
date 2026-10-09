@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# watch-board.sh -- the backlog watcher (SPEC-217, board row ID-457 gap B).
+# watch-board.sh -- the backlog watcher (board row gap B).
 #
 # Scans ONE board (`<repo-root>/_meta/BACKLOG.md`) for `queued` rows the OPERATOR marked
 # `#auto`, and hands them to the shipped queue launcher in the TSV contract it already
@@ -17,15 +17,15 @@
 #      charset, repo self-consistency, containment, and existence all check out)
 #   4. its slug's LAST queue-journal verdict is not terminal (`done` or `gated`)
 #
-#   5. no runaway guard is holding it back (SPEC-221: no live heartbeat, not quarantined,
+#   5. no runaway guard is holding it back (no live heartbeat, not quarantined,
 #      past its stall backoff, past its breaker cooldown)
 #
 # Rule 4 is the idempotency rule and it deliberately differs from `queue run`'s own
 # `done`-only skip: gated-final merge is the DEFAULT posture, so `gated` is the COMMON
 # terminal state, and a done-only rule would re-plan every gated row on every run forever
-# (SPEC-217 DEC-002). `error`/`stalled`/`skipped` stay re-planned: those are retryable.
+#. `error`/`stalled`/`skipped` stay re-planned: those are retryable.
 #
-# Rule 5 is what makes rule 4's "retryable" bounded (SPEC-221). Retryable used to mean
+# Rule 5 is what makes rule 4's "retryable" bounded. Retryable used to mean
 # re-planned on EVERY tick with no backoff and no ceiling, so a row that fails identically
 # every time opened a fresh `--dangerously-skip-permissions` session every hour, forever.
 # This run also REAPS before it plans: a slug whose conductor process died left no journal
@@ -62,7 +62,7 @@ QUEUE_SH="$WATCH_DIR/queue.sh"
 
 # Source the queue itself (its own header sanctions this: `main` runs only when EXECUTED). Two
 # things come from it, neither re-implemented here: the resolved `$QUEUE_JOURNAL` (so an operator
-# who moved the journal moves this watcher's dedup with it, SPEC-097's ONE durable root), and
+# who moved the journal moves this watcher's dedup with it, the ONE durable root), and
 # `_pointer_allowlist_reason`, the realpath/symlink-aware containment check.
 #
 # That second one matters. `queue run` applies it only to `--from-boards` rows, and the watcher
@@ -71,7 +71,7 @@ QUEUE_SH="$WATCH_DIR/queue.sh"
 # watcher applies the hardened pass to its OWN plan, before any window can open. parse-board's
 # containment is lexical and does not follow symlinks; this one does (architecture review).
 #
-# The same reasoning is why `--apply` forwards `--sanitize-prompt` (SPEC-223): the allow-list says
+# The same reasoning is why `--apply` forwards `--sanitize-prompt`: the allow-list says
 # WHICH file may be read, and the sanitizer says what may reach the model out of it.
 # shellcheck source=lib/queue/queue.sh
 . "$QUEUE_SH" || { echo "watch-board: lib/queue/queue.sh did not load" >&2; exit 1; }
@@ -113,7 +113,7 @@ _journal_last_verdict() {
   awk -F'\t' -v s="$slug" '$2==s {v=$3} END{if(v!="") print v}' "$journal"
 }
 
-# ---- the stale-window reaper (SPEC-221) --------------------------------------------------------
+# ---- the stale-window reaper --------------------------------------------------------
 # The tick IS the reaper. No daemon: this runs inside the watcher run the operator already invokes,
 # BEFORE any planning, so a slug whose conductor died gets its verdict before it is reconsidered.
 #
@@ -122,7 +122,7 @@ _journal_last_verdict() {
 #   stale (STALE .. DEAD)  the conductor is presumed gone but not confirmed. WARN, write nothing.
 #                          The donor frees a claim here; this kit has no claim registry to free,
 #                          and killing the window at 10 minutes would destroy a run whose conductor
-#                          is merely paused (SPEC-221 DEC-002).
+#                          is merely paused.
 #   dead  (>= DEAD)        confirmed gone. Write the verdict, schedule the retry, clear the beat.
 _reap_stale_runs() {  # journal
   local journal="$1" rundir beat slug age sig reason verdict stalls
@@ -171,8 +171,8 @@ _reap_stale_runs() {  # journal
 }
 
 # _guard_skip_reason <slug> -- why this slug must not be planned right now, or "" to allow it.
-# The single re-pick gate. Every runaway guard converges here, which is why SPEC-221 DEC-005
-# declined a separate transition table: a second copy of these rules could disagree with this one.
+# The single re-pick gate. Every runaway guard converges here, which is why a separate
+# transition table was declined: a second copy of these rules could disagree with this one.
 _guard_skip_reason() {  # slug
   local slug="$1" beat retry cooldown now stalls
   now=$(date +%s)
@@ -225,7 +225,7 @@ cmd_watch() {
   # it at the resolved journal once rather than threading it through every call site.
   QUEUE_JOURNAL="$journal"
 
-  # SPEC-221: reap dead runs BEFORE planning, so a slug whose conductor died gets its verdict in
+  # Reap dead runs BEFORE planning, so a slug whose conductor died gets its verdict in
   # the same tick that reconsiders it. Runs even when the board is missing: the runs that need
   # reaping are already launched, and a repo losing its board must not strand them.
   _reap_stale_runs "$journal"
@@ -278,7 +278,7 @@ cmd_watch() {
         skipped=$((skipped + 1))
         continue ;;
     esac
-    # SPEC-221's re-pick gate: in-flight claim, quarantine, stall backoff, breaker cooldown. Runs
+    # the re-pick gate: in-flight claim, quarantine, stall backoff, breaker cooldown. Runs
     # AFTER the terminal-verdict rule above, so a `done` row is still skipped for the shipped
     # reason rather than for a timer.
     local gr; gr="$(_guard_skip_reason "$slug")"
@@ -314,7 +314,7 @@ cmd_watch() {
   fi
 
   _say "[watch] applying: $planned row(s), cap $max."
-  # `--sanitize-prompt` (SPEC-223) rides on the same reasoning as the hardened containment pass
+  # `--sanitize-prompt` rides on the same reasoning as the hardened containment pass
   # above: a watcher-planned row is NOT operator-authored, so the pointer body it feeds into the
   # typed `/goal` line is untrusted text, not a prompt the operator wrote.
   # shellcheck disable=SC2086 # WATCH_QUEUE_CMD is operator config (the mock seam); split intended.

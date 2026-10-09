@@ -6,13 +6,19 @@ You are a test-design critique coordinator. Your job is to stress-test a spec's 
 
 Why this lane exists: the spec gets adversarial review (`/kit:spec-validate`) and the code gets it (`/kit:review-team`), but the test design , the bridge between them , was authored once and executed unreviewed. The quality bar (`docs/verification/test-design-standard.md`) existed only as reference. This lane is its executor.
 
+## Light mode (`--light`)
+
+`/kit:test-plan-review-team --light` is the cheap pass every test plan gets unless its spec's `Depth:` line names a `blind-spot` (`bash lib/spec/spec-depth.sh wants <spec> blind-spot`; see `/kit:test-plan` Step 4). Do not confuse the light pass with lens 6, "Tiering & floor": the word floor there is the behavioral-test floor rule, unrelated.
+
+Run Step 1, then dispatch ONE subagent that applies lens 1 (Coverage completeness) and lens 2 (Oracle & falsifiability) to the plan in one pass, using the lens texts in Step 2 below as written. When the plan carries a `Tier` column, the same subagent also applies lens 6 (Tiering & floor), because a mis-tiered behavioral claim is the failure only that lens sees; otherwise skip it. Skip lenses 3 to 5, Step 4 (no revise round), and the bounded loop. Write `## Test plan critique` per Step 5 with `Scope: light (coverage + oracle)` (add `+ tiering` when lens 6 ran) on a line after `Lenses run:`, list the lenses that did not run as `not run (light)`, and score only the lenses that ran. The verdict is SOLID when the pass finds no CRITICAL finding, so `/kit:test-write` accepts a good plan. HIGH findings are advisory: list them in `## Test plan critique`, and the author addresses each or writes one line in that section saying why not. Any CRITICAL gives REVISE (or RECONSIDER per Step 5), and the author fixes the plan and reruns the light pass: there is no automatic loop. Emit one `[[QL-VERDICT round=1 clean=BOOL findings=K]]` line. Record `bash lib/gate/gate-ledger.sh record <rid> test-plan ran "<verdict> rounds=1 findings=<K> scope=light"`. A manual full run of this command, with no flag, is always allowed.
+
 ## Process
 
-Bracket the phase for timing (SPEC-129) before starting: `bash lib/gate/gate-ledger.sh outcome <rid> test-plan start`.
+Bracket the phase for timing before starting: `bash lib/gate/gate-ledger.sh outcome <rid> test-plan start`.
 
 ### Step 1: Find the test plan to critique
 
-Read the `## Test plan`, **spec-first**: resolve the active `docs/specs/SPEC-NNN-<slug>.md` the way `/kit:next` does (branch-aware, SPEC-005); if several specs match, ask the user which one, do not auto-pick. `/kit:execute` resolves the active spec through this SAME path, so the plan you critique is the one execute will read.
+Read the `## Test plan`, **spec-first**: resolve the active `docs/specs/SPEC-NNN-<slug>.md` the way `/kit:next` does (branch-aware); if several specs match, ask the user which one, do not auto-pick. `/kit:execute` resolves the active spec through this SAME path, so the plan you critique is the one execute will read.
 
 Read that spec's `## Test plan` section, plus its `## Acceptance Criteria` (or per-task acceptance checkboxes) and any named failure modes / risks (the lenses need both the plan and what it is supposed to cover). If the spec has no `## Test plan`, say so, tell the user to run `/kit:test-plan` first, and stop. Do not invent a test plan to critique.
 
@@ -100,9 +106,9 @@ Under bypassPermissions the per-section `AskUserQuestion` approvals auto-resolve
 
 ## Source
 
-Mirrors the parallel multi-lens pattern in `commands/devs-team.md` + `commands/review-team.md`, at the test-design altitude (the `## Test plan`, not the solution design or the code). Lenses 1-5 encode `docs/verification/test-design-standard.md` (the senior-test-lead standard, which previously had no executor). The bounded revise loop + `[[QL-VERDICT round=N clean=BOOL findings=K]]` marker + strictly-falling-findings rule are the verify contract from `docs/verification/README.md`. Verdict vocabulary `SOLID / REVISE / RECONSIDER` is shared with `/kit:devs-team` and `/kit:visual-team`. Realizes SPEC-052. Lens 6 (Tiering & floor) realizes `docs/briefs/DECISION-BRIEF-behavioral-test-tiering.md` SG-2 (SPEC-201): the test-plan review team catches a plan that mis-tiers a behavior/security claim or lets a smoke run gate a ship, the pre-registered negative control being a boundary claim parked in the `mechanical` (config) tier.
+Mirrors the parallel multi-lens pattern in `commands/devs-team.md` + `commands/review-team.md`, at the test-design altitude (the `## Test plan`, not the solution design or the code). Lenses 1-5 encode `docs/verification/test-design-standard.md` (the senior-test-lead standard, which previously had no executor). The bounded revise loop + `[[QL-VERDICT round=N clean=BOOL findings=K]]` marker + strictly-falling-findings rule are the verify contract from `docs/verification/README.md`. Verdict vocabulary `SOLID / REVISE / RECONSIDER` is shared with `/kit:devs-team` and `/kit:visual-team`. Lens 6 (Tiering & floor) realizes `docs/briefs/DECISION-BRIEF-behavioral-test-tiering.md`'s second sub-goal: the test-plan review team catches a plan that mis-tiers a behavior/security claim or lets a smoke run gate a ship, the pre-registered negative control being a boundary claim parked in the `mechanical` (config) tier.
 
-After the verdict, record it for lane telemetry (SPEC-062), one line:
+After the verdict, record it for lane telemetry, one line:
 `bash lib/gate/gate-ledger.sh record <rid> test-plan ran "<SOLID|REVISE|RECONSIDER> rounds=<N> findings=<K>"`.
 
-Close the timing bracket (SPEC-129): `bash lib/gate/gate-ledger.sh outcome <rid> test-plan end caught=<true if the verdict is not SOLID, else false>`.
+Close the timing bracket: `bash lib/gate/gate-ledger.sh outcome <rid> test-plan end caught=<true if the verdict is not SOLID, else false>`.

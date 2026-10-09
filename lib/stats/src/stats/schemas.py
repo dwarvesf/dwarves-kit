@@ -61,8 +61,8 @@ LEARNED_SCHEMA: list[tuple[str, str]] = [
     ("status", "VARCHAR"),
 ]
 
-# One row per `| GATE |` kit run-ledger line (SPEC-131). `caught`/`start_ts`/`end_ts` come
-# from a SEPARATE, additive `| OUTCOME |` start/end bracket (kit's own SPEC-129), paired by
+# One row per `| GATE |` kit run-ledger line. `caught`/`start_ts`/`end_ts` come
+# from a SEPARATE, additive `| OUTCOME |` start/end bracket (kit's own), paired by
 # phase name; NULL when no bracket exists for that gate (see adapters.py `read_kit_gates`
 # docstring for the pairing mechanics). `cost` is the same pairing extended to a
 # phase-scoped `| TOKENS |` line (`phase=<gate>`, the rung-4 cost-checkpoint gap-close):
@@ -81,16 +81,17 @@ KIT_GATES_SCHEMA: list[tuple[str, str]] = [
     ("start_ts", "VARCHAR"),
     ("end_ts", "VARCHAR"),
     ("cost", "DOUBLE"),
+    ("ts", "VARCHAR"),
 ]
 
-# The tool's FIRST git-sourced table (SPEC-132). One row per (commit, file-touched) pair
+# The tool's FIRST git-sourced table. One row per (commit, file-touched) pair
 # across a repo's `git log` history -- despite the name (kept literal to the goal file's
 # "git_fixes: sha, files, ts, subject"), this stores EVERY commit, not just fix()-typed ones:
 # fix-classification is a query-time predicate (`defect-correlation`'s `subject ~ '^fix...'`),
 # the same convention `gate-yield` already uses (GROUP BY + CASE WHEN in SQL, not in the
 # adapter). Storing the full history is what lets one table answer BOTH sides of the
 # correlation: which commit shipped a given kit run (any commit) and which later commit fixed
-# it (a fix-typed commit) -- see SPEC-132 DEC-001.
+# it (a fix-typed commit).
 GIT_FIXES_SCHEMA: list[tuple[str, str]] = [
     ("sha", "VARCHAR"),
     ("files", "VARCHAR"),
@@ -98,11 +99,62 @@ GIT_FIXES_SCHEMA: list[tuple[str, str]] = [
     ("subject", "VARCHAR"),
 ]
 
-# The upstream half of the benchmark (SPEC-133): one row per hook-enforced
+# One row per non-merge commit inside a window, with line counts (`git log --numstat`).
+# `git_fixes` has files and subject but no line counts; the ceremony lens needs "lines shipped".
+# `ts` is the committer date (the date `git log --since` filters on). `binary_files` counts
+# numstat entries with `-` counts, which add 0 lines and are never dropped silently.
+GIT_LINES_SCHEMA: list[tuple[str, str]] = [
+    ("sha", "VARCHAR"),
+    ("ts", "VARCHAR"),
+    ("subject", "VARCHAR"),
+    ("added", "INTEGER"),
+    ("deleted", "INTEGER"),
+    ("binary_files", "INTEGER"),
+]
+
+# One row per Claude Code subagent transcript (`<project>/<session>/subagents/agent-<id>`),
+# NUMBERS, timestamps, `agentType`, model and the extracted `rid=` tag ONLY: no description
+# text and no message content ever reaches a column (same rule as SESSIONS_SCHEMA).
+# `rid_source` is `tag`, `window`, `ambiguous` or `none`; `rid` is NULL unless it is `tag`
+# or `window`.
+SUBAGENT_RUNS_SCHEMA: list[tuple[str, str]] = [
+    ("rid", "VARCHAR"),
+    ("session", "VARCHAR"),
+    ("agent_id", "VARCHAR"),
+    ("agent_type", "VARCHAR"),
+    ("model", "VARCHAR"),
+    ("first_ts", "VARCHAR"),
+    ("last_ts", "VARCHAR"),
+    ("input_tokens", "BIGINT"),
+    ("output_tokens", "BIGINT"),
+    ("cache_read_tokens", "BIGINT"),
+    ("cache_creation_tokens", "BIGINT"),
+    ("rid_source", "VARCHAR"),
+]
+
+# One row per materialization: what the transcript scan saw. `earliest` is the oldest
+# subagent file mtime on disk (ISO, UTC), the honest retention figure.
+SUBAGENT_SCAN_SCHEMA: list[tuple[str, str]] = [
+    ("files_seen", "INTEGER"),
+    ("files_read", "INTEGER"),
+    ("skipped_files", "INTEGER"),
+    ("earliest", "VARCHAR"),
+]
+
+# Per run ledger: how many START, TOKENS and GATE lines it holds. Feeds the ceremony lens's
+# excluded-rid counts and its `suspect fixtures` line (START lines, zero GATE lines).
+LEDGER_LINES_SCHEMA: list[tuple[str, str]] = [
+    ("rid", "VARCHAR"),
+    ("starts", "INTEGER"),
+    ("tokens", "INTEGER"),
+    ("gates", "INTEGER"),
+]
+
+# The upstream half of the benchmark: one row per hook-enforced
 # `docs/implementation-notes/<slug>.md` file (NOT per commit -- `file` here is the note file's
 # OWN relative path). `deviation-rate` JOINs this against `git_fixes` by bridging `slug` to a
-# commit subject the same way SPEC-132 bridges `rid` (two-stage: name-match once, then
-# file-equality against the anchor commit's own files), see SPEC-133 DEC-001.
+# commit subject the same way `git_fixes` bridges `rid` (two-stage: name-match once, then
+# file-equality against the anchor commit's own files).
 IMPL_NOTES_SCHEMA: list[tuple[str, str]] = [
     ("repo", "VARCHAR"),
     ("slug", "VARCHAR"),
@@ -114,7 +166,7 @@ IMPL_NOTES_SCHEMA: list[tuple[str, str]] = [
 ]
 
 
-# The tool's FIRST numeric-only telemetry table (SPEC-135). One row per Claude Code session
+# The tool's FIRST numeric-only telemetry table. One row per Claude Code session
 # transcript file (`~/.claude/projects/<project-slug>/*.jsonl`). Every column here is a number,
 # a timestamp, or a short filesystem-derived slug -- by design, NO column can ever hold message
 # text, a tool input/output, or a path from inside a conversation (the privacy boundary this
@@ -137,7 +189,7 @@ SESSIONS_SCHEMA: list[tuple[str, str]] = [
     ("canary_drop_count", "INTEGER"),
 ]
 
-# The safety-posture counter (SPEC-135): one row per secret-guard audit-log line, parsed via a
+# The safety-posture counter: one row per secret-guard audit-log line, parsed via a
 # fixed leading-bracket regex ONLY (`adapters.read_safety`); the log's free-text remainder
 # (confirmed to sometimes carry a real file path) is never captured into any column here.
 SAFETY_SCHEMA: list[tuple[str, str]] = [
@@ -151,7 +203,7 @@ SAFETY_SCHEMA: list[tuple[str, str]] = [
 
 # The tool's SECOND markdown-table adapter (after `learned`): one row per (repo, lens) pair
 # aggregated from a repo's `docs/verification/rejected-findings.md` "## Rows" table
-# (SPEC-137, gate-review-absorptions mega-goal SG-04; the file format itself is SPEC-144 in
+# (from the gate-review-absorptions mega-goal; the file format itself is documented in
 # dwarves-kit's own numbering). NUMBERS ONLY -- `finding-key`/`reason` cell text is read only
 # to validate a row's shape, never stored in any column here (see adapters.py
 # `read_rejected_findings` docstring for the exact fields never captured).
@@ -163,7 +215,7 @@ REJECTED_FINDINGS_SCHEMA: list[tuple[str, str]] = [
     ("last_ts", "VARCHAR"),
 ]
 
-# The tool's first cross-machine hygiene table (SPEC-136): one row per memory FILE (a note or
+# The tool's first cross-machine hygiene table: one row per memory FILE (a note or
 # its store's own MEMORY.md index) across every memory STORE `memory_lens.scan()` walks (repo
 # `.claude/memory/`, builtin `~/.claude/projects/*/memory/`). `written` is the file's most
 # recent modification signal (a git commit ts for the git-tracked repo store, else mtime for

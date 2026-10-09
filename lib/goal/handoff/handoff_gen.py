@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Deterministically generate the orchestrator's two-tier feed-forward handoff
-(SPEC-087 Mechanism B) from the finishing sub-goal session's transcript.
+(Mechanism B) from the finishing sub-goal session's transcript.
 
 WHY: today HANDOFF.md / DECISIONS.md are written BY the LLM sub-goal session, so a
 good handoff depends on the model remembering to write one well. This makes the
 handoff a deterministic, always-produced FUNCTION of the transcript instead. The
 hot/warm CONTRACT (the fields) is unchanged; only the GENERATOR changes
-(token-optim-v3 SG-02; the extractor core is ported verbatim from ops-toolkit
-SG-01 `experiments/cc-deterministic-compaction/cc_compact.py`).
+(token-optim-v3; the extractor core is ported verbatim from ops-toolkit's
+`experiments/cc-deterministic-compaction/cc_compact.py`).
 
 Pure function of (transcript bytes, next-sub-goal args, --date): no model call, no
 network, no clock, no randomness -> same inputs produce byte-identical HANDOFF.md.
 DECISIONS.md is append-only and idempotent (a content-hash marker means re-running
 on the same transcript appends nothing).
 
-ponytail: stdlib only; reuses SG-01's extractors rather than reimplementing them.
+ponytail: stdlib only; reuses the extractors rather than reimplementing them.
 """
 from __future__ import annotations
 
@@ -24,17 +24,17 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cc_compact as cc  # noqa: E402  (sibling module, ported SG-01 extractor)
+import cc_compact as cc  # noqa: E402  (sibling module, ported extractor)
 
 # Read-pointers are grounded in files the run actually touched. We emit `path`,
 # not `path:line`: a line number would be fabricated (the extractor has no line
-# data), and the handoff must stay grounded (SPEC-087: "cannot become an
+# data), and the handoff must stay grounded ("cannot become an
 # optimistic lie"). Cap so a runaway file list cannot bloat the HOT handoff.
 READ_POINTER_CAP = 8
 
 
 def sum_usage(transcript_path: str) -> dict:
-    """Sum token usage across ASSISTANT entries only (SPEC-110).
+    """Sum token usage across ASSISTANT entries only.
 
     A real `claude --output-format stream-json` run ends with a `type:"result"`
     event carrying CUMULATIVE usage; summing every usage block would double-count
@@ -121,16 +121,17 @@ DECISIONS_HEADER = (
 
 
 def _nn(sg_id: str) -> str:
-    """`SG-04` -> `04` for the goal-file pointer; passthrough on odd input."""
+    """`SG-NN` -> `NN` for the goal-file pointer; passthrough on odd input."""
     n = sg_id.split("-")[-1] if "-" in sg_id else sg_id
     return n
 
 
-def write_outputs(transcript: str, out_dir: str, next_id: str, next_title: str, date: str):
+def write_outputs(transcript: str, out_dir: str, next_id: str, next_title: str, date: str,
+                  handoff_name: str = "HANDOFF.md"):
     entries = cc.load(transcript)
 
     handoff = build_handoff(entries, next_id, next_title)
-    with open(os.path.join(out_dir, "HANDOFF.md"), "w", encoding="utf-8") as fh:
+    with open(os.path.join(out_dir, handoff_name), "w", encoding="utf-8") as fh:
         fh.write(handoff)
 
     block = build_decisions_block(entries, next_id, date)
@@ -152,7 +153,7 @@ def write_outputs(transcript: str, out_dir: str, next_id: str, next_title: str, 
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    # sum-usage mode (SPEC-110): a distinct subcommand so the existing positional
+    # sum-usage mode: a distinct subcommand so the existing positional
     # `handoff_gen.py <transcript> --dir ...` interface stays byte-compatible.
     if argv and argv[0] == "sum-usage":
         if len(argv) < 2 or not os.path.isfile(argv[1]):
@@ -164,9 +165,12 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="handoff-gen", description=__doc__)
     p.add_argument("transcript", help="the finishing session's transcript JSONL")
     p.add_argument("--dir", required=True, help="mega-goal dir to write HANDOFF.md/DECISIONS.md into")
-    p.add_argument("--next-id", required=True, help="next sub-goal id, e.g. SG-04")
+    p.add_argument("--next-id", required=True, help="next sub-goal id, e.g. ")
     p.add_argument("--next-title", default="", help="next sub-goal human title")
     p.add_argument("--date", required=True, help="YYYY-MM-DD stamp (passed in; no clock here)")
+    p.add_argument("--handoff-name", default="HANDOFF.md",
+                   help="hot-handoff filename inside --dir (basename only; default HANDOFF.md). "
+                        "A per-sub-goal name lets concurrent siblings hold separate continuations.")
     args = p.parse_args(argv)
 
     if not os.path.isfile(args.transcript):
@@ -175,7 +179,11 @@ def main(argv=None) -> int:
     if not os.path.isdir(args.dir):
         sys.stderr.write(f"handoff-gen: --dir not a directory: {args.dir}\n")
         return 2
-    write_outputs(args.transcript, args.dir, args.next_id, args.next_title, args.date)
+    if os.path.basename(args.handoff_name) != args.handoff_name or args.handoff_name in ("", ".", ".."):
+        sys.stderr.write(f"handoff-gen: --handoff-name must be a basename, got: {args.handoff_name}\n")
+        return 2
+    write_outputs(args.transcript, args.dir, args.next_id, args.next_title, args.date,
+                  handoff_name=args.handoff_name)
     return 0
 
 

@@ -29,7 +29,7 @@ via `install.sh --with <modules>`, recording the enabled set in the consumer's
 
 ## Where work comes from (the board)
 
-`_meta/BACKLOG.md` is the kanban board (SPEC-055): one row per work item, the Status column is
+`_meta/BACKLOG.md` is the kanban board: one row per work item, the Status column is
 the state machine (`queued -> claimed -> speccing -> validated -> executing -> shipped`, plus
 `parked` / `dropped`). Render it with `bash lib/board/backlog.sh board`; flip states mechanically with
 `backlog.sh set <ID> <state>` (the leading keyword changes, the row's annotation prose
@@ -38,7 +38,7 @@ survives). Work arrives two ways, and they coexist: an operator names an item
 `backlog.sh next` -> goal-registry claim -> flip to `claimed`). No daemon, no parallel task
 database: the markdown file is the one source of truth.
 
-**Too foggy to be a board item yet? Wayfind first (SPEC-207).** When an effort's open
+**Too foggy to be a board item yet? Wayfind first.** When an effort's open
 questions outnumber its stateable ones (a grill keeps hitting "can't phrase that question
 yet", or a brief carries 3+ unresolved decisions), `/kit:wayfind` charts it as a decision
 map at `_meta/megagoals/<slug>/map.md` + typed decision tickets, resolved one per session
@@ -54,13 +54,31 @@ Pick a lane before you start. Smaller work skips ceremony.
 | Lane   | When | Path |
 |--------|------|------|
 | tiny   | typo, copy, comment, one obvious edit | edit, verify, done. No spec. |
-| normal | one bounded feature or fix | /spec, /execute, /review, /ship |
-| full   | touches auth, authz, hooks, data model, data loss, audit/security, an external provider, an API contract, a migration, or weakens validation | /think, /spec, /spec-validate, /execute, /review-team, /docs, /ship, /retro |
+| normal | one bounded feature or fix | /spec (+ fresh-context /spec-validate on large specs only), /execute, /review, /ship |
+| full   | touches auth, authz, hooks, data model, data loss, audit/security, an external provider, an API contract, a migration, or weakens validation | /think, /spec (+ fresh-context /spec-validate), /execute, /review-team, /docs, /ship, /retro |
 | bug    | a defect, regression, or failing test (not a new feature) | /debug (root cause before any fix), then /review |
 | backfill | brownfield: review an existing codebase and write the operating-layer docs (AGENTS.md / CLAUDE.md / specs) | review the code, write the docs. Doc-output only; no app-behavior change, no app-code edits. /spec optional. |
 
-When in doubt between two lanes, take the heavier one. Anything in the full-lane
-trigger list uses the full lane unless you explicitly narrow the scope and say why.
+**Depth.** Every spec carries a `Depth:` line under `Lane:`, with a named reason, and planning goes only as deep as the reason earns: `standard` (nothing extra; zero research agents), `research (repo: <unknown>)` (the 4 brownfield agents), `research (outside: <unknown>)` (`/kit:get-api-docs` plus one web pass), `blind-spot (failure: <mode>)` (the full test-plan review team). A reason that only says the work matters earns nothing deeper. `lib/spec/spec-depth.sh` reads and checks the line (`/kit:spec-validate` Reviewer 4 runs it); a spec with no line counts as `standard`, and a new spec without one is a critical. The fresh-context validator runs on every full-lane spec and on large normal-lane specs (the size rule below), whatever the depth; every test plan gets at least the two-lens light review.
+
+Default to `normal`. The classifier prints a one-line suggestion when the task text matches a
+full-lane trigger and records it in the run ledger when given the run id. The agent may propose
+the full lane in one sentence and continues on the lighter lane until the operator assigns it.
+The normal lane requires a review, and a fresh-context validation on large specs only: a spec
+is small when its lane is `normal`, its `Depth:` is `standard` (or absent), and it has at most 3
+tasks (`lib/spec/spec.sh depth size <spec>`). A small spec records a Validate override and relies on the
+post-build review; the review and the validation of large specs catch the triggers no
+diff can show (authz, API contract, external provider, weakened validation). The ship-gate
+applies the full lane's gates to any diff that touches a hard path (migrations, auth, secrets,
+CI workflows, kit config, data loss), whatever the spec's `Lane:` says. With
+`[gate] lane_gates = false` on the base branch none of this runs; a PR cannot switch it off for
+its own push. Moving an assigned lane lighter stays a Pause-if decision.
+
+A kit spec copies its `Lane:` from `lib/classify/lane-classify.sh`. It takes `full` only when the
+floor hits a hard path or a full-lane trigger in the table above applies. Choosing `full` by habit
+is a misroute: it buys the 3-round ceiling and the heaviest review for a change the normal lane
+already guards. A large normal-lane spec gets 1 validation round (`/kit:spec` step 5), a fold-diff check
+after any fold, and the critical bar in `/kit:spec-validate`.
 
 `/kit:assign` backs this tree with an **advisory floor check** (`lib/classify/lane-classify.sh
 check`): once a lane is chosen, it re-classifies the task text and warns + logs (to
@@ -88,9 +106,9 @@ type-agnostic).
 | Type | Loop (entry -> phases -> exit) |
 |------|-------------------------------|
 | research | frame the question -> multi-modal sweep (parallel angles) -> adversarially verify every load-bearing claim -> cited report |
-| review | scope the artifact (diff/PR/branch) -> pick lens count (single, or multi per the escalation rule) -> dispatch read-only reviewer(s) -> merge + Route findings (SPEC-078) -> verdict -> record (spec `## Review` or report) |
+| review | scope the artifact (diff/PR/branch) -> pick lens count (single, or multi per the escalation rule) -> dispatch read-only reviewer(s) -> merge + Route findings -> verdict -> record (spec `## Review` or report) |
 | eval | frame + define metrics -> hand-verify seed data -> climb the test ladder (smoke -> live) -> TEST-REPORT with falsifiability controls -> verdict |
-| doc | two entry paths (SPEC-073/ID-060): code-diff-triggered, diff sweep (what changed) -> update every affected doc; OR standalone revision, content brief (what the doc must say + for whom) -> rewrite. Both exit through doc-verifier confirming docs match code |
+| doc | two entry paths: code-diff-triggered, diff sweep (what changed) -> update every affected doc; OR standalone revision, content brief (what the doc must say + for whom) -> rewrite. Both exit through doc-verifier confirming docs match code |
 | migration | inventory the estate -> dry-run on a copy -> staged apply -> verify + record the run -> rollback path proven |
 | data-tool | spec/port the surface -> build -> recorded live run + negative control -> Done gate (proof-of-done indexes the run ledgers) |
 | incident | alert/symptom -> triage (witr/logs) -> root-cause BEFORE any fix (/kit:debug discipline) -> fix/mitigate -> INC-NNN record -> monitoring follow-up |
@@ -100,7 +118,7 @@ type-agnostic).
 | learning | ingest material -> explain/companion -> practice -> self-check >= the track's bar |
 | spec-feature | (code) pick a lane in "Size the work first" above |
 
-### Lane x type composition (SPEC-074 / ID-066)
+### Lane x type composition
 
 The classifiers always emit BOTH a lane and a type; every (lane, type) pair is legal.
 Two axes, two contracts:
@@ -114,7 +132,7 @@ Two axes, two contracts:
 Mapping rule (the lived wave-1 practice, now written): loop steps execute INSIDE the
 canonical phases (a loop's "sweep"/"dry-run"/"triage" is its build; its "frame the
 question" is think/spec). A matrix-required phase with no equivalent loop step is
-recorded `skipped "<loop-step note>"`, which disposes it (SPEC-063), never silently.
+recorded `skipped "<loop-step note>"`, which disposes it, never silently.
 
 Three precedence facts, already true in code, pinned in the suites:
 
@@ -141,14 +159,51 @@ migration (same dry-run + rollback shape); agent-org config rides spec-feature l
 | Prototype (opt-in) | /kit:prototype | validated decision folded into the brief/spec + `prototype/<name>` branch pointer on the owning row | advisory (HITL; SPEC-206) |
 | UI design (opt-in, downstream) | /kit:ui-design | brief -> generate (frontend-design) -> critique -> revise | advisory (downstream only) |
 | Spec     | /kit:spec | spec exists, Status: DRAFT | spec-drift-guard hook |
-| Validate | /kit:spec-validate | Status: VALIDATED | advisory (full lane) |
-| Test plan (default for normal/full) | /kit:test-plan | `## Test plan` written into the spec, in the type's dialect (test-design-standard §5b) | advisory default (normal/full); tiny exempt |
-| Build    | /kit:execute or /kit:next | tasks checked, verifier PASS | verification pipeline (worker, verifier, fix; max 2) |
+| Validate | /kit:spec-validate (a fresh-context validator /kit:spec and /kit:execute dispatch; runs on large specs only, a small normal-lane spec records an override) | Status: VALIDATED | ship gate (full lane); /kit:execute preflight (normal, full, backfill) |
+| Test plan (default for normal/full) | /kit:test-plan, then /kit:test-plan-review-team --light (the full team at blind-spot) | `## Test plan` written into the spec, in the type's dialect (test-design-standard §5b), plus its `## Test plan critique` | advisory default (normal/full); tiny exempt |
+| Build    | /kit:execute or /kit:next | tasks checked, end verifiers PASS | verification pipeline (one builder, one end verification pass, fix; max 2) |
 | Review   | /kit:review or /kit:review-team | review verdict recorded; full lane loops per SPEC-231 | advisory (default-run + bounded loop on full: SPEC-231, docs/patterns/review-fix-loop.md) |
 | Docs     | /kit:docs | README/CHANGELOG match code | advisory |
 | Ship     | /kit:ship | tagged + PR | ship gate (blocks on DO NOT SHIP), push-to-main blocker |
 | Reflect  | /kit:retro | docs/retro/v<version>.md written | advisory |
-| Debug (off-cycle) | /kit:debug | root cause recorded, fix verified, human-confirmed | iron law + guess-fix guard (anti-rationalization) |
+| Debug (off-cycle) | /kit:debug | root cause recorded, fix verified (human-confirmed only when `debug.confirm_fix=true`) | iron law + guess-fix guard (anti-rationalization) |
+
+The backbone of that table as a chain, each phase with the exit that leaves it and the
+thing that enforces the exit:
+
+```
+  phase          exit criterion                       enforcer
+  ---------------------------------------------------------------------------
+  Think  ----->  decision brief written  ---------->  advisory
+    |
+    v
+  Spec  ------>  spec exists, Status: DRAFT  ------>  spec-drift-guard   [HARD]
+    |
+    v
+  Validate --->  Status: VALIDATED  --------------->  execute preflight; ship gate (full)
+    |
+    v
+  Build  ----->  tasks checked, end verifiers PASS  verification pipeline [HARD]
+    |                                                 builder -> end verifiers -> fix
+    v
+  Review  ---->  verdict recorded  ---------------->  advisory
+    |
+    v
+  Docs  ------>  docs match code  ----------------->  advisory
+    |
+    v
+  Ship  ------>  tagged + PR  --------------------->  ship-gate +        [HARD]
+    |                                                 push-to-main blocker
+    v
+  Reflect ---->  docs/retro/v<version>.md written ->  advisory
+
+  off-cycle
+  Debug  ----->  root cause recorded, fix verified ->  iron law +         [HARD]
+                                                       guess-fix guard
+```
+
+The opt-in phases (Design, Design critique, Prototype, UI design, Test plan) hang off the
+same chain at the point the table gives them; every one is advisory.
 
 Throughout: safety-gate blocks destructive Bash; anti-rationalization blocks
 premature "done"; auto-format runs on edit; session-state-save and
@@ -180,7 +235,7 @@ checks: a static review when it is produced (left/vertex) and a dynamic test lat
     build /kit:design  · review /kit:devs-team
      Spec ........................................... Integration test   integration-verifier
      build /kit:spec (+research-*) · review /kit:spec-validate
-      Code ......................................... Unit / task test    task-verifier
+      Code ......................................... Unit / task test    task-verifier (one end pass)
       build /kit:execute · /kit:next                                    (fix-agent repairs)
       review /kit:review · /kit:review-team (deep security: security-reviewer)
        ╲                                            ╱
@@ -202,7 +257,7 @@ review when produced (left/vertex), a dynamic test when executed (right).
 | Solution design | `/kit:design` | `/kit:devs-team` | System test (`system-verifier`, dispatched by `/kit:verify`) |
 | Spec | `/kit:spec` (+ research-* agents) | `/kit:spec-validate` | Integration test (`integration-verifier`) |
 | Code | `/kit:execute`, `/kit:next` (+ `fix-agent`) | `/kit:review`, `/kit:review-team` (+ `code-reviewer`; deep: `security-reviewer`) | Unit / task test (`task-verifier`) |
-| (any right-arm PASS) | -- | -- | Fresh-context re-audit (`recheck-verifier`, re-executes the recorded command) |
+| (sampled right-arm PASS, plus every self-attested row) | -- | -- | Fresh-context re-audit (`recheck-verifier`, re-executes the recorded command) |
 | (whole assembled work) | -- | `advisor` (kit-default extra lens, P5) | -- |
 | UI design (downstream) | `/kit:ui-design` | `/kit:visual-team` | (visual; no dynamic test) |
 | Docs | (written during build) | `/kit:docs` (+ `doc-verifier`) | (doc-verifier confirms vs code) |
@@ -222,12 +277,12 @@ integration levels can also be re-run on demand, read-only, with `/kit:verify` (
 decide it, so Opus is not burned on mechanical pass/fail (the forensic found Opus = 86.5% of
 spend). In order of preference:
 
-1. **Deterministic check** , a unit test, a linter, a `grep`/`bash` assertion. If the criterion
+1. **Deterministic check**, a unit test, a linter, a `grep`/`bash` assertion. If the criterion
    is mechanical (does it compile, does the test pass, is the string present), a deterministic
    check is the verifier; no model judgment is needed. `task-verifier` runs these.
-2. **Cheap-model verifier** , for a judgment that is shallow but not mechanical, prefer a cheap
+2. **Cheap-model verifier**, for a judgment that is shallow but not mechanical, prefer a cheap
    tier (set the dispatched agent's `model:` to a cheaper model) over Opus.
-3. **Opus reviewer** , reserve for genuine judgment calls (architecture, security reasoning,
+3. **Opus reviewer**, reserve for genuine judgment calls (architecture, security reasoning,
    subtle correctness). `/kit:review` / `/kit:review-team`.
 
 Pick the deterministic check whenever the acceptance criterion is mechanical; escalate only when
@@ -237,7 +292,7 @@ the question actually needs judgment.
 >2k-token tool outputs riding in context. Two levers:
 
 - **Bash, at the source:** set `BASH_MAX_OUTPUT_LENGTH` (e.g. `8000`) in your `settings.json`
-  `env` block. This caps shell output BEFORE it enters context , the only lever that removes the
+  `env` block. This caps shell output BEFORE it enters context, the only lever that removes the
   tokens for the current turn. For a single command, redirect to a file and read a slice
   (`cmd > out.txt; grep -n X out.txt`) instead of letting it all stream back.
 - **Non-Bash tools:** the `output-offload.sh` PostToolUse hook detects a `tool_response` over
@@ -267,7 +322,7 @@ Debug (off-cycle).
   command's own test-run step still runs at build and at ship too, but that is an
   inline check, not this agent).
 
-### Coverage: the V is fully covered (SG-04)
+### Coverage: the V is fully covered
 
 Every V-model artifact now has BOTH a static review and a dynamic test (SG-04 closed
 the last right-arm holes). Judged against PHILOSOPHY criterion #2 (a feature must
@@ -282,10 +337,12 @@ serve >= 2 lifecycle phases) and "no phantom features":
   `system-verifier` by `/kit:verify`, `brief-reviewer` by `/kit:think` (TIER-4
   close-gate wiring).
 - **`recheck-verifier` (SHIPPED, SG-04)** -- a fresh-context re-audit that re-executes
-  any right-arm PASS's recorded command, catching a stale or fabricated PASS.
+  a right-arm PASS's recorded command, catching a stale or fabricated PASS. `/kit:execute`
+  samples it (`execute.recheck_sample`, one run in N) and always rechecks self-attested rows
+  (ADR-0038).
 
 Prior gaps closed 2026-05-23: the `security-reviewer` orphan (wired into
-`/kit:review-team`) and `/kit:verify` (SPEC-035). With SG-04, every left AND right
+`/kit:review-team`) and `/kit:verify`. With SG-04, every left AND right
 arm phase has a review/verifier agent; nothing further would be a phantom.
 
 ### Every-step review in the full-autonomous lane (P4, SG-05)
@@ -299,12 +356,12 @@ that validates it):
 | Think / Brief | `brief-reviewer` (static, dispatched by `/kit:think`) |
 | Design | `/kit:devs-team` (static) · `system-verifier` (dynamic, dispatched by `/kit:verify`) |
 | Spec | `/kit:spec-validate` (static) · `integration-verifier` (dynamic) |
-| Test plan | `/kit:test-plan-review-team` (static) |
+| Test plan | `/kit:test-plan-review-team` (static): the light pass at every depth, the full team at blind-spot |
 | Build / Code | `/kit:review` · `/kit:review-team` (+ `code-reviewer`, deep `security-reviewer`) · `task-verifier` (dynamic) |
 | Review | `advisor` critique (kit-default EXTRA lens, on top of the specialists) |
 | Docs | `/kit:docs` (+ `doc-verifier`) |
 | Acceptance / Ship | `acceptance-verifier` (dynamic, dispatched by `/kit:verify`) + `/kit:ship`'s own gate (an inline test-run + spec-lane check, not an `acceptance-verifier` dispatch) |
-| (any right-arm PASS) | `recheck-verifier` fresh-context re-audit |
+| (sampled right-arm PASS) | `recheck-verifier` fresh-context re-audit |
 | Final boundary | `advisor` over-suggest (P6) before the human review |
 
 **Enforcement is at ship, never mid-flight (ADR-0024 + PHILOSOPHY).** Each phase's
@@ -336,7 +393,7 @@ a kit-default lens never silently burns `opus` on every run (WORKFLOW.md verific
 cost routing). Born under ADR-0029 as the named-noun `advisor`, gated by the SG-01
 `agent-effectiveness` validator.
 
-<!-- review-loop --> **Two firing points on the full lane (SPEC-231).** Over-suggest
+<!-- review-loop --> **Two firing points on the full lane.** Over-suggest
 also runs at the DESIGN-TIME pass (the spec stage), not only at the ship boundary, so
 the full lane gets a generative pass while a fix is still one spec edit. Critique
 (P5) drives the bounded review-fix loop: after a fix batch clears the convergent
@@ -345,25 +402,25 @@ fix batch can reopen the bug it fixed. Both the design-time pass and the loop ar
 default-run on the full lane and opt-in below it (the scaling gate). Foundation:
 `docs/patterns/review-fix-loop.md`.
 
-## Role-specialist roster: two dispatch paths by type (SPEC-111)
+## Role-specialist roster: two dispatch paths by type
 
 The starter domain roster has ONE router with two live dispatch paths, matched to agent
 type: WORKER specialists (write-capable implementers, e.g. `db-migration-worker`,
-`data-etl-worker`) dispatch via `commands/execute.md` step 2b-0's reuse branch , the
-deterministic `role-classify.sh agent-for <domain>` lookup makes the reuse HIT. REVIEWER
+`data-etl-worker`) dispatch as `/kit:execute`'s builder: the deterministic
+`role-classify.sh agent-for <domain>` lookup names the `subagent_type`. REVIEWER
 specialists (read-only judges, e.g. `performance-reviewer`, `api-reviewer`,
 `frontend-reviewer`, `infra-reviewer`) dispatch via `/kit:review-team`'s opt-in domain lens.
-A read-only reviewer is NOT a 2b-0 target (it cannot implement a task). `generic` and any
-unknown domain return empty from `agent-for` and escalate to SPEC-089 Mode-C synthesis (the
-dynamic long tail). 2b-0's reuse-vs-synthesize branch is the single router; no second one.
+A read-only reviewer is never the builder (it cannot implement a task). `generic` and any
+unknown domain return empty from `agent-for`, and `/kit:execute` runs its general builder.
+The lookup is the single router; no second one.
 
-## The V-model descent contract (SPEC-076 / ID-068)
+## The V-model descent contract
 
 Every left-arm step passes its review lens BEFORE the work descends, on EVERY lane:
 the lane's plan order (derived from the matrix below) IS the descent order, and the
 review obligation now exists on all five lanes (tiny carries a run-lite Review: a
 recorded self-review line; weight scales, the obligation never waives). Descent is
-DETECTED, never blocked mid-flight (ADR-0024): `bash lib/gate/gate-ledger.sh descent
+DETECTED, never blocked mid-flight: `bash lib/gate/gate-ledger.sh descent
 <rid> <lane>` replays the ledger timeline and names every phase recorded while an
 earlier plan phase was still undisposed; ship-gate surfaces the count as an
 advisory. Promotion to a hard gate is a retro decision after SPEC-073 telemetry
@@ -371,7 +428,9 @@ shows violations correlate with escaped defects.
 
 ## Lane×phase depth matrix
 
-How much ceremony each lane applies at each phase of the V-model. Rows are the
+How much ceremony each lane applies at each phase of the V-model. This table is the human
+view of the `[lane.<name>]` data in `kit.toml`, which `lib/gate/lane-data.sh` reads;
+`tests/test-lanes-data.sh workflow-view` pins the two equal, so edit `kit.toml` first. Rows are the
 five risk-tier lanes (definitions and task-type mapping in the lane table above
 under "Size the work first"). Columns are the phases from the cycle table and
 the V-model lens above. Every cell is one of:
@@ -387,11 +446,11 @@ the V-model lens above. Every cell is one of:
 | Design critique (default full lane, opt-in normal) | skip | skip | measure-twice | skip | skip |
 | UI design (opt-in) | skip | skip | run-lite | skip | skip |
 | Spec | skip | measure-twice | measure-twice | skip | run-lite |
-| Validate | skip | skip | measure-twice | skip | skip |
+| Validate | skip | run-lite | measure-twice | skip | run-lite |
 | Design record (design-bearing, ADR-0031 §1) | skip | run-lite | measure-twice | skip | skip |
 | Test plan (default) | skip | run-lite | measure-twice | run-lite | skip |
 | Build | run-lite | measure-twice | measure-twice | measure-twice | skip |
-| Review | run-lite | run-lite | measure-twice | measure-twice | run-lite |
+| Review | run-lite | measure-twice | measure-twice | measure-twice | run-lite |
 | Docs | skip | run-lite | measure-twice | skip | measure-twice |
 | Ship | skip | measure-twice | measure-twice | run-lite | skip |
 | Reflect | skip | skip | measure-twice | skip | skip |
@@ -411,6 +470,17 @@ the V-model lens above. Every cell is one of:
 - **Review / bug = measure-twice**: a bug fix is a high-stakes narrow change.
   The full lane uses review-team; the bug lane uses `/kit:review`, but the
   scrutiny level for a regression fix should be full, not advisory.
+- **Validate / normal = run-lite**, backfill stays run-lite: the ship-gate no longer requires
+  `validate` on the normal lane. The 7-reviewer round runs on large specs only (more than 3
+  tasks, or a deeper `Depth:`), by the prose rule in `/kit:spec` step 5 and the `/kit:execute`
+  preflight; a small spec records a Validate override and the post-build review covers it. The
+  diff floor at push still covers the triggers a path can show (migration, auth, secrets, CI,
+  kit config, data loss). Evidence: in the 2026-09-30 wrap wave every HIGH defect came from the
+  post-build review lens, and the validation criticals worth having came from large full-lane
+  specs. This reverses the earlier measure-twice call.
+- **Review / normal = measure-twice**: the review lens set catches
+  what neither the classifier nor the diff floor can see; the security lens has caught a
+  leak three other stages missed.
 - **backfill / Spec = run-lite**: `/kit:spec` is optional for backfill (the lane
   table says "Doc-output only; no app-behavior change"). run-lite reflects
   "optional but encouraged for non-trivial backfills."
@@ -430,7 +500,7 @@ the V-model lens above. Every cell is one of:
 When a new phase is added to the cycle table (and the V-model lens gains a row),
 add a column here and assign a depth per lane before shipping the change.
 
-### Ship-time de-escalation (SPEC-141)
+### Ship-time de-escalation
 
 Escalation is not one-way. `/kit:assign`'s floor check (`lane-classify.sh check`, above) and
 `/kit:execute`'s spec->build re-classify (`lane-classify.sh escalate`, "## The V-model descent
@@ -453,20 +523,22 @@ significance record and the SPEC-140 pitch offer.
 ## Gate ledger and ship enforcement
 
 Every phase gate a run executes is recorded to a per-run ledger, so the run is
-auditable after the fact (ADR-0024). The lane×phase matrix above is the single
-source for which gates a lane *requires* (its `measure-twice` cells);
-`lib/gate/gate-ledger.sh` parses it, with no second copy of the mapping.
+auditable after the fact. The `[lane.<name>]` blocks in `kit.toml` are the single
+source for which gates a lane *requires*; `lib/gate/gate-ledger.sh` reads them through
+`lib/gate/lane-data.sh`, and the matrix above is their human view (its `measure-twice` cells).
 
 - **Record each gate as you run it:** `bash lib/gate/gate-ledger.sh record <rid> <Phase> ran "<note>"`, where `<Phase>` is a matrix row name (Spec, Validate, Build, Review, Docs, Ship, ...). Record a deliberate skip as `... <Phase> skipped "<why>"` so the skip is visible, not silent. Log actions with `action <rid> "<what>"`.
-- **The `advisor` emit is fail-open by explicit design (SPEC-145); every other emit site is bare.** `commands/review-team.md` Step 2b and `commands/mega.md`'s convergence-gate step both wrap their `advisor ran "mode=P5|P6 ..."` call in `|| echo "WARNING: ..." >&2` (NC2: a ledger-write failure must never fail the surrounding review/dispatch). The ~15 other call sites (`spec.md`, `design.md`, `review.md`, `docs.md`, `explain.md`, `grill.md`, `retro.md`, `test-plan.md`, `verify.md`, `think.md`, `ui-design.md`, `ship.md`, ...) stay bare -- not an oversight, but because `record()` behaves identically at every site (it prints an error and returns nonzero on a write failure, it never crashes the calling agent's turn), and none of those OTHER phases has advisor's specific NC2 contract requiring the failure be silently absorbed with a visible operator-facing warning. A future emit site that wants the same fail-open guarantee copies advisor's `||` idiom explicitly; it is not the ledger's default behavior.
+- **The `advisor` emit is fail-open by explicit design; every other emit site is bare.** `commands/review-team.md` Step 2b and `commands/mega.md`'s convergence-gate step both wrap their `advisor ran "mode=P5|P6 ..."` call in `|| echo "WARNING: ..." >&2` (NC2: a ledger-write failure must never fail the surrounding review/dispatch). The ~15 other call sites (`spec.md`, `design.md`, `review.md`, `docs.md`, `explain.md`, `grill.md`, `retro.md`, `test-plan.md`, `verify.md`, `think.md`, `ui-design.md`, `ship.md`, ...) stay bare -- not an oversight, but because `record()` behaves identically at every site (it prints an error and returns nonzero on a write failure, it never crashes the calling agent's turn), and none of those OTHER phases has advisor's specific NC2 contract requiring the failure be silently absorbed with a visible operator-facing warning. A future emit site that wants the same fail-open guarantee copies advisor's `||` idiom explicitly; it is not the ledger's default behavior.
 - **One append-only, redacted file per run** under `$DWARVES_KIT_LOG_DIR/runs/<slug>.log` (the existing hook-log convention; no command bodies or secret paths). It is an audit trail, never a source of state.
 - **Enforcement is at ship only.** `hooks/ship-gate.sh` refuses a feature-branch push or `gh pr create` when the active spec's lane has a `measure-twice` gate with no `ran`/`override` entry. Mid-flight phases are never blocked (Detect, don't dictate).
-- **Override, logged:** to ship past a missing gate, record a reason: `bash lib/gate/gate-ledger.sh override <rid> <Phase> "<reason>"`. The override is part of the audit trail; in a fully autonomous run it is agent-writable, so the guarantee is block-by-default plus every skip and override recorded, not a hard stop (ADR-0024).
-- **Understanding-axis markers (ADR-0031):** the same ledger also carries `| DEBT |` markers for
+- **A full-lane push also needs its implementation notes.** In an adopted repo (`docs/verification/README.md` present), `hooks/ship-gate.sh` refuses a `full`-lane push unless `docs/implementation-notes/<slug>.md` or `docs/implementation-notes/SPEC-NNN-<slug>.md` is committed in `HEAD` with at least one line beyond its `# ` title. A change with no deviations records one line: `No deviations; matches the spec verbatim`. The gap prints as `MISSING-NOTES`; a logged `gate-ledger.sh override <rid> impl-notes "<reason>"` clears it. A repo without the marker gets an `[advisory]` line instead. The rule lives in the hook, not in `gate-ledger.sh check`, because `check` has no repo root: subagent-run lanes never see the prompt-level notes instruction, so the push is where it is checked.
+- **Override, logged:** to ship past a missing gate, record a reason: `bash lib/gate/gate-ledger.sh override <rid> <Phase> "<reason>"`. The override is part of the audit trail; in a fully autonomous run it is agent-writable, so the guarantee is block-by-default plus every skip and override recorded, not a hard stop.
+- **Task branches under a validated multi-task spec inherit the spec-level gates:** `bash lib/gate/gate-ledger.sh inherit <rid> full --from <spec-rid>` writes one `override` line per spec-level gate (think through test-plan) whose last state in the spec rid's ledger is `ran`, and refuses, writing nothing, otherwise. Build, review and docs stay per branch. The verb is lead-only and nothing calls it automatically; detail in `lib/gate/README.md` "Task branches under a validated spec".
+- **Understanding-axis markers:** the same ledger also carries `| DEBT |` markers for
   a SEPARATE axis (advisory, never a ship block). See "## The understanding axis" below for the
   debt-budget model, where each beat fires, and a known wiring gap stated honestly rather than
   papered over.
-- **Gate-outcome markers (SPEC-129), a fourth additive verb:** beside `ran`/`skipped`, a gate
+- **Gate-outcome markers, a fourth additive verb:** beside `ran`/`skipped`, a gate
   can also emit `bash lib/gate/gate-ledger.sh outcome <rid> <phase> start|end [caught=<bool>]` -- a
   `start`/`end` pair bracketing the gate with a duration (`dur_s=`, the epoch delta of the two
   lines) plus whether the gate caught a defect. Same additive contract as `| GATE |` and the
@@ -476,7 +548,7 @@ source for which gates a lane *requires* (its `measure-twice` cells);
   on a clean pass) -- HOOK-ENFORCED, but ship-boundary-only, not yet per-phase (a future change
   could extend `outcome()` calls to the spec/review boundaries; not done here). Read a phase's
   outcome back with `outcome-read`.
-- **The confirmation table is GENERATED, never hand-authored (SPEC-132):** `bash
+- **The confirmation table is GENERATED, never hand-authored:** `bash
   lib/gate/proof-table-gen.sh <rid>` renders the SPEC-016 table-first shape from a rid's gate/run
   ledger under `docs/verification/generated/<rid>.md`, surfacing the OUTCOME marker above
   (Caught/Duration columns) when present and degrading gracefully when absent; it hard-refuses
@@ -497,10 +569,12 @@ those surfaces alone would not know either ran, or was skipped, this run).
 
 | Gate | What it checks | Live call site | Enforcement | Honesty note |
 |---|---|---|---|---|
-| `lib/gate/coverage-delta.sh` (SPEC-130) | a behavioral diff moved source with no matching test change | `commands/review-team.md` Step 1, the Build->Review boundary | PROSE-INVOKED (inside `/kit:review-team`'s own markdown, off the push blocker); records `\| GATE \| coverage-delta \| ran \|`, ALWAYS exits 0 | a diff-LINE HEURISTIC (changed non-test lines vs changed test lines), NOT a real %-coverage delta; `COVERAGE_DELTA_RUNNER` hooks in a real runner but is unset by default |
-| `lib/gate/mutation-smoke.sh` (SPEC-131) | a suite that stays green when a changed line is mutated (a false proof of correctness) | `commands/verify.md` Step 6b, inside `/kit:verify` | PROSE-INVOKED (inside `/kit:verify`'s own markdown, off the push blocker); records `\| MUTATION \|`, ALWAYS exits 0, `MUTATION_SMOKE_MAX` (default 5) bounds the run | a small FIXED mutation-operator set on the CHANGED HUNKS only, first-survivor-stops -- NOT a full mutation-testing sweep |
+| `lib/gate/coverage-delta.sh` | a behavioral diff moved source with no matching test change | `commands/review-team.md` Step 1, the Build->Review boundary | PROSE-INVOKED (inside `/kit:review-team`'s own markdown, off the push blocker); records `\| GATE \| coverage-delta \| ran \|`, ALWAYS exits 0 | a diff-LINE HEURISTIC (changed non-test lines vs changed test lines), NOT a real %-coverage delta; `COVERAGE_DELTA_RUNNER` hooks in a real runner but is unset by default |
+| `lib/gate/mutation-smoke.sh` | a suite that stays green when a changed line is mutated (a false proof of correctness) | `commands/verify.md` Step 6b, inside `/kit:verify` | PROSE-INVOKED (inside `/kit:verify`'s own markdown, off the push blocker); records `\| MUTATION \|`, ALWAYS exits 0, `MUTATION_SMOKE_MAX` (default 5) bounds the run | a small FIXED mutation-operator set on the CHANGED HUNKS only, first-survivor-stops -- NOT a full mutation-testing sweep |
 
-**The three-rung ladder (SPEC-247).** The rungs run in this order: **coverage** (the green
+**Size gate.** `/kit:battery` first runs `lib/gate/battery-gate.sh`: a diff under 150 changed lines (markdown and `docs/verification/**` excluded) with no hard path prints `SKIP` and the change owes a proof of done instead of the battery. A normal lane alone never triggers the battery; only an explicit operator ask overrides.
+
+**The three-rung ladder.** The rungs run in this order: **coverage** (the green
 suite, `/kit:battery` leg 1 plus `coverage-delta` above), then **probe** (`break-it`, the
 escalation lens dispatched from `/kit:battery` when the diff carries behavioral code with
 tests), then **mutation** (`lib/gate/mutation-smoke.sh`, `commands/verify.md` Step 6b). A
@@ -520,19 +594,20 @@ kit-run-integrity mega-goal's NOTES.md ("Proposed additions (TIER-4)"); that fol
 been retired from ops-toolkit and the recommendation survives only here. This section documents
 the gates as they ship; it does not promote them.
 
-## Command emit coverage (SPEC-139)
+## Command emit coverage
 
 The gate-ledger's `RUN_REPORT.md` (`/kit:mega`'s per-sub-goal gate matrix) can only show a phase
 as covered if SOME command actually calls `gate-ledger.sh` for it. A 2026-07-04 audit of every
 file under `commands/` found 11 of 29 commands with a real `bash lib/gate/gate-ledger.sh <verb>` call
 and 18 dark, with no distinction between "this phase genuinely has no ledger concern" and "nobody
-wired it yet" -- the RUN_REPORT under-counts silently either way (`commands/` has since grown to
-36 files; 26 now match `gate-ledger.sh`). This section is the single
+wired it yet" -- the RUN_REPORT under-counts silently either way (`commands/` has grown since; the
+exemption table below plus `tests/test-command-emit-sweep.sh` are the live count, never this
+aside). This section is the single
 source of truth for that distinction (parsed by `tests/test-command-emit-sweep.sh`, no second
 copy): every command in `commands/` either contains a `gate-ledger` call, or is listed below with
 a reason it legitimately does not need one.
 
-**9 commands wired this pass** (SPEC-139): `spec.md`, `spec-validate.md`, `verify.md`,
+**9 commands wired this pass**: `spec.md`, `spec-validate.md`, `verify.md`,
 `think.md`, `design.md`, `ui-design.md`, `docs.md`, `retro.md`, `explain.md` -- each now records
 one line (`record <rid> <Phase> ran "<summary>"`) at its natural hand-off point, the same
 single-line convention `test-plan.md` / `review.md` / `devs-team.md` already use. `verify` and
@@ -545,19 +620,19 @@ their record-side gap.
 
 | Command | Why no direct emit |
 |---|---|
-| `absorb.md` | Maintainer-only external-source absorption audit (SPEC-004); propose-only, approves/merges nothing itself, and runs outside any spec's rid/lane lifecycle. |
+| `absorb.md` | Maintainer-only external-source absorption audit; propose-only, approves/merges nothing itself, and runs outside any spec's rid/lane lifecycle. |
 | `adopt.md` | One-time repo-bootstrap into a NEW consumer repo (injects AGENTS.md/CLAUDE.md/WORKFLOW pointer); runs BEFORE any rid or lane exists in that repo. |
 | `feature-map.md` | Standalone source-cited feature-inventory generator for ANY target project (this kit's own or an external one); not a `Lane x phase depth matrix` row (no lane requires it, the same carve-out as `verify.md`/`explain.md` above), so it has no phase to record against. |
-| `onboard.md` | Interactive first-run orchestrator (SPEC-199); CALLS start/adopt/config (each of which emits or is itself exempt) but owns no V-model phase and runs before any rid or lane exists in a fresh consumer, exactly like `adopt.md`. |
+| `onboard.md` | Interactive first-run orchestrator; CALLS start/adopt/config (each of which emits or is itself exempt) but owns no V-model phase and runs before any rid or lane exists in a fresh consumer, exactly like `adopt.md`. |
 | `next.md` | Pure read-only task dispatcher, own text says "Do NOT execute anything. Just detect and recommend."; hands off to `/kit:execute`, which is the one that emits. |
 | `start.md` | Pure read-only session entry-point detector, own text says "Do NOT execute anything."; same shape as `next.md`. |
 | `kit-health.md` | Self-assessment of the kit's OWN philosophy compliance (file count, hook perf, source citations); not a phase in any run's V-model lifecycle. |
 | `draft-agent.md` | Meta-agent generator (drafts a new subagent or mega-goal sub-goal file); a generator utility, not a V-model phase. |
-| `visual-team.md` | A critique lens invoked FROM `ui-design.md` Step 3, not an independent phase owner; the phase owner (`ui-design.md`) now emits `UI design` itself (SPEC-139), mirroring how `devs-team.md`'s own `design-critique` emit (below) already covers the design-critique lens it is invoked from. |
-| `mega.md` | Already emits via the driver: "The driver emits a `gate-ledger start` per dispatched sub-goal ... (SPEC-101)" (`commands/mega.md`, "Close the run visibly" section) -- the emission is real but happens in the orchestration driver at dispatch time, not as a literal call inside `mega.md`'s own prose. |
+| `visual-team.md` | A critique lens invoked FROM `ui-design.md` Step 3, not an independent phase owner; the phase owner (`ui-design.md`) now emits `UI design` itself, mirroring how `devs-team.md`'s own `design-critique` emit (below) already covers the design-critique lens it is invoked from. |
+| `mega.md` | Already emits via the driver: "The driver emits a `gate-ledger start` per dispatched sub-goal ..." (`commands/mega.md`, "Close the run visibly" section) -- the emission is real but happens in the orchestration driver at dispatch time, not as a literal call inside `mega.md`'s own prose. |
 | `dispatch.md` | Each fanned-out worker runs the FULL `/kit:execute` lifecycle (its own `gate-ledger.sh` calls) inside its own isolated worktree (see `commands/dispatch.md`'s worker prompt, "extends the `/kit:execute` worker contract"); `dispatch.md` itself is the fan-out lead, never a phase owner, and never calls `gate-ledger.sh` directly. |
 
-**Gate-recording gap CLOSED (ID-091):** `Build` and `Design record` -- both REQUIRED matrix
+**Gate-recording gap CLOSED:** `Build` and `Design record` -- both REQUIRED matrix
 rows -- used to have no command that called `gate-ledger.sh record` for their literal name, so a
 command-driven full-lane run reached ship with those two gates never recorded (only a hand
 `record`/`override` could satisfy them). Fixed by giving each row its natural phase owner: `execute.md`
@@ -572,7 +647,7 @@ asserts every full-lane `measure-twice` row is recorded by some command, with a 
 (`normalize_phase()` + the live `WORKFLOW.md`-derived required-set); this closed a RECORDING gap, not
 a naming one.
 
-## The understanding axis (ADR-0031)
+## The understanding axis
 
 A second axis, orthogonal to the verification gates above (ADR-0024/0025 stay the only hard
 stops): not "is it correct?" but "does the human understand the change enough to shape the next
@@ -586,29 +661,31 @@ loop?" Advisory by construction -- nothing below ever blocks a correct build.
   `VALIDATED` on an empty/missing block for design-bearing work -- the one reviewer of six that can
   block). Otherwise-obvious work collapses the whole block to one line (`obvious: <why>`). See the
   "Design record" row in the lane x phase depth matrix above.
-- **AFTER: the explainer + quiz (SG-03/SG-04, ADR-0031 §2).** `/kit:explain` (`lib/explain.sh`)
+- **AFTER: the explainer + quiz (ADR-0031 §2, seam per ADR-0036).** `/kit:explain` (`lib/explain.sh`)
   turns a shipped change into a literate-diff explainer -- background, goal+intuition, a
-  prose-ordered (not alphabetical) diff, a diagram -- composing `narrate-log` +
-  `svg-knowledge-diagram`, grounded in the actual diff + recorded tests, never the agent's
-  narrative. Human-invoked, on demand; no auto-fire. On a `gate`/gated-final PR, `/kit:ship`'s
+  prose-ordered (not alphabetical) diff, a diagram -- grounded in the actual diff + recorded
+  tests, never the agent's narrative. The engine gathers this material mechanically and hands it
+  to whatever skill the operator's `understand.teach` seam names (empty: `skipped: no teacher`,
+  the grounded material stands alone); it never hardcodes which skill teaches. Human-invoked, on
+  demand; no auto-fire. On a `gate`/gated-final PR, `/kit:ship`'s
   Step 8 first runs `lib/classify/significance-classify.sh record` (SPEC-136, below), persisting the
   `significance=`/`worthiness=`/`verdict=` marker to the debt ledger; then Step 8 runs `lib/gate/quiz-gate.sh tap`, which asks `lib/classify/significance-classify.sh classify` for the
   same verdict (two signals: significance x understanding-worthiness) and, ONLY on a `tap` (high x
   high), prints the ★-tap nudge: a one-line "worth understanding: <why>" plus a 5-question quiz
-  grounded in the diff+tests, routed through `deep-understand`'s mastery gate.
+  grounded in the diff+tests, routed through the same `understand.teach` seam.
 - **The conscious debt-budget model (ADR-0031 Refinement).** The goal is CONSCIOUS debt, not zero
   debt: two signals (significance x worthiness) resolve to a verdict (`tap` / `wave` /
   `not-significant`); a `tap` offers three responses -- **engage** now (pull the quiz),
   **defer** (to the weekend batch), **wave** (accept the debt knowingly) -- and all three write to
   one ledger (`gate-ledger.sh debt-response`, an additive `| DEBT |` line). Every response still
   merges the PR; the only real failure is UNTRACKED debt, not deferred or waved debt.
-- **Weekend batch (SG-05, ADR-0031 §3, SPEC-126).** Han-invoked only, no scheduled job:
-  `bin/learn debt collect` (this repo; engine `lib/learn/weekend-batch.sh`) reads the `| DEBT |` ledger and surfaces the week's
+- **Weekend batch (ADR-0031 §3, SPEC-126).** Han-invoked only, no scheduled job:
+  `bin/reflect debt collect` (this repo; engine `lib/reflect/weekend-batch.sh`, renamed from `learn` by ADR-0036, `bin/learn` kept one release as a deprecation forwarder) reads the `| DEBT |` ledger and surfaces the week's
   WAVED/DEFERRED items; the ops-toolkit `weekend-debt-paydown` skill orchestrates the collected
   items into the operator's existing learning skills (`learning-day-process`, `learning-ledger`,
   `deep-understand`, `knowledge-capture`) rather than reinventing a second batching engine;
-  `bin/learn debt mark-paid <rid>` closes an item so it is never re-collected.
-- **`significance-classify.sh record` wired at Ship (SPEC-136).** The verb that PERSISTS a raw
+  `bin/reflect debt mark-paid <rid>` closes an item so it is never re-collected.
+- **`significance-classify.sh record` wired at Ship.** The verb that PERSISTS a raw
   `significance=`/`worthiness=`/`verdict=` `| DEBT |` marker independent of the quiz nudge --
   previously an honestly-documented gap with no invoking command -- is now called by
   `/kit:ship` Step 8, immediately before `quiz-gate.sh tap`, using the same files/description
@@ -685,7 +762,7 @@ The amend is governed by four invariants:
 
 ## Completion contract
 The done-definition is canonical in `AGENTS.md` zone 3 ("Done means"); do not
-restate it here. In the kit, the task-verifier is what proves "done" (self-reported
+restate it here. In the kit, the end verification pass (task-verifier over every task, then integration and acceptance) is what proves "done" (self-reported
 "done" is not proof), and the anti-rationalization hook is the backstop for
 premature completion. The clauses below add kit-specific completeness checks on top
 of that done-definition.
@@ -711,7 +788,7 @@ The questions the report answers, and what each signal means:
 Telemetry proposes; the human at retro disposes ("Detect, don't dictate"). No daemon, no new
 store: the pipe-delimited ledgers under `~/.claude/dwarves-kit/logs/` are the only substrate.
 
-#### Review escalation (SPEC-069)
+#### Review escalation
 
 A run that touches `lib/` or `hooks/` (the enforcement layer itself) owes the multi-lens
 review (`/kit:review-team`, 3 parallel lenses), not a single lens: the 2026-06-10 quality
@@ -719,7 +796,7 @@ wave shipped two drafts with 2 HIGH findings each, both in those surfaces, both 
 only because the single reviewer happened to look in the right place. Lens diversity is
 the cheap insurance.
 
-#### What the operator sees, and when (SPEC-062)
+#### What the operator sees, and when
 
 | Scenario | Trigger | What appears |
 |---|---|---|
@@ -852,7 +929,7 @@ writing to a hands-off surface is warned and logged to
 The lead reviews the log at `/kit:ship` before integrating. Hard blocks are
 reserved for the safety subset (safety-gate hook, push-to-main blocker).
 
-## Mega-goal delegate execution (ADR-0032)
+## Mega-goal delegate execution
 
 `/kit:dispatch` above fans out N *disjoint* specs across worktrees in one session. A
 **mega-goal** (`_meta/megagoals/<slug>/`, `lib/queue/orchestrate.sh`) is a different shape: N
@@ -886,7 +963,7 @@ Route by the sub-goal's DOMINANT work-type at decompose time, not per-phase (a s
 can't switch model mid-run): **opus** for planning/design-heavy sub-goals, **sonnet** for
 execution-dominant ones, **haiku** for trivial ones.
 
-### Wavefront SPEC-number reservation (SPEC-128)
+### Wavefront SPEC-number reservation
 
 A concurrent wave (2+ admitted sub-goals dispatched at once) closes the SPEC-number race at
 DISPATCH, not at spec-time: `_wave_reserve_spec` (in `lib/queue/orchestrate.sh`) atomically claims
@@ -967,10 +1044,10 @@ for the same transcript respawns its window) and always rc 0 (a just-dispatched 
 with no transcript yet is a skip-and-warn, not a failure).
 
 ## What this contract does NOT do
-It does not lock phases. An experienced operator may skip /spec-validate on a
-normal-lane change or go straight to /next. The kit detects state
+It does not lock phases. An experienced operator may go straight to /next on a
+normal-lane change; only /kit:execute runs the validation preflight. The kit detects state
 (context-readiness hook: spec status + the board's queued count) and suggests
-the next step intent-first (SPEC-083); it never blocks progression. Hard stops are reserved for irreversible cost: destructive
+the next step intent-first; it never blocks progression. Hard stops are reserved for irreversible cost: destructive
 commands, push-to-main, premature completion, failed verification.
 
 ## Goal drafts (.claude/goals/)
@@ -978,7 +1055,7 @@ The kit keeps candidate goal drafts in `.claude/goals/<slug>.md` (gitignored,
 per-machine) beside the built-in `/goal`'s single active slot
 `.claude/last-goal.md`. The kit writes the drafts; the filesystem
 (`ls .claude/goals/*.md`) is the sole source of truth, there is no derived cache
-(ADR-0023). The kit NEVER writes
+. The kit NEVER writes
 `last-goal.md`. Activating a draft means handing its body to
 whatever goal-loop activator is present (the built-in `/goal`, the `ralph-loop`
 plugin, or the `goal-craft` skill); if none is installed, the drafts still work
@@ -1030,19 +1107,20 @@ fallback because it alone can run with neither a spec nor a brief.
 | `## Test plan` | in the active spec | per-spec | build input `/kit:execute` reads from the spec it runs |
 | `## Design critique` (`/kit:devs-team`) | active spec, else the pre-spec brief | spec-first | binds to the design it critiques |
 | `## UI design` + `## Visual critique` (`/kit:ui-design`; `/kit:visual-team`) | active spec, else the pre-spec brief (visual-team: else inline-only) | spec-first | both write `## Visual critique` to the same heading + location; replace-not-stack dedups |
-| `docs/briefs/DECISION-BRIEF.md` | working-tree file | one per worktree (pre-spec) | exists during `/think`+`/design` before a SPEC-NNN exists; `/spec` folds it into the spec's `## Solution`, after which the spec is the carrier |
+| `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`) | working-tree file | one per feature slug (pre-spec) | exists during `/think`+`/design` before a SPEC-NNN exists; `/spec` folds it into the spec's `## Solution`, after which the spec is the carrier. Slugged per feature (not just per worktree) since these files get committed and merged, so two features sharing a worktree/branch history must not collide |
 | `## Review` (`/kit:review`, `/kit:review-team`) | in the active spec | per-spec | review verdict + findings + TODOs; replace-not-stack; inline in chat if no spec exists |
 | kit logs, session-state | `~/.claude/dwarves-kit/...` | namespaced by worktree id | shared-path writes isolated per worktree |
 
 The pre-spec brief is the one artifact that cannot be per-spec (no SPEC-NNN exists
-yet); in that window concurrency relies on worktree isolation, and `/spec` folds the
-brief into the spec so the spec becomes the carrier from then on. Same-directory
-branch-switching is NOT a supported concurrency mode; use a worktree per spec.
+yet); in that window it is named per feature slug (`DECISION-BRIEF-<slug>.md`), and
+`/spec` folds it into the spec so the spec becomes the carrier from then on.
+Same-directory branch-switching is NOT a supported concurrency mode; use a worktree
+per spec.
 
 ### Multi-session (cross-session) coordination
 `/kit:dispatch` above is the **single-session** case: one lead session fans out workers
 and holds disjointness in its own context. The kit also supports the **multi-session**
-case (ADR-0022, SPEC-036): one operator opens several Claude sessions on one machine, one
+case: one operator opens several Claude sessions on one machine, one
 goal per session, and walks away. There is no shared lead, so the coordination moves onto
 disk, a **passive running-goal registry** under `$(git rev-parse --git-common-dir)/kit-goals/`
 (shared by every worktree of the repo, inherently untracked, never committed):
@@ -1120,12 +1198,13 @@ ID + BACKLOG row (approve-before-allocate, sanitized) before routing as usual.
                                                    ▼            ▼
                                                 backfill    how big / how risky ?
                                                             ├─ trivial edit ....... tiny
-                                                            ├─ one bounded change . normal
+                                                            ├─ one bounded change. normal
                                                             └─ risk-list match .... full
 ```
 
-The `full` trigger list (see the lane table) is a hard tripwire: anything on it uses
-`full` unless you explicitly narrow the scope and say why.
+The `full` trigger list (see the lane table) is a suggestion, not a switch: a match prints one
+`LANE-SUGGEST` line and the operator assigns `full`. The hard tripwire is the diff floor at push,
+which gives a hard-path diff the full lane's gates whatever the spec's `Lane:` says.
 
 ### The three bounded loops (engines)
 
@@ -1163,11 +1242,11 @@ note to the spec's `## Open questions` and stops.
 **Debug loop** (`/kit:debug`, the `bug` lane). A systematic loop (Phase 0 + four phases)
 under one iron law: **NO FIX WITHOUT A RECORDED ROOT CAUSE.** Phase 0 builds the feedback
 loop first: a fast, deterministic, agent-runnable pass/fail signal that every later phase
-consumes (SPEC-059). Evidence accrues in an append-only
+consumes. Evidence accrues in an append-only
 ledger `.claude/debug/<slug>.md` whose `## Root cause` heading is the contract.
 Enforcer: the guess-fix guard (a gated mode of the anti-rationalization hook) blocks a
 fix/done claim while the open ledger's `## Root cause` is empty. Stop: root cause
-recorded + fix verified + human-confirmed.
+recorded + fix verified. `debug.confirm_fix` ships `false`, so the loop's own three conditions are the verdict; set it `true` to hold for a human.
 
 ```text
    /kit:debug
@@ -1186,40 +1265,35 @@ recorded + fix verified + human-confirmed.
                                                                              DONE ◀──────┘
 ```
 
-**Execute verification pipeline** (the build engine). `/kit:execute` dispatches one
-worker per task, verifies each in a fresh context, retries fixable failures, and checks
-cross-task wiring at the end. Self-reported "done" is never proof; the verifier is.
-Enforcer: the verification pipeline is itself a hard stop. Stop: every task PASS **and**
-the integration-verifier PASS (multi-task specs). Branches: `PASS` (advance),
-`FAIL:fixable` (retry via fix-agent, **max 2**), `FAIL:escalate` or retries exhausted
-(stop -> human).
+**Execute verification pipeline** (the build engine). `/kit:execute` dispatches ONE
+builder for the whole spec, then verifies once at the end: a single `task-verifier` pass
+over every task's criteria, the integration-verifier (multi-task specs), and the
+acceptance-verifier. Self-reported "done" is never proof; the verifiers are.
+Enforcer: the verification pipeline is itself a hard stop. Stop: the end verifiers PASS.
+Branches: `PASS` (advance), `FAIL:fixable` (retry via fix-agent, **max 2**),
+`FAIL:escalate` (stop -> human), retries exhausted (`Result: PARTIAL`, the unmet
+criterion named). A `recheck-verifier` re-audit samples the PASSes (ADR-0038).
 
 ```text
-   /kit:execute  (record pre-build base ref)
+   /kit:execute  (record pre-build base ref; one human go before the builder)
         │
         ▼
-   ┌── for each task in phase ──────────────────────────────────────────┐
-   │     worker subagent (fresh context) ──▶ task-verifier (read-only)   │
-   │                          ┌───────────────────┼───────────────────┐  │
-   │                       PASS              FAIL:fixable        FAIL:escalate
-   │                          │                   │                    │  │
-   │                          │                   ▼                    │  │
-   │                          │            fix-agent (scoped)          │  │
-   │                          │            re-verify; retry < 2 ─┐     │  │
-   │                          │            retries == 2 ─────────┼────▶│  │
-   │                          ▼                                  │     ▼  │
-   │                   mark task done ◀────────────────────────────  ESCALATE
-   └──────────┬─────────────────────────────────────────────────────────┘
-              │ all tasks PASS
-              ▼
-   phase checkpoint (human: continue / review / stop)
-              ▼
-   integration-verifier (read-only, diffs whole build from base ref)
-        ┌─────┼───────────────┐
-      PASS  FAIL:fixable   FAIL:escalate
-        │     │ (fix-agent)     ▼
-        ▼     ▼            ESCALATE
-      build complete ◀── re-check
+   builder subagent (fresh context, whole-spec brief, one commit per task)
+        │   tasks > 6 -> slices, task-verifier at each boundary; near its limit -> PROGRESS:
+        │   -> lead checks git log -> continuation (max 2)
+        ▼
+   task-verifier: ONE pass over every task's criteria
+   integration-verifier (multi-task)   acceptance-verifier (lead runs non-allowlisted commands)
+        ┌─────────────────┼─────────────────┐
+      PASS          FAIL:fixable        FAIL:escalate
+        │                 │                   │
+        │          fix-agent (scoped)         ▼
+        │          re-verify; retry < 2    ESCALATE
+        │          retries == 2 ──▶ Result: PARTIAL
+        ▼
+   check-edit signal; sampled recheck (rid key; every PASS on the full lane; plus every self-attested row)
+        ▼
+   negative control ──▶ build complete
 ```
 
 **Mid-flight amend micro-loop** (a side excursion off the execute pipeline, not a
@@ -1237,7 +1311,7 @@ above; this only draws the loop.
    SPECIFYING (amend, not restart)
         - append new - [ ] TASK rows; delta After-state / AC / Verification
         - record an ## Amendments entry
-        - re-validate the DELTA only (full: /spec-validate; normal: advisory)
+        - re-validate the DELTA only (full: /spec-validate; normal: run-lite)
         │  Status STAYS VALIDATED (no drop to DRAFT)
         ▼
    /kit:next  ──▶  BUILDING (resume; runs only the amended tasks)
@@ -1251,12 +1325,12 @@ later reader and an earlier writer never split across two specs.
 
 | # | Flow | Trigger | Writes to | Stop |
 |---|---|---|---|---|
-| 1 | `/kit:design` | between `/think` and `/spec`, when the solution needs working out | `docs/briefs/DECISION-BRIEF.md` (folded into the spec by `/spec`) | solution agreed per section |
+| 1 | `/kit:design` | between `/think` and `/spec`, when the solution needs working out | `docs/briefs/DECISION-BRIEF-<slug>.md` (folded into the spec by `/spec`) | solution agreed per section |
 | 2 | `/kit:devs-team` | before the spec hardens; 5 engineering lenses | `## Design critique` in the active spec (else the brief) | verdict recorded |
 | 3 | `/kit:visual-team` | a visual/UI design exists (downstream) | `## Visual critique` in the active spec (else brief, else inline) | verdict recorded |
 | 4 | `/kit:ui-design` | downstream UI work, after `/design` | `## UI design` in the spec; generates via `frontend-design`; critiques via `/visual-team` | SOLID/RECONSIDER verdict or max-2 revise |
 | 5 | `/kit:test-plan` | before `/execute`; derive a coverage matrix | `## Test plan` in the spec (consumed by `/execute`) | matrix written |
-| 6 | `/kit:test-plan-review-team` | after `/test-plan`; 6 test-design lenses + bounded revise loop (max 3 rounds; findings must strictly fall, by severity not just raw count, or halt honestly) | `## Test plan critique` in the spec (replace-not-stack) | SOLID / REVISE / RECONSIDER verdict recorded; loop exits early at 0 findings |
+| 6 | `/kit:test-plan-review-team` | after `/test-plan`; `--light` (Coverage + Oracle lenses, one pass, no revise rounds) unless the spec's `Depth:` names a blind-spot, then 6 test-design lenses + bounded revise loop (max 3 rounds; findings must strictly fall, by severity not just raw count, or halt honestly) | `## Test plan critique` in the spec (replace-not-stack) | SOLID / REVISE / RECONSIDER verdict recorded; loop exits early at 0 findings |
 | 7 | `/kit:test-write` | after a SOLID `## Test plan critique`; materialize the matrix into test code via `kit:test-writer` (refuses missing/stale/non-SOLID verdicts) | real test files in the repo's own convention | every row covered or reported skipped; written tests execute (assertions passing is `fix-agent`'s job) |
 | 8 | `/kit:review-team` | PR-grade review; 3 lenses (security/architecture/test-coverage) in parallel; confidence anchors + fingerprint dedup + per-finding validators (SPEC-081/082) | `## Review` in the active spec (else inline) | SHIP / FIX THEN SHIP / DO NOT SHIP, unsuppressed findings drive it |
 | 9 | `/kit:absorb` | maintainer-only external-absorption audit | dated report under `docs/absorption/` | proposal-only report (human merge gate) |
@@ -1267,7 +1341,7 @@ later reader and an earlier writer never split across two specs.
 
 The edges that fire when the happy path does not hold.
 
-1. **Retry (fixable failure).** A `task-verifier` / `integration-verifier` `FAIL:fixable`
+1. **Retry (fixable failure).** An end-verifier (`task-verifier`, `integration-verifier`, `acceptance-verifier`) `FAIL:fixable`
    dispatches a scoped fix-agent, then re-verifies. Cap: 2 retries. 1-2 cycles catch
    import/assertion/off-by-one bugs; 3+ means a design problem.
 2. **Escalate (unfixable or exhausted).** `FAIL:escalate`, or retries hitting the cap,
@@ -1299,7 +1373,7 @@ mistake is irreversible:
 | safety-gate | destructive Bash (`rm -rf`, `DROP TABLE`, `git reset --hard`, `kubectl delete`; build-artifact allowlist exempt) | PreToolUse hook, exit 2 |
 | push-to-main blocker | a push to `main`/`master`/protected | PreToolUse hook, exit 2 |
 | anti-rationalization | premature "done" claim; phantom-impl stub in the diff; guess-fix while `## Root cause` empty | Stop hook |
-| verification pipeline | a task whose acceptance criteria are unmet or whose tests did not actually run | `/execute` gate (worker -> verifier -> fix -> escalate) |
+| verification pipeline | a task whose acceptance criteria are unmet or whose tests did not actually run | `/execute` gate (builder -> end verifiers -> fix -> escalate) |
 
 ### Quick reference: trigger -> flow -> stop -> enforcer
 
@@ -1307,14 +1381,16 @@ mistake is irreversible:
 |---|---|---|---|
 | `/kit:start` | render queue + drafts | output rendered | none (detector) |
 | `/kit:assign <ID-NNN or freeform>` | goal draft + lane routing (freeform: delegate to `/kit:think`, then allocate ID + row) | draft written, status flipped, handed off | none (mutator; idempotent; approve-before-allocate) |
-| `/kit:dispatch <specs>` | disjointness gate -> N background worktree workers -> lead-owned convergence | all workers READY + drift-clean, converged via `/kit:ship` | disjointness gate + drift guard (`lib/gate/dispatch-gate.sh`); no auto-merge; no DAG (ADR-0019) |
+| `/kit:dispatch <specs>` | disjointness gate -> N background worktree workers -> lead-owned convergence | all workers READY + drift-clean, converged via `/kit:ship` | disjointness gate + drift guard (`lib/gate/dispatch-gate.sh`); no auto-merge; no DAG |
 | `/kit:think` | decision brief | brief written (if BUILD) | advisory |
 | `/kit:spec` | spec scaffold | spec exists, `Status: DRAFT` | spec-drift-guard hook |
-| `/kit:spec-validate` | 6-lens adversarial review (5 advisory, 1 blocking) | `Status: VALIDATED` | advisory (full lane) |
+| `/kit:spec-validate` | 7-lens adversarial review (6 advisory, 1 blocking), dispatched fresh-context by `/kit:spec` and `/kit:execute` | `Status: VALIDATED` | ship gate (full lane); `/kit:execute` preflight (normal, full, backfill) |
 | `/kit:execute` | verification pipeline | all tasks + integration PASS | verification pipeline (hard) |
-| `/kit:debug` | feedback-loop-first debug loop (Phase 0 + 4 phases) | root cause + fix verified + human-confirmed | iron law + guess-fix guard |
+| `/kit:debug` | feedback-loop-first debug loop (Phase 0 + 4 phases) | root cause + fix verified (human-confirmed only when `debug.confirm_fix=true`) | iron law + guess-fix guard |
 | `/kit:review[-team]` | review | verdict recorded in the spec's `## Review` | advisory |
 | `/kit:docs` | doc sync + doc-verifier | docs match code | advisory |
 | `/kit:ship` | ship pipeline | tagged/PR; spec `SHIPPED`; ID off queue | ship gate + push-to-main blocker (hard) |
 | `/kit:retro` | retrospective | `docs/retro/RETRO-<date>-<slug>.md` written | advisory |
 | a `/goal` activator | goal loop | `## Verification` passes + done-definition | anti-rationalization (hard) |
+
+<!-- provenance: SPEC-062 (telemetry closure), SPEC-063, SPEC-069 (review escalation), SPEC-074 (lane x type composition), SPEC-076 (V-model descent), SPEC-128 (wavefront spec-reservation), SPEC-129 (gate-outcome marker), SPEC-130 (coverage-delta), SPEC-131 (mutation-smoke), SPEC-132 (generated proof-table) -->

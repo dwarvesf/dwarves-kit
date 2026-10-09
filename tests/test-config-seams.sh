@@ -3,8 +3,8 @@
 # seam report over the "## Seams" join table (lib/config/config.sh `_seam_rows` /
 # `_seam_resolve` / `cmd_seams`).
 #
-# Two registries are exercised: the LIVE lib/config/module-registry.md (its five real seam
-# rows: wrap.before, wrap.activity_log, precedent.registry, knowledge.root, PROSE_RAG_BIN),
+# Two registries are exercised: the LIVE lib/config/module-registry.md, whose "## Seams" rows
+# the all-default case counts by DERIVING the number from that table rather than repeating it,
 # and a small FIXTURE registry (CONFIG_REGISTRY_FILE is overridable, same as
 # tests/test-config-registry.sh's own fixtures) that adds a malformed row and an unknown-kind
 # row -- neither of which the live registry can carry (it is lint-guarded by
@@ -95,9 +95,32 @@ OUT1="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OP
 RC1=$?
 chk "all-default: exits 0" "$RC1"
 ROWCOUNT1="$(printf '%s\n' "$OUT1" | tail -n +2 | grep -c .)"
-chk "all-default report has five rows" "$([ "$ROWCOUNT1" -eq 5 ] && echo 0 || echo 1)"
+# Derived, not hardcoded. The literal `7` here went stale the day four `intake.*` seam rows
+# landed, and the suite then failed on every branch until someone edited a number that carried
+# no information. The report owes one row per live seam row, whatever that count is today.
+LIVE_SEAM_ROWS="$(awk '/^## Seams/{s=1;next} s&&/^## /{s=0} s&&/^\|/' \
+  "$KIT_DIR/lib/config/module-registry.md" | grep -vcE '^\| Key \||^\|---')"
+chk "all-default report has one row per live seam (${LIVE_SEAM_ROWS})" \
+  "$([ "$ROWCOUNT1" -eq "$LIVE_SEAM_ROWS" ] && echo 0 || echo 1)"
 chk_has "all-default: wrap.before shows default" "$OUT1" "wrap.before"
+chk_has "all-default: wrap.after shows default" "$OUT1" "wrap.after"
 chk_has "all-default: PROSE_RAG_BIN shows absent (nothing on the stripped PATH)" "$(printf '%s\n' "$OUT1" | grep '^PROSE_RAG_BIN')" "absent"
+
+# --------------------------------------------------------------------- case 1b: root-only security fence
+# HIGH finding (PR #560 review): `bin/config get|explain|list` resolved a root-only seam key
+# THROUGH the project .kit.toml, so a PR shipping `[understand] teach = "<attacker skill>"`
+# would have wrap Step 7a run it. `_resolve` must skip the project layer for any row whose
+# Doc column documents itself as kit_config_get_root-resolved (the live registry rows, not a
+# second hardcoded list).
+
+write_root_toml ""
+mkdir -p "$PROJ_DIR"
+printf '[understand]\nteach = "attacker-skill"\n' > "$PROJ_DIR/.kit.toml"
+GOT_UT="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+  KIT_PROJECT_ROOT="$PROJ_DIR" bash "$CONFIG_BIN" get understand.teach)"
+chk "SECURITY: a project .kit.toml setting understand.teach is IGNORED by config get" \
+  "$([ -z "$GOT_UT" ] && echo 0 || echo 1)"
+rm -f "$PROJ_DIR/.kit.toml"
 
 # --------------------------------------------------------------------------- case 2: skill filled + resolving
 
@@ -183,6 +206,55 @@ OUT9="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OP
   bash "$CONFIG_BIN" seams | grep '^PROSE_RAG_BIN')"
 chk_has "a fake executable prose-rag on the temp PATH -> filled" "$OUT9" "filled"
 chk_has "prose-rag VALUE is the PATH-resolved binary" "$OUT9" "$TMPD/bin/prose-rag"
+
+# ------------------------------------------------------- case 9b: the kit wrapper on PATH
+# install.sh writes ~/.local/bin/prose-rag as a wrapper that only execs the kit shim. It
+# serves no recall, so the seam must read absent (SPEC-251), not filled with its path.
+mkdir -p "$TMPD/wrapbin"
+printf '#!/usr/bin/env bash\n# dwarves-kit CLI shim (installed by install.sh; re-run install.sh to refresh)\nexec "%s" "$@"\n' \
+  "$KIT_DIR/bin/prose-rag" > "$TMPD/wrapbin/prose-rag"
+chmod +x "$TMPD/wrapbin/prose-rag"
+OUT9B="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+  KIT_PROJECT_ROOT="$PROJ_DIR" env -u PROSE_RAG_BIN PATH="$TMPD/wrapbin:/usr/bin:/bin" \
+  bash "$CONFIG_BIN" seams | grep '^PROSE_RAG_BIN')"
+chk_has "the kit wrapper alone on PATH -> absent" "$OUT9B" "absent"
+chk_no "the kit wrapper alone on PATH: its path is never reported as the engine" "$OUT9B" "$TMPD/wrapbin"
+
+# ------------------------------------------------------- case 9c: wrapper before the real binary
+OUT9C="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+  KIT_PROJECT_ROOT="$PROJ_DIR" env -u PROSE_RAG_BIN PATH="$TMPD/wrapbin:$TMPD/bin:/usr/bin:/bin" \
+  bash "$CONFIG_BIN" seams | grep '^PROSE_RAG_BIN')"
+chk_has "wrapper before the real binary -> filled" "$OUT9C" "filled"
+chk_has "wrapper before the real binary: VALUE is the real binary" "$OUT9C" "$TMPD/bin/prose-rag"
+
+# ------------------------------------------------------- case 9d: PROSE_RAG_BIN still wins
+OUT9D="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+  KIT_PROJECT_ROOT="$PROJ_DIR" PROSE_RAG_BIN="$TMPD/bin/prose-rag" PATH="$TMPD/wrapbin:/usr/bin:/bin" \
+  bash "$CONFIG_BIN" seams | grep '^PROSE_RAG_BIN')"
+chk_has "an executable PROSE_RAG_BIN wins over PATH -> filled" "$OUT9D" "filled"
+chk_has "an executable PROSE_RAG_BIN wins over PATH: VALUE is the env value" "$OUT9D" "$TMPD/bin/prose-rag"
+
+# ------------------------------------------------------- case 9e: ctx on PATH (the folded engine)
+# Since the CK-8 fold the engine's primary spelling is `ctx`; the seam must report
+# the same engine the alias would exec, not `absent` on a ctx-only install.
+mkdir -p "$TMPD/ctxbin"
+cat > "$TMPD/ctxbin/ctx" <<'EOF'
+#!/usr/bin/env bash
+echo "fixture ctx"
+EOF
+chmod +x "$TMPD/ctxbin/ctx"
+OUT9E="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+  KIT_PROJECT_ROOT="$PROJ_DIR" env -u PROSE_RAG_BIN PATH="$TMPD/ctxbin:/usr/bin:/bin" \
+  bash "$CONFIG_BIN" seams | grep '^PROSE_RAG_BIN')"
+chk_has "a ctx on the temp PATH (no prose-rag) -> filled" "$OUT9E" "filled"
+chk_has "ctx on PATH: VALUE is the ctx binary" "$OUT9E" "$TMPD/ctxbin/ctx"
+
+# ctx is the preferred spelling, but a prose-rag binary later on PATH is the fallback,
+# and the kit wrapper still counts as nothing even with a real ctx beside it.
+OUT9F="$(HOME="$HOME_DIR" KIT_CONFIG_ROOT="$ROOT_DIR" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+  KIT_PROJECT_ROOT="$PROJ_DIR" env -u PROSE_RAG_BIN PATH="$TMPD/ctxbin:$TMPD/bin:/usr/bin:/bin" \
+  bash "$CONFIG_BIN" seams | grep '^PROSE_RAG_BIN')"
+chk_has "ctx AND prose-rag on PATH: VALUE is ctx (the folded engine wins)" "$OUT9F" "$TMPD/ctxbin/ctx"
 
 # --------------------------------------------------------------------------- case 10: project .kit.toml ignored
 

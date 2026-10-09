@@ -6,10 +6,12 @@
 # Proves, records-only (green at e07bc30, before lib/precedent/inventory.py exists):
 #   AC1 `find --surface records` byte-parity with the pre-move `lib/precedent.sh` (TASK-001)
 #   AC2 a stopword-only query prints the no-keywords line, exit 0
-#   AC3 an out-of-range positional [max] exits 64
+#   AC3 a non-numeric --limit flag exits 64
 #   AC4 an unknown --surface exits 64
 #   AC5 default surface (`all`) with inventory.py absent ends on the 0-inventory summary line
 #   AC6 --help exits 0 and documents --surface
+#   AC7 bare unquoted words fold into one description; a lone digit-only word still sets the
+#       legacy [max] override
 #
 # Run: bash tests/test-precedent.sh
 
@@ -59,6 +61,10 @@ make_fixture() {
   mkdir -p "$FIX_REPO/tools/alpha/bin" "$FIX_REPO/scripts" "$FIX_REPO/.claude/memory" \
            "$FIX_REPO/.claude/skills/delta" "$FIX_REPO/docs/specs" "$FIX_REPO/docs/decisions" \
            "$FIX_REPO/experiments/eps"
+  # Restored-iterator fixtures (research records, tool helper dirs, a second experiment whose
+  # subject lives only in `tech:` + the lede, a PEP-723 script, a duplicate skill dir).
+  mkdir -p "$FIX_REPO/research" "$FIX_REPO/tools/alpha/scripts" "$FIX_REPO/tools/alpha/lib" \
+           "$FIX_REPO/experiments/kappa" "$FIX_HOME/.claude/skills/delta"
 
   cat > "$FIX_REPO/tools/alpha/tool.toml" <<'FIX'
 name = "alpha"
@@ -109,6 +115,119 @@ title: notion export experiment
 ---
 # notion export experiment
 FIX
+
+  # The token halves follow the gamma.md technique: each is under the pattern's threshold on
+  # its own, so the contiguous shape never appears in this script's source. It pins that the
+  # restored helper-script surface redacts like every older one.
+  local fake_token_e="ghp_abcdefghij" fake_token_f="klmnopqrstuvwxyz0123456789"
+
+  # Restored iterator 1: a dated research record. Its subject lives in frontmatter
+  # `title:` + `purpose:`, both carrying unique words.
+  cat > "$FIX_REPO/research/2026-01-01-lambdaunique.md" <<'FIX'
+---
+title: lambdaunique estate census
+date: 2026-01-01
+purpose: Census of the muunique reporting paths across the estate.
+---
+
+# lambdaunique estate census
+FIX
+
+  cat > "$FIX_REPO/research/2026-01-02-omeganeue.md" <<FIX
+---
+title: omeganeue census, sample token ${fake_token_e}${fake_token_f}
+date: 2026-01-02
+purpose: A research record whose frontmatter carries a secret shape.
+---
+
+# omeganeue census
+FIX
+
+  # Restored iterator 2: tool helper scripts under scripts/ and lib/, plus a top-level
+  # tools/<x>/*.py entry point. None of these live in tools/alpha/bin/.
+  cat > "$FIX_REPO/tools/alpha/scripts/theta-helper.sh" <<FIX
+#!/usr/bin/env bash
+# theta-helper: nuunique bundle grep, auth sample shape ${fake_token_e}${fake_token_f}
+FIX
+  cat > "$FIX_REPO/tools/alpha/lib/xiunique.sh" <<'FIX'
+#!/usr/bin/env bash
+# shared helper library for the alpha desk
+FIX
+  cat > "$FIX_REPO/tools/alpha/omicron.py" <<'FIX'
+#!/usr/bin/env python3
+"""omicron: piunique report builder."""
+FIX
+
+  # A top-level extension-less executable entry point (the house convention for launchd
+  # launchers carries no .sh, e.g. ops-toolkit's mac-mini-substrate/mini-run): must still
+  # surface via its executable bit, not just the .sh/.py suffix check.
+  cat > "$FIX_REPO/tools/alpha/zeta-run" <<'FIX'
+#!/usr/bin/env bash
+# zeta-run: zetaunique launcher, no extension by design
+FIX
+  chmod +x "$FIX_REPO/tools/alpha/zeta-run"
+
+  # Restored iterator 3: an experiment whose README has no `title:` and no `description:`.
+  # Its subject is only in the `tech:` tag list and the opening paragraph.
+  cat > "$FIX_REPO/experiments/kappa/README.md" <<'FIX'
+---
+slug: kappa
+status: active
+tech: [rhounique, python, launchd]
+---
+
+# kappa
+
+A daily digest posted to the sigmaunique channel.
+FIX
+
+  # Restored iterator 4: a PEP-723 (`uv run`) script. The inline metadata block names a
+  # decoy word; the real subject is in the docstring underneath it.
+  cat > "$FIX_REPO/scripts/tauunique.py" <<'FIX'
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["upsilondecoy"]
+# ///
+"""phiunique: reconcile the payroll ledger."""
+FIX
+
+  # Restored iterator 5: the same skill DIRECTORY name in a second scanned dir (the
+  # operator's ~/.claude/skills), an independent copy rather than a symlink. Exercises the
+  # dir-name arm of the dedupe.
+  cat > "$FIX_HOME/.claude/skills/delta/SKILL.md" <<'FIX'
+---
+name: delta
+description: sync notion pages
+---
+A second copy of the delta skill, living in the operator's home skills dir.
+FIX
+
+  # Realpath arm of the same dedupe: a differently-named dir symlinked at the SAME skill.
+  # Its dir name never collides, so only the resolved real path can collapse it.
+  ln -s "$FIX_REPO/.claude/skills/delta" "$FIX_HOME/.claude/skills/delta-alias"
+
+  # Exclusion fixtures for the helper-script filter. None of these three may ever surface:
+  # a non-executable file with no .sh/.py name, a `test`-prefixed helper, and a research
+  # README (the index file for the research dir, not a record).
+  cat > "$FIX_REPO/tools/alpha/bin/notes.txt" <<'FIX'
+# psiunique notes, not a runnable script
+FIX
+  chmod 644 "$FIX_REPO/tools/alpha/bin/notes.txt"
+  cat > "$FIX_REPO/tools/alpha/scripts/test-chiunique.sh" <<'FIX'
+#!/usr/bin/env bash
+# test harness for chiunique, not a helper
+FIX
+  cat > "$FIX_REPO/research/README.md" <<'FIX'
+---
+title: omegaunique research index
+---
+
+# research
+FIX
+
+  # Crash guard: a stray non-directory entry beside the tool dirs.
+  printf 'stray\n' > "$FIX_REPO/tools/.DS_Store"
 
   cat > "$FIX_REPO/docs/specs/SPEC-001-notion-sync.md" <<'FIX'
 # Spec: notion sync
@@ -184,11 +303,21 @@ FIX
 # Spec: rotate ${fake_token_c}${fake_token_d}
 FIX
 
+  # learnings row: a browser-harness per-site recipe registry (manifest.json per learning).
+  FIX_LEARNINGS="$TMPDIR_T/learnings"
+  mkdir -p "$FIX_LEARNINGS/iota-site/notes"
+  cat > "$FIX_LEARNINGS/iota-site/manifest.json" <<'FIX'
+{"id":"iota-site","name":"Iota portal","domains":["iota.example"],"notes":["notes/overview.md"],
+ "nodeTools":{"submit":{"description":"file the notion export on the signed-in tab","path":"tools/x.mjs","callable":"submit"}}}
+FIX
+  printf '# iota-site\n' > "$FIX_LEARNINGS/iota-site/notes/overview.md"
+
   cat > "$FIX_REGISTRY" <<FIX
 repo $FIX_REPO
 scripts $FIX_SCRIPTS
 crons $FIX_CRONS
 memory $FIX_MEMORY
+learnings $FIX_LEARNINGS
 repo /nonexistent/path/for/test
 repo ~/eta-repo
 # comment
@@ -237,10 +366,34 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# AC3: out-of-range positional [max]
+# AC3: a non-numeric --limit flag exits 64 (a bare non-numeric positional no longer errors,
+# see AC7: it folds into the description instead)
 # ---------------------------------------------------------------------------
-"$PRECEDENT_BIN" find "notion" abc --surface records >/dev/null 2>&1
-assert "a non-numeric positional [max] exits 64" "$([ $? -eq 64 ]; echo $?)"
+"$PRECEDENT_BIN" find "notion" --limit abc --surface records >/dev/null 2>&1
+assert "a non-numeric --limit exits 64" "$([ $? -eq 64 ]; echo $?)"
+
+# ---------------------------------------------------------------------------
+# AC7: bare unquoted words fold into one description reaching inventory.py; a lone
+# digit-only extra word still sets the legacy [max] override (records surface, no
+# inventory.py dependency).
+# ---------------------------------------------------------------------------
+BARE_OUT="$("$PRECEDENT_BIN" find mini run --surface inventory --quiet 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && printf '%s\n' "$BARE_OUT" | head -1 | grep -qF '# precedent inventory: mini run'; then
+  assert "bare words 'mini run' reach inventory.py as one description" 0
+else
+  assert "bare words 'mini run' reach inventory.py as one description" 1
+  echo "rc=$RC out=$BARE_OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find "notion" 3 --surface records 2>&1)"; RC=$?
+LIMIT_OK=1
+printf '%s\n' "$OUT" | grep -qE '^precedent find: --limit must be a positive integer$' && LIMIT_OK=0
+if [ "$RC" -eq 0 ] && [ "$LIMIT_OK" -eq 1 ]; then
+  assert "legacy \"desc\" 3 still sets limit 3, no error" 0
+else
+  assert "legacy \"desc\" 3 still sets limit 3, no error" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
 
 # ---------------------------------------------------------------------------
 # AC4: unknown --surface
@@ -317,6 +470,19 @@ if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | g
   assert "kit-root kit.toml [precedent] registry (no PRECEDENT_REGISTRY) still scans the registry's scripts row" 0
 else
   assert "kit-root kit.toml [precedent] registry (no PRECEDENT_REGISTRY) still scans the registry's scripts row" 1
+  echo "rc=$RC" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# learnings kind: a registry row pointing at a browser-harness learnings dir surfaces each
+# manifest.json as `learnings/<id>` with its tool names, so a site already driven through
+# the harness answers a web-control candidate before a sibling script gets written.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find notion --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'learnings/iota-site'; then
+  assert "learnings registry row surfaces the manifest as learnings/<id> on a tool-description hit" 0
+else
+  assert "learnings registry row surfaces the manifest as learnings/<id> on a tool-description hit" 1
   echo "rc=$RC" | sed 's/^/      /'
 fi
 
@@ -402,6 +568,49 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# ID-642: the widened shape catches AWS secret access keys, PEM private-key
+# blocks, ops_ 1Password service tokens, and PASSWORD=/TOKEN= assignments,
+# and a benign line still passes through unredacted (negative control). Every
+# fixture is built from split fragments so no literal credential-shaped
+# string sits in this file.
+# ---------------------------------------------------------------------------
+WIDEN_RESULT="$(python3 -c "
+import importlib.util
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+inv = load('inv', '$KIT_DIR/lib/precedent/inventory.py')
+
+fake_slack = 'xox' + 'b-' + '1' * 10 + '-' + 'a' * 12
+fake_aws_val = ''.join(['wJal', 'rXUt', 'nFEM', 'I/K7', 'MDEN', 'G/bP', 'xRfi', 'CYEX', 'AMPL', 'EKEY'])
+fake_aws = 'AWS_SECRET_ACCESS_KEY=' + fake_aws_val
+fake_pem = '-----BEGIN RSA PRIV' + 'ATE KEY-----'
+
+cases = [
+    (fake_slack, True),
+    (fake_pem, True),
+    ('ops_' + 'a' * 24, True),
+    (fake_aws, True),
+    ('DB_PASSWORD=hunter2ishardtoguess', True),
+    ('API_TOKEN=' + 'abc123xyz789longenough', True),
+    ('the quick brown fox jumps over the lazy dog', False),
+    ('run \`git commit -m fix\` then push', False),
+]
+bad = [s for s, expect in cases if bool(inv.SECRET_SHAPE_RE.search(s)) != expect]
+print('ok' if not bad else 'bad: ' + repr(bad))
+" 2>&1)"
+if [ "$WIDEN_RESULT" = "ok" ]; then
+  assert "widened SECRET_SHAPE_RE catches AWS/PEM/ops_/PASSWORD=/TOKEN= shapes, benign text passes (ID-642)" 0
+else
+  assert "widened SECRET_SHAPE_RE catches AWS/PEM/ops_/PASSWORD=/TOKEN= shapes, benign text passes (ID-642)" 1
+  echo "$WIDEN_RESULT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
 # AC6: --help
 # ---------------------------------------------------------------------------
 OUT="$("$PRECEDENT_BIN" --help 2>&1)"; RC=$?
@@ -416,15 +625,15 @@ fi
 # --quiet collapse, --explain, precedent.log line, exit 64 on a bogus registry kind).
 
 # ---------------------------------------------------------------------------
-# TASK-003 AC1: AND semantics -- a two-term query where one term is absent scores 0
-# everywhere, so nothing_matched is true.
+# TASK-003 AC1: the match floor -- a two-term query must match both terms, so a query
+# where one term is absent scores 0 everywhere and nothing_matched is true.
 # ---------------------------------------------------------------------------
 OUT="$("$PRECEDENT_BIN" find "notion zzzqqq" --surface inventory --json 2>&1)"; RC=$?
 NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
 if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
-  assert "AND semantics: an absent term zeroes every inventory hit" 0
+  assert "floor: a two-term query with one absent term zeroes every inventory hit" 0
 else
-  assert "AND semantics: an absent term zeroes every inventory hit" 1
+  assert "floor: a two-term query with one absent term zeroes every inventory hit" 1
   echo "rc=$RC nothing_matched=$NOTHING" | sed 's/^/      /'
 fi
 
@@ -845,6 +1054,379 @@ if ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q '^## recor
 else
   assert "empty records surface: no ## records header under --quiet" 1
   echo "$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Restored iterator 1: `research/*.md` records are indexed by frontmatter title + purpose.
+# The port dropped this source entirely; the query hits only through `purpose:`.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "muunique reporting" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'research/2026-01-01-lambdaunique.md'; then
+  assert "research records: a frontmatter purpose hit surfaces the research file" 0
+else
+  assert "research records: a frontmatter purpose hit surfaces the research file" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Restored iterator 2: tool helper scripts under tools/<x>/scripts/ and tools/<x>/lib/, plus
+# a top-level tools/<x>/*.py. The port read tool.toml and tools/<x>/bin/* only.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "nuunique bundle" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/scripts/theta-helper.sh'; then
+  assert "tool helpers: a tools/<x>/scripts/ helper surfaces" 0
+else
+  assert "tool helpers: a tools/<x>/scripts/ helper surfaces" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find xiunique --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/lib/xiunique.sh'; then
+  assert "tool helpers: a tools/<x>/lib/ helper surfaces" 0
+else
+  assert "tool helpers: a tools/<x>/lib/ helper surfaces" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find "piunique report" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/omicron.py'; then
+  assert "tool helpers: a top-level tools/<x>/*.py entry point surfaces" 0
+else
+  assert "tool helpers: a top-level tools/<x>/*.py entry point surfaces" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find zetaunique --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/zeta-run'; then
+  assert "tool helpers: a top-level extension-less executable entry point surfaces" 0
+else
+  assert "tool helpers: a top-level extension-less executable entry point surfaces" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Restored iterator 3: an experiment README with no `title:` and no `description:` is still
+# searchable by its `tech:` tag list and by its opening paragraph.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find rhounique --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'experiments/kappa/'; then
+  assert "experiments: a frontmatter tech: tag is searchable" 0
+else
+  assert "experiments: a frontmatter tech: tag is searchable" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find "sigmaunique channel" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'experiments/kappa/'; then
+  assert "experiments: the README lede is searchable" 0
+else
+  assert "experiments: the README lede is searchable" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Restored iterator 4: a PEP-723 inline metadata block is skipped, so the script indexes on
+# its docstring and never on its dependency list.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "phiunique payroll" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tauunique.py'; then
+  assert "PEP-723: the docstring under a # /// script block is indexed" 0
+else
+  assert "PEP-723: the docstring under a # /// script block is indexed" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find upsilondecoy --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tauunique.py'; then
+  assert "PEP-723: the inline dependency list is not indexed" 0
+else
+  assert "PEP-723: the inline dependency list is not indexed" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Restored iterator 5: one skill present in two scanned dirs prints once, not twice.
+# ---------------------------------------------------------------------------
+DELTA_COUNT="$("$PRECEDENT_BIN" find "sync notion" --surface inventory --limit 50 2>&1 \
+  | grep -c 'skill delta' || true)"
+if [ "$DELTA_COUNT" -eq 1 ]; then
+  assert "skills dedupe: a skill copied into two scanned dirs prints exactly one label" 0
+else
+  assert "skills dedupe: a skill copied into two scanned dirs prints exactly one label" 1
+  echo "count=$DELTA_COUNT" | sed 's/^/      /'
+fi
+
+# The realpath arm of the same dedupe: ~/.claude/skills/delta-alias is a symlink at the repo's
+# own delta skill. Its DIRECTORY name never collides, so only the resolved real path collapses
+# it. With the dir-name arm alone the count above would be 2.
+ALIAS_JSON="$("$PRECEDENT_BIN" find "sync notion" --surface inventory --limit 50 --json 2>&1)"
+ALIAS_COUNT="$(printf '%s' "$ALIAS_JSON" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+hits = d.get("skills", {}).get("hits", [])
+print(sum(1 for h in hits if h.startswith("skill delta")))
+' 2>/dev/null)"
+if [ "$ALIAS_COUNT" = "1" ]; then
+  assert "skills dedupe: a symlinked skill dir under another name collapses by real path" 0
+else
+  assert "skills dedupe: a symlinked skill dir under another name collapses by real path" 1
+  echo "count=$ALIAS_COUNT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Exclusions the widened helper scan must keep: a non-executable file with no .sh/.py name,
+# a `test`-prefixed helper, and the research dir's own README index file.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find psiunique --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'notes.txt'; then
+  assert "tool helpers: a non-executable, non-script file under bin/ is not indexed" 0
+else
+  assert "tool helpers: a non-executable, non-script file under bin/ is not indexed" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find chiunique --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'test-chiunique.sh'; then
+  assert "tool helpers: a test-prefixed helper is not indexed" 0
+else
+  assert "tool helpers: a test-prefixed helper is not indexed" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find omegaunique --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'research/README.md'; then
+  assert "research records: the dir's own README index is not indexed as a record" 0
+else
+  assert "research records: the dir's own README index is not indexed as a record" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Crash guard: a stray non-directory entry under tools/ (a .DS_Store) must not abort the
+# scan. Without the guard os.listdir raises NotADirectoryError and every query dies.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find alpha --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/' \
+   && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'Traceback'; then
+  assert "a stray non-directory entry under tools/ does not abort the scan" 0
+else
+  assert "a stray non-directory entry under tools/ does not abort the scan" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Redaction reaches the restored sources too: a secret shape in a research record's
+# frontmatter and in a tool helper's comment header both print as [redacted].
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "omeganeue census" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q '\[redacted\]' \
+   && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'ghp_abcdefghij'; then
+  assert "redaction reaches a research record's frontmatter" 0
+else
+  assert "redaction reaches a research record's frontmatter" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+OUT="$("$PRECEDENT_BIN" find "nuunique bundle" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q '\[redacted\]' \
+   && ! { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'ghp_abcdefghij'; then
+  assert "redaction reaches a tool helper script's comment header" 0
+else
+  assert "redaction reaches a tool helper script's comment header" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Partial match: one extra query word no longer hides a row. A three-term query where one
+# term matches nothing still finds tools/alpha/ (alpha in the name, notion in the
+# description): two of three terms clear the floor. The same row ranks above every
+# partial row when the query matches it fully.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "alpha notion zzzqqq" --surface inventory --json 2>&1)"; RC=$?
+GOT="$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["nothing_matched"], d["tools"]["hits"][0])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$GOT" 2>/dev/null || :; } | grep -q '^False tools/alpha/'; then
+  assert "partial match: a three-term query with one absent word still finds tools/alpha/" 0
+else
+  assert "partial match: a three-term query with one absent word still finds tools/alpha/" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# Below the floor: only one of three terms matches, so nothing clears it.
+OUT="$("$PRECEDENT_BIN" find "alpha zzzqqq yyyxxx" --surface inventory --json 2>&1)"; RC=$?
+NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
+  assert "floor: one matching term of three is below the floor, nothing_matched" 0
+else
+  assert "floor: one matching term of three is below the floor, nothing_matched" 1
+  echo "rc=$RC nothing_matched=$NOTHING" | sed 's/^/      /'
+fi
+
+# A query none of whose words the index holds still reports nothing_matched.
+OUT="$("$PRECEDENT_BIN" find "kubernetes pod autoscaler" --surface inventory --json 2>&1)"; RC=$?
+NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
+  assert "none-query: an unrelated three-word query reports nothing_matched" 0
+else
+  assert "none-query: an unrelated three-word query reports nothing_matched" 1
+  echo "rc=$RC nothing_matched=$NOTHING" | sed 's/^/      /'
+fi
+
+# A partial match needs a name hit: gamma.md's body holds "rotation", "sync" and "notion",
+# but a partial match on body words alone is noise, so "notion rotation zzzqqq" must not
+# surface the note (the full query "notion rotation" still does, via its description).
+OUT="$("$PRECEDENT_BIN" find "notion rotation zzzqqq" --surface inventory --json 2>&1)"; RC=$?
+MEM="$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("memory",{}).get("hits",[])))' 2>/dev/null)"
+OUT2="$("$PRECEDENT_BIN" find "notion rotation" --surface inventory --json 2>&1)"
+MEM2="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(len(d.get("memory",{}).get("hits",[])))' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$MEM" = "0" ] && [ "${MEM2:-0}" -ge 1 ]; then
+  assert "partial match without a name hit is dropped; the all-terms match still surfaces" 0
+else
+  assert "partial match without a name hit is dropped; the all-terms match still surfaces" 1
+  echo "rc=$RC partial_memory_hits=$MEM full_memory_hits=$MEM2" | sed 's/^/      /'
+fi
+
+# Separators: `_`, `-` and `/` split query terms, so `alpha_run` finds tools/alpha/bin/alpha-run.
+OUT="$("$PRECEDENT_BIN" find "alpha_run" --surface inventory 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/bin/alpha-run'; then
+  assert "separators: alpha_run matches tools/alpha/bin/alpha-run" 0
+else
+  assert "separators: alpha_run matches tools/alpha/bin/alpha-run" 1
+  echo "rc=$RC out=$OUT" | sed 's/^/      /'
+fi
+
+for Q in "alpha-run" "alpha/run"; do
+  OUT="$("$PRECEDENT_BIN" find "$Q" --surface inventory 2>&1)"; RC=$?
+  if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'tools/alpha/bin/alpha-run'; then
+    assert "separators: $Q matches tools/alpha/bin/alpha-run" 0
+  else
+    assert "separators: $Q matches tools/alpha/bin/alpha-run" 1
+    echo "rc=$RC out=$OUT" | sed 's/^/      /'
+  fi
+done
+
+# A repeated query word counts once: "alpha alpha zzzqqq" is two terms, so the two-term floor
+# (every term) holds and nothing matches. Counted twice, alpha would clear a 2-of-3 floor.
+OUT="$("$PRECEDENT_BIN" find "alpha alpha zzzqqq" --surface inventory --json 2>&1)"; RC=$?
+NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
+  assert "dedupe: a repeated query word counts once toward the floor" 0
+else
+  assert "dedupe: a repeated query word counts once toward the floor" 1
+  echo "rc=$RC nothing_matched=$NOTHING" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# YAML block scalars: a skill whose `description:` is `>-` (or `|`) indexes the indented text
+# under the marker, never the marker itself. The unique word lives only in that text.
+# ---------------------------------------------------------------------------
+mkdir -p "$FIX_REPO/.claude/skills/omicron" "$FIX_REPO/.claude/skills/pi"
+cat > "$FIX_REPO/.claude/skills/omicron/SKILL.md" <<'FIX'
+---
+name: omicron
+description: >-
+  Use when an omicronunique ledger needs folding.
+  Second folded line.
+allowed-tools: Read
+---
+Body.
+FIX
+cat > "$FIX_REPO/.claude/skills/pi/SKILL.md" <<'FIX'
+---
+name: pi
+description: |
+  Use when a piunique report is due.
+---
+Body.
+FIX
+OUT="$("$PRECEDENT_BIN" find omicronunique --surface inventory --json 2>&1)"; RC=$?
+HIT="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["skills"]["hits"][0])' 2>/dev/null)"
+OUT2="$("$PRECEDENT_BIN" find piunique --surface inventory --json 2>&1)"
+HIT2="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["skills"]["hits"][0])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$HIT" = "skill omicron  , Use when an omicronunique ledger needs folding." ] \
+   && [ "$HIT2" = "skill pi  , Use when a piunique report is due." ]; then
+  assert "block scalar: a >- and a | skill description index the real text" 0
+else
+  assert "block scalar: a >- and a | skill description index the real text" 1
+  echo "rc=$RC hit=$HIT hit2=$HIT2" | sed 's/^/      /'
+fi
+
+# An empty block (the marker, then the next key at once) reads as no description: never the
+# marker, never the next key's value.
+mkdir -p "$FIX_REPO/.claude/skills/rho"
+cat > "$FIX_REPO/.claude/skills/rho/SKILL.md" <<'FIX'
+---
+name: rhounique
+description: >-
+allowed-tools: Read
+---
+Body.
+FIX
+HIT="$("$PRECEDENT_BIN" find rhounique --surface inventory --json 2>&1 \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["skills"]["hits"][0])' 2>/dev/null)"
+if [ "$HIT" = "skill rhounique" ]; then
+  assert "block scalar: an empty block reads as no description" 0
+else
+  assert "block scalar: an empty block reads as no description" 1
+  echo "hit=$HIT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Coverage dominates: an all-terms row outranks a partial row even when the partial row has
+# more name hits. scripts/alpha-notion names two of the three terms (a partial, weight 4);
+# tools/alpha/ matches all three (alpha in its name, notion and payroll in its description).
+# ---------------------------------------------------------------------------
+printf '#!/usr/bin/env bash\n# unrelated helper\n' > "$FIX_REPO/scripts/alpha-notion"
+OUT="$("$PRECEDENT_BIN" find "alpha notion payroll" --surface inventory --json 2>&1)"; RC=$?
+GOT="$(printf '%s' "$OUT" | python3 -c '
+import json,sys
+d=json.load(sys.stdin); keys=[k for k,v in d.items() if isinstance(v,dict) and v.get("hits")]
+print(keys.index("tools") < keys.index("scripts"), any("alpha-notion" in h for h in d["scripts"]["hits"]))' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$GOT" = "True True" ]; then
+  assert "ranking: an all-terms row outranks a partial row with more name hits" 0
+else
+  assert "ranking: an all-terms row outranks a partial row with more name hits" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# lib tool entry points: an extensionless executable under a lib/<x>/bin/ dir is indexed as
+# a kit verb (lib/session/observe/bin/session-observe owns the entry-fee view; *.sh-only
+# indexing never saw it), so "session entry fee breakdown" finds it.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "session entry fee breakdown" --surface inventory --json 2>&1)"; RC=$?
+KV="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["kit verbs"]["hits"][0])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$KV" 2>/dev/null || :; } | grep -q '^kit lib/session/observe/bin/session-observe'; then
+  assert "lib bin entry point: session-observe is indexed and tops 'session entry fee breakdown'" 0
+else
+  assert "lib bin entry point: session-observe is indexed and tops 'session entry fee breakdown'" 1
+  echo "rc=$RC top=$KV" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# lib scan skips dot-directory components: a virtualenv's bin/ under lib/<x>/.venv/bin/
+# must never surface as a kit verb, while a sibling lib/<x>/bin/ entry point still does (#745).
+# ---------------------------------------------------------------------------
+DOTDIR_FIX="$KIT_DIR/lib/zzz-precedent-dotdir-test"
+mkdir -p "$DOTDIR_FIX/bin" "$DOTDIR_FIX/.venv/bin"
+printf '#!/usr/bin/env bash\n# zzzdotdirtool: real kit verb entry point\n' > "$DOTDIR_FIX/bin/zzzdotdirtool"
+chmod +x "$DOTDIR_FIX/bin/zzzdotdirtool"
+printf '#!/usr/bin/env bash\n# zzzdotdirtool venv shim, must never be indexed\n' > "$DOTDIR_FIX/.venv/bin/python"
+chmod +x "$DOTDIR_FIX/.venv/bin/python"
+trap 'rm -rf "$TMPDIR_T" "$DOTDIR_FIX"' EXIT
+OUT="$("$PRECEDENT_BIN" find "zzzdotdirtool" --surface inventory --json 2>&1)"; RC=$?
+rm -rf "$DOTDIR_FIX"
+GOT="$(printf '%s' "$OUT" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+hits=d.get("kit verbs",{}).get("hits",[])
+indexed_tool=any("zzz-precedent-dotdir-test/bin/zzzdotdirtool" in h for h in hits)
+indexed_venv=any(".venv" in h for h in hits)
+print(indexed_tool, indexed_venv)' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$GOT" = "True False" ]; then
+  assert "lib scan: a .venv/bin script is skipped while its bin/ sibling is indexed" 0
+else
+  assert "lib scan: a .venv/bin script is skipped while its bin/ sibling is indexed" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
 fi
 
 echo

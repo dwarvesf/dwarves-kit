@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # orchestrate.sh -- drive a mega-goal as ONE fresh `claude -p` session per sub-goal, so the
 # loop lives in this dumb (non-LLM) driver and no session accumulates more than one sub-goal's
-# context (SPEC-087, ADR-0027). Each `claude -p` is a new session, so the `/clear` between
+# context. Each `claude -p` is a new session, so the `/clear` between
 # sub-goals is free; the kit never self-`/clear`s. Each sub-goal session writes HANDOFF.md for
 # the next, and the orchestrator injects it (re-discovery becomes a read). The driver MUST stay
 # non-LLM: an LLM orchestrator spawning a subagent per sub-goal would re-accumulate every return
-# and become the new marathon (DEC-004).
+# and become the new marathon.
 #
 # Usage:
 #   orchestrate.sh next <megagoal-dir>             print the next unchecked sub-goal + policy
@@ -14,15 +14,27 @@
 #       --step     pause for the operator after each sub-goal (resume on Enter, q to stop)
 #       --stream   stream each session live (stream-json) + capture to .orchestrate/<id>.stream.jsonl
 #       --capture-tokens  stream each session SILENTLY to .orchestrate/<id>.stream.jsonl for token
-#                  usage extraction (SPEC-117); the conductor stays lean (no tee). Also CAPTURE_TOKENS=1.
-#       --board=roadmap|kanban|both  surface progress as a per-mega-goal kanban (SG-10); default
+#                  usage extraction; the conductor stays lean (no tee). Also CAPTURE_TOKENS=1.
+#       --board=roadmap|kanban|both  surface progress as a per-mega-goal kanban; default
 #                  detects (backlog.sh present -> both, else roadmap). Event-sourced + derived;
 #                  ROADMAP.md stays canonical, the repo-wide BACKLOG cockpit is never touched.
-#   --step/--stream are opt-in; default behavior is unchanged (SG-01, SPEC-087 Mechanism A).
-#   Env (SG-11 robustness, advisory): WATCHDOG_STALL_SECS>0 backgrounds each session + flags it
+#   --step/--stream are opt-in; default behavior is unchanged (Mechanism A).
+#   orchestrate.sh run <dir> --backend orca   OPT-IN trial: Orca Tasks + supervised workers instead of
+#                  one `claude -p` per sub-goal (also MEGA_BACKEND=orca; the flag wins; allowed:
+#                  claude|orca). lib/queue/orca-backend.sh is sourced ONLY then; the default path never
+#                  loads it and never calls $ORCA_CMD.
+#   orchestrate.sh status <dir>       derived per-sub-goal state under the Orca backend (TSV)
+#   orchestrate.sh orca-reset <dir>   stop and release this run's Orca Dispatches, block its Tasks
+#   Env (robustness, advisory): WATCHDOG_STALL_SECS>0 backgrounds each session + flags it
 #   `stalled` after that many seconds with no output (WATCHDOG_POLL_SECS poll interval); never
 #   kills. Default 0 = off (synchronous path unchanged). A dead/incomplete session never advances
 #   its box (`[guardrail]` halt); a sub-goal with no goals/ file warns before launch.
+#   Env (cost ceiling): TURN_CAP=N (default 300; [mega].turn_cap) runs every claude sub-goal
+#   session under `--max-turns N` + a silent stream-json capture; a session that hits the
+#   ceiling is resumed as a fresh-segment `claude -p` via a deterministic handoff-gen
+#   continuation, up to TURN_CAP_SEGMENTS (default 10) per sub-goal per run. TURN_CAP=0
+#   disables (pre-ceiling dispatch, unchanged). The stall watchdog stays the LEASE
+#   (alerts, never kills); the turn cap is the CEILING (stops and hands off).
 #
 # <megagoal-dir> holds: ROADMAP.md (sub-goal lines `- [ ] SG-NN ... , auto|gate , ...`),
 # POINTER_PROMPT.md (static resume prompt), HANDOFF.md (feed-forward, written by each sub-goal).
@@ -36,7 +48,7 @@
 # mark` it, never merge it, never flip the box), and the loop HOLDS afterwards for the human merge,
 # grounded on the PR existing. MEGA_GATE_DISPATCH=0 restores the old stop-before-running behavior.
 #
-# TIER-4 mega-close (SPEC-118/ID-093, env TIER4_CLOSE=1 default): when EVERY box is checked, the run
+# TIER-4 mega-close (env TIER4_CLOSE=1 default): when EVERY box is checked, the run
 # does a real mega-level close over the ASSEMBLED WAVE -- a mechanical no-orphan sweep (a dispatchable
 # agent defined-but-never-dispatched is BLOCKING, the c6fbd99 class) + THREE independent fresh-context
 # verifier sessions (integration-verifier / review-team incl. security / advisor both modes, one
@@ -45,7 +57,7 @@
 # "done"-and-return; TIER4_CORPUS overrides the no-orphan sweep root (default: the megadir's git
 # repo root).
 #
-# Multiplexer panes (SPEC-119, env MULTIPLEXER=0 default -- OPT-IN, ADR-0032 s4): when a wave
+# Multiplexer panes (env MULTIPLEXER=0 default -- OPT-IN, s4): when a wave
 # actually admits >=1 sub-goal concurrently (WAVE_CAP>1 + disjoint `## Touches`), MULTIPLEXER=1
 # spawns each wave session into its own tmux window (`tmux new-window`) instead of a plain
 # background job, so an operator can `tmux capture-pane` its live output or `tmux send-keys` into
@@ -53,13 +65,13 @@
 # pre-existing kill-0/wait path and $TMUX_CMD is never invoked. TMUX_CMD mirrors CLAUDE_CMD's mock
 # seam; TMUX_SESSION overrides the derived per-megagoal tmux session name.
 #
-# Pane viewer push (SPEC-121, env PANE_VIEWER=auto default): the push half of the multiplexer --
+# Pane viewer push (env PANE_VIEWER=auto default): the push half of the multiplexer --
 # on wave spawn, ONE viewer tab/surface (cmux/kitty/wezterm/ghostty/iterm/terminal, auto-detected)
 # opens in the operator's terminal app already attached to the wave's tmux session. `none` = the
 # pull behavior above exactly; headless (no TTY / nothing detected) degrades silently to pull.
 # See the PANE_VIEWER env block below.
 #
-# Subagent panes (SPEC-234, `orchestrate.sh panes <megadir> <target>...`): the DEFAULT mega-goal
+# Subagent panes (`orchestrate.sh panes <megadir> <target>...`): the DEFAULT mega-goal
 # run mode dispatches sub-goals as background SUBAGENTS via the conductor's own Agent tool
 # (commands/mega.md "Run mode"), a path this driver never sees, so there is no dispatch loop to
 # hook. `panes` is a one-shot subcommand the conductor shells out to after dispatching: for each
@@ -75,54 +87,54 @@
 set -uo pipefail
 
 CLAUDE_CMD="${CLAUDE_CMD:-claude}"
-# Permission posture for the unattended sub-goal session (SPEC-087 "Session invocation"). Default
+# Permission posture for the unattended sub-goal session ("Session invocation"). Default
 # is full access so the session can edit/commit/push/open-PR without a permission wall stalling
 # the loop; override with a tighter `--allowedTools` allowlist or an agentkernel sandbox via
 # CLAUDE_CMD. Word-split intentionally (operator config, not user data). Tests set CLAUDE_FLAGS=""
 # so the mock's prompt stays the last arg.
 CLAUDE_FLAGS="${CLAUDE_FLAGS:---dangerously-skip-permissions}"
 
-# Hot-handoff size cap (SPEC-087 Mechanism B, two-tier). The HOT HANDOFF.md is injected in full,
+# Hot-handoff size cap (Mechanism B, two-tier). The HOT HANDOFF.md is injected in full,
 # so it must stay small or it recreates the marathon. Over the cap -> inject head + a notice and
 # point at the file. The WARM DECISIONS.md ledger is never injected in full (pointer only).
 HANDOFF_MAX_LINES="${HANDOFF_MAX_LINES:-80}"
 
-# Deterministic handoff (token-optim-v3 SG-02). Off (0) by default -> the per-session invocation
+# Deterministic handoff (token-optim-v3). Off (0) by default -> the per-session invocation
 # stays byte-identical and the LLM session writes its own HANDOFF.md/DECISIONS.md (unchanged). On
 # (1) -> the session is captured to stream-json and, after grounded completion, the two-tier
-# handoff is REGENERATED deterministically from that transcript by lib/goal/handoff-gen (SPEC-087 Mech
+# handoff is REGENERATED deterministically from that transcript by lib/goal/handoff-gen (Mech
 # B fields preserved; no LLM in the handoff path). Always-produced + reproducible beats
 # occasionally-excellent-but-skippable.
 DETERMINISTIC_HANDOFF="${DETERMINISTIC_HANDOFF:-0}"
 
-# Lean token capture under delegation (SPEC-117, executes ADR-0032 section 3). Off (0) by default.
+# Lean token capture under delegation (executes section 3). Off (0) by default.
 # On (1, via CAPTURE_TOKENS=1 or the --capture-tokens flag) -> the delegated child streams to a FILE
 # (`claude -p --stream > .orchestrate/<id>.stream.jsonl`) purely so the post-session token hook can
 # extract usage; the conductor reads only the box-flip, NEVER the child transcript. It is a THIRD,
 # DECOUPLED trigger for the SAME silent `> "$slog"` stream-to-file branch that DETERMINISTIC_HANDOFF
-# uses -- NOT `--stream` (that tees the transcript to the conductor = the ADR-0032 section 1 forbidden
+# uses -- NOT `--stream` (that tees the transcript to the conductor = the forbidden
 # bloat path) and NOT coupled to handoff regeneration. Read as a GLOBAL (like DETERMINISTIC_HANDOFF,
 # not a positional arg) so it inherits into the wave subshell on fork with no `_run_one_session`
 # signature change and no `_wave_run` call-site touch. The serial token hook is already `$slog`-gated,
-# so this needs no hook change; the wave-path per-sub-goal ledger extraction (ID-094) recomputes the
+# so this needs no hook change; the wave-path per-sub-goal ledger extraction recomputes the
 # same deterministic stream path in the reap loop, since `_run_one_session`'s `_ROS_SLOG` global does
 # not cross the wave's forked-subshell boundary back to the caller.
 CAPTURE_TOKENS="${CAPTURE_TOKENS:-0}"
 
-# Kanban renderer reused by the board-view (SG-10). Resolved next to this script; override in
+# Kanban renderer reused by the board-view. Resolved next to this script; override in
 # tests. When absent, board mode fail-safes to roadmap-only so a kit without the tooling runs.
 ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_ROOT="$(cd "$ORCH_DIR/.." && pwd)"  # the lib/ dir; cross-subsystem siblings resolve as "$LIB_ROOT/<subsystem>/<file>"
 BACKLOG_LIB="${BACKLOG_LIB:-$LIB_ROOT/board/backlog.sh}"
 
-# Multi-vendor dispatch adapter (ID-390): vendor -> headless argv + prompt-delivery mode.
+# Multi-vendor dispatch adapter: vendor -> headless argv + prompt-delivery mode.
 # SOURCED, unlike dispatch-gate.sh which must be a subprocess because its `set -euo` would leak `-e`
 # into this driver's deliberate `set -uo` posture. harness.sh is `set -uo` too, so it composes
 # cleanly and the functions stay callable without a fork per dispatch.
 # shellcheck source=./harness.sh
 . "$ORCH_DIR/harness.sh"
 
-# Config layer (SPEC-187 / SG-03, executes ADR-0032 section 6): `[mega]` keys resolve
+# Config layer (executes section 6): `[mega]` keys resolve
 # project .kit.toml > kit-root kit.toml > the hardcoded default baked into each `${VAR:-...}`
 # below, and the ENV VAR always wins over all three (an operator's `WAVE_CAP=5` in the
 # shell overrides even a project config). Sourced once, here, so every `${X:-$(kit_config_get
@@ -145,7 +157,7 @@ _kit_bool01() {
   esac
 }
 
-# Loop robustness (SG-11, advisory). WATCHDOG_STALL_SECS=0 (default) keeps the synchronous run
+# Loop robustness (advisory). WATCHDOG_STALL_SECS=0 (default) keeps the synchronous run
 # path UNCHANGED. >0 backgrounds each session and polls every WATCHDOG_POLL_SECS: if the session
 # emits no output for WATCHDOG_STALL_SECS while its process is still alive, it is flagged
 # `stalled` (event + warn) -- never killed (flag, don't kill). Liveness is a `kill -0` probe (no
@@ -153,7 +165,22 @@ _kit_bool01() {
 WATCHDOG_STALL_SECS="${WATCHDOG_STALL_SECS:-0}"
 WATCHDOG_POLL_SECS="${WATCHDOG_POLL_SECS:-30}"
 
-# Flip-lock stale-reclaim threshold (SPEC-106 TASK-002 / DEC-009). The box-flip mutual-exclusion
+# Per-agent turn ceiling (the VoiceStudio control-plane split: the turn cap is the
+# CEILING, the stall age above is the LEASE -- the lease alerts, only the ceiling stops).
+# A measured 352-turn builder re-read 549 tokens of accumulated context per output token;
+# ~100-turn segments cut cache-read ~46% for the same work. TURN_CAP>0 appends
+# `--max-turns $TURN_CAP` to every claude dispatch AND forces the silent stream-json capture
+# (the cap is detected off the transcript's result subtype `error_max_turns`, and the segment
+# handoff is regenerated from the same transcript by lib/goal/handoff-gen). On a cap the SAME
+# sub-goal is re-dispatched as a successor segment (a fresh `claude -p`, so context resets)
+# until it flips its box or exhausts TURN_CAP_SEGMENTS, which is the stuck-loop bound: without
+# it an agent that never converges would only burn slower. TURN_CAP=0 restores the pre-feature
+# dispatch byte-identically. Precedence: env > [mega].turn_cap / .turn_cap_segments (project
+# .kit.toml > kit-root kit.toml) > the defaults here.
+TURN_CAP="${TURN_CAP:-$(kit_config_get mega.turn_cap 300)}"
+TURN_CAP_SEGMENTS="${TURN_CAP_SEGMENTS:-$(kit_config_get mega.turn_cap_segments 10)}"
+
+# Flip-lock stale-reclaim threshold. The box-flip mutual-exclusion
 # primitive is a `mkdir` lock (atomic on POSIX; flock is absent on macOS and unused in this repo).
 # A lock whose recorded holder PID is DEAD (crashed) is reclaimed immediately; a lock with no
 # readable PID (a racy just-created lock) is reclaimed only after this many seconds. Default 120.
@@ -161,43 +188,43 @@ WATCHDOG_POLL_SECS="${WATCHDOG_POLL_SECS:-30}"
 FLIP_LOCK_STALE_SECS="${FLIP_LOCK_STALE_SECS:-120}"
 FLIP_LOCK_POLL_SECS="${FLIP_LOCK_POLL_SECS:-0.1}"
 
-# Wavefront concurrency cap (SPEC-106 DEC-002/009; default flipped to 2 in the ID-090 activation).
+# Wavefront concurrency cap (default flipped to 2 in the activation).
 # Default 2 = waves ON: dep-independent sub-goals that BOTH declare disjoint `## Touches` run
 # concurrently. A mega-goal whose sub-goals declare NO `## Touches` still runs fully serially
 # (admitted=0 -> serial fallthrough), so the flip is a no-op for Touches-less mega-goals except that
 # a `depends`-declaring one is now dep-aware (halts rather than running a dep-blocked sub-goal). Set
 # WAVE_CAP=1 to force the old always-serial loop. A non-numeric or <1 value is REJECTED at cmd_run
-# entry (NOT silently coerced), per DEC-009 / Edge case 4. Defaulted here so the top-of-loop `-ge 2`
+# entry (NOT silently coerced), per Edge case 4. Defaulted here so the top-of-loop `-ge 2`
 # test is `set -u`-safe.
-# SG-03: env wins outright; else the config layer's [mega].wave_cap (project > kit-root);
+# Precedence: env wins outright; else the config layer's [mega].wave_cap (project > kit-root);
 # else the hardcoded 2 below (kit_config_get's own caller-default arg).
 WAVE_CAP="${WAVE_CAP:-$(kit_config_get mega.wave_cap 2)}"
 
-# Wave-convergence merge hook (SPEC-106 TASK-004c). After a wave lands its sub-goals on their worktree
+# Wave-convergence merge hook. After a wave lands its sub-goals on their worktree
 # branches, their merges back to the mega-goal base MUST happen ONE AT A TIME under the flip lock (see
 # `_wave_converge`); the actual merge goes through THIS mockable hook. Default is the real path
 # (`lib/goal/mega-merge.sh merge`, whose semantics stay untouched , convergence only SEQUENCES calls to it),
-# invoked with mega-merge's real `<pr> <rid> <lane>` arity (ID-090). It only fires for a sub-goal that
+# invoked with mega-merge's real `<pr> <rid> <lane>` arity. It only fires for a sub-goal that
 # has a real recorded PR#; a placeholder `#__` is skipped, so a wave with no real PRs converges to a
 # clean no-op. Tests set WAVE_MERGE_CMD to a mock that records merge ordering. Word-split intentionally
 # (operator config, not user data), mirroring CLAUDE_FLAGS. Override the lane via WAVE_MERGE_LANE.
 WAVE_MERGE_CMD="${WAVE_MERGE_CMD:-$LIB_ROOT/goal/mega-merge.sh merge}"
 
-# Multiplexer panes (SPEC-119, executes ADR-0032 section 4). Opt-in (default 0/off): when a wave
+# Multiplexer panes (executes section 4). Opt-in (default 0/off): when a wave
 # runs (MULTIPLEXER=1, WAVE_CAP>1, sub-goals declaring disjoint Touches so >=1 is actually
 # admitted concurrently), each spawned wave session runs inside a tmux window instead of a plain
 # background job, so the operator can `tmux capture-pane`/`send-keys` it (watch + intervene across
-# tabs, ADR-0032 s4). OFF by default: `_wave_run`'s spawn/reap take the exact pre-existing
+# tabs). OFF by default: `_wave_run`'s spawn/reap take the exact pre-existing
 # kill-0/wait code path and $TMUX_CMD is never invoked (the off-path-unchanged property this
 # sub-goal's Proof is built on). TMUX_CMD mirrors CLAUDE_CMD's mock seam (tests point it at a fake
 # `tmux` so no real tmux server is needed in CI). TMUX_SESSION overrides the derived per-megagoal
 # tmux session name (default: sanitized from the megadir path, see _mux_session_name).
-# SG-03: env wins; else [mega].multiplexer (project > kit-root, "true"/"false" normalized);
+# Precedence: env wins; else [mega].multiplexer (project > kit-root, "true"/"false" normalized);
 # else off (0).
 MULTIPLEXER="${MULTIPLEXER:-$(_kit_bool01 "$(kit_config_get mega.multiplexer)" 0)}"
 TMUX_CMD="${TMUX_CMD:-tmux}"
 
-# Pane viewer push (SPEC-121). SPEC-119's panes are PULL-only (the operator must know the tmux
+# Pane viewer push. the panes are PULL-only (the operator must know the tmux
 # session name and attach by hand); PANE_VIEWER is the PUSH half: on wave spawn, open ONE viewer
 # surface in the operator's own terminal app, already attached to the wave's tmux session (one
 # surface per wave session per run, never one per worker -- noise control; tmux's own window keys
@@ -216,13 +243,13 @@ PANE_VIEWER="${PANE_VIEWER:-auto}"
 VIEWER_CMD="${VIEWER_CMD:-}"
 PANE_VIEWER_ALLOWED="auto cmux kitty wezterm ghostty iterm terminal none"
 
-# Subagent pane formatter (SPEC-234, the `panes` subcommand). `cmd_panes` resolves this HERE,
+# Subagent pane formatter (the `panes` subcommand). `cmd_panes` resolves this HERE,
 # caller-side, and hands it to the pane as an argv token, never an env read inside the pane --
 # exported env does not cross the tmux server boundary, so an env-only seam would be a
 # false-green in direct-call tests. Default: the formatter shipped next to this script.
 PANE_TAIL_JQ="${PANE_TAIL_JQ:-$ORCH_DIR/pane-tail.jq}"
 
-# TIER-4 mega-close (SPEC-118/ID-093, executes ADR-0032 section 5). Default ON (1): when EVERY
+# TIER-4 mega-close (executes section 5). Default ON (1): when EVERY
 # sub-goal box is checked, `cmd_run` runs a real mega-level close over the ASSEMBLED WAVE instead of
 # just printing "done" -- a mechanical no-orphan sweep (a dispatchable AGENT defined-but-never-
 # dispatched is a BLOCKING finding, the kit-hardening c6fbd99 class) THEN THREE independent
@@ -234,7 +261,7 @@ PANE_TAIL_JQ="${PANE_TAIL_JQ:-$ORCH_DIR/pane-tail.jq}"
 # test uses so the close fires only in its own dedicated test). TIER4_CORPUS overrides the no-orphan
 # sweep root (default: the megadir's git repo root); unset AND unresolvable -> the sweep is SKIPPED
 # with a WARN (there is no corpus to sweep, so it must not manufacture a false halt).
-# SG-03: env wins; else [mega].tier4_close (project > kit-root, "true"/"false" normalized);
+# Precedence: env wins; else [mega].tier4_close (project > kit-root, "true"/"false" normalized);
 # else on (1).
 TIER4_CLOSE="${TIER4_CLOSE:-$(_kit_bool01 "$(kit_config_get mega.tier4_close)" 1)}"
 
@@ -264,7 +291,7 @@ _mtime() {
   case "$m" in ''|*[!0-9]*) return 0 ;; *) printf '%s' "$m" ;; esac
 }
 
-# ---- Portable mkdir-based mutual exclusion (SPEC-106 TASK-002 / DEC-009) ----------------------
+# ---- Portable mkdir-based mutual exclusion ----------------------
 # `mkdir "$lockdir"` is the atomic acquire (NOT `flock`: absent on macOS, zero repo usage). The
 # holder writes its PID to "$lockdir/pid"; `_lock` blocks/retries with a short sleep until it wins.
 # A STALE lock is reclaimed ONLY when: [ -n "$lockdir" ] AND the recorded PID fails `kill -0` (the
@@ -325,7 +352,7 @@ _unlock() {  # lockdir
 
 # Emit "id<TAB>policy<TAB>checked(0|1)" per sub-goal line, in ROADMAP order.
 # Policy is the comma-separated field that EQUALS auto|gate|gate! after trim (not a regex hit on the
-# description, so "(gate review)" or "gate-aware" do not false-match). `gate!` (SPEC-106 TASK-007) is
+# description, so "(gate review)" or "gate-aware" do not false-match). `gate!` is
 # the global-stop policy; the `!` survives tolower and the exact-match compare, so it is kept distinct
 # from plain `gate` (chain-stop). Unknown -> gate (fail-safe: a malformed line stops the loop for a
 # human rather than silently auto-running). The trailing `|| true` keeps a no-match grep from escaping
@@ -347,7 +374,7 @@ _subgoals() {
 # Next unchecked sub-goal as "id<TAB>policy", or empty.
 _next() { _subgoals "$1" | awk -F'\t' '$3==0 {print $1"\t"$2; exit}'; }
 
-# Wavefront ready set (SPEC-106 TASK-001): every sub-goal that is unchecked AND has no blocking
+# Wavefront ready set: every sub-goal that is unchecked AND has no blocking
 # deps, in ROADMAP order, as "id<TAB>policy" (the _subgoals shape minus the checked column).
 # Ready = checked==0 AND `_sg_deps_blocked` empty (reuses the existing dep parser at L133; no
 # reimplementation). PURE READ helper: it changes NO scheduling (nothing calls it into the run
@@ -431,16 +458,16 @@ _sg_pr_url() {  # dir id
   case "$url" in http*) printf '%s' "$url" ;; esac
 }
 
-# ---- SG-10 board-view / event-sourced status -----------------------------------------------
+# ---- board-view / event-sourced status -----------------------------------------------
 # Event-sourced status (pi-swarm borrow): the loop APPENDS status events; the board is DERIVED
 # by replay (last event per sub-goal wins), NEVER mutated in place -> a crashed/concurrent
 # session cannot corrupt a checkbox. ROADMAP.md + the goal files stay canonical; the board is a
-# regenerated view-sync. SG-11's watchdog reuses this file (mtime + last status) as its signal.
+# regenerated view-sync. the watchdog reuses this file (mtime + last status) as its signal.
 _events_file() { printf '%s/.orchestrate/events.log\n' "$1"; }
 
 _emit_event() {  # dir id status [note]
   local dir="$1" id="$2" status="$3" note="${4:-}" ef
-  # Review-fix FIX 3 (DEC-009): truncate comfortably under PIPE_BUF (512B) so the atomic-append
+  # Review-fix FIX 3: truncate comfortably under PIPE_BUF (512B) so the atomic-append
   # guarantee concurrent wave sessions rely on is structural, not by-convention.
   note=${note:0:400}
   ef=$(_events_file "$dir"); mkdir -p "$(dirname "$ef")"
@@ -473,7 +500,7 @@ _sg_deps_blocked() {  # roadmap raw-line
   printf '%s' "${blockers# }"
 }
 
-# Dependents test (SPEC-106 TASK-005): does any OTHER sub-goal's `depends` list name <id>?
+# Dependents test: does any OTHER sub-goal's `depends` list name <id>?
 # Exit 0 iff <id> HAS DEPENDENTS (something feeds forward FROM it), else nonzero. Reuses the same
 # `depends SG-NN` token parse as _sg_deps_blocked (no new format). Read-only. This is the WRITE-side
 # key: a sub-goal writes HANDOFF-<id>.md only when this holds; a leaf / linear-tail has none and
@@ -555,15 +582,15 @@ _goalfile() {
   for f in "$dir/goals/${id#SG-}-"*.md; do [ -f "$f" ] && { printf '%s\n' "$f"; return; }; done
 }
 
-# Wavefront admission gate (SPEC-106 TASK-003, DEC-007/011/012). PURE DECISION helper: it decides
-# which ready sub-goals may run concurrently; it spawns NOTHING and is not yet wired into cmd_run
-# (that is TASK-004). Reads the ready set (`_ready_set`), then admits GREEDILY in ROADMAP order , a
+# Wavefront admission gate. PURE DECISION helper: it decides
+# which ready sub-goals may run concurrently; it spawns NOTHING and is not yet wired into cmd_run.
+# Reads the ready set (`_ready_set`), then admits GREEDILY in ROADMAP order , a
 # candidate is admitted iff (a) its goal file declares its OWN `## Touches` section AND (b) it proves
-# disjoint (dispatch-gate.sh, the ONE disjointness authority per DEC-001) against EVERY already-
+# disjoint (dispatch-gate.sh, the ONE disjointness authority) against EVERY already-
 # admitted member. Admission stops at WAVE_CAP (env, default 2 => waves on by default; WAVE_CAP=1
 # forces the old always-serial admission of at most one `run`).
 #
-# Self-Touches is REQUIRED (DEC-012b): dispatch-gate admits the FIRST member vacuously (empty admitted
+# Self-Touches is REQUIRED: dispatch-gate admits the FIRST member vacuously (empty admitted
 # set => nothing to prove disjoint against), so without demanding the candidate's own `## Touches` a
 # Touches-less sub-goal would be wrongly admitted. A goal file with no `## Touches` => always `defer`
 # (the Option-B opt-in gate).
@@ -574,15 +601,15 @@ _goalfile() {
 # pair is negligible for a wave-launch decision over a small ready set. `disjoint` exit 0 = provably
 # disjoint (admit-eligible); any nonzero (1 overlap / 2 undeclared) = not disjoint => defer.
 #
-# Output: one `run<TAB>id` or `defer<TAB>id` line per ready sub-goal, in ROADMAP order. Wire format
-# per SPEC-106 "Helper wire formats". bash-3.2 safe: no assoc-arrays; the admitted set is a plain
-# array of goal-file paths, empty-guarded `${arr[@]+"${arr[@]}"}` (DEC-005, mega-merge.sh:224).
+# Output: one `run<TAB>id` or `defer<TAB>id` line per ready sub-goal, in ROADMAP order.
+# bash-3.2 safe: no assoc-arrays; the admitted set is a plain
+# array of goal-file paths, empty-guarded `${arr[@]+"${arr[@]}"}` (mega-merge.sh:224).
 # Process-sub (not a pipe) feeds the loop so the admitted state lives in THIS shell, not a subshell.
 _wave_gate() {  # megadir roadmap
   local megadir="$1" roadmap="$2"
   local cap="${WAVE_CAP:-1}"
   # Defensive numeric guard: a non-numeric/empty cap would make the `-lt` test emit a bash integer
-  # error. The parse-time rejection of `<1`/non-numeric WAVE_CAP is TASK-004b's wiring boundary; this
+  # error. The parse-time rejection of `<1`/non-numeric WAVE_CAP is the wiring boundary; this
   # helper only ever sees a validated cap in the wired path, so falling back to 1 here is belt-and-
   # braces for a direct call, never a substitute for that rejection.
   case "$cap" in ''|*[!0-9]*) cap=1 ;; esac
@@ -592,7 +619,7 @@ _wave_gate() {  # megadir roadmap
   while IFS=$'\t' read -r id policy; do
     [ -n "$id" ] || continue
     decision=defer
-    # A `gate` / `gate!` sub-goal is NEVER admitted to a wave (SPEC-106 TASK-007, DEC-010). This is
+    # A `gate` / `gate!` sub-goal is NEVER admitted to a wave. This is
     # what makes the wave-path chain-hold work: the gate sub-goal is not run, so anything that
     # `depends` on it stays dep-blocked (its chain holds), while INDEPENDENT ready sub-goals are still
     # admitted below. `gate!` (global stop) is caught earlier in cmd_run; deferring it here too is
@@ -615,7 +642,7 @@ _wave_gate() {  # megadir roadmap
   done < <(_ready_set "$roadmap")
 }
 
-# ID-096: the allowlisted `Model:` tier names -- the same short names the decompose-time model
+# The allowlisted `Model:` tier names -- the same short names the decompose-time model
 # suggester's `tier_of()` normalizes to (haiku/sonnet/opus/fable). Kept as one constant so the
 # allowlist and its error message never drift apart.
 #
@@ -628,9 +655,9 @@ _ROUTE_MODEL_ALLOWLIST="opus sonnet haiku fable"
 # Emit "model<TAB>effort" read from a goal file's `Model:`/`Effort:` lines (empty when absent).
 # Bare `Key: value` header lines, not YAML; first match each, value trimmed. Absent field or
 # absent file -> empty -> the orchestrator emits no flag and the session inherits its tier
-# (SPEC-087 "Model / Effort routing"). The biggest $ lever: Opus only on the hard sub-goals.
+# ("Model / Effort routing"). The biggest $ lever: Opus only on the hard sub-goals.
 #
-# ID-096: pre-flight allowlist validation. Before this fix, an off-allowlist `Model:` value (a
+# Pre-flight allowlist validation. Before this fix, an off-allowlist `Model:` value (a
 # typo, e.g. `Model: sonet`) was passed VERBATIM into `--model <value>` and died mid-dispatch as an
 # opaque `claude` CLI error deep inside a spawned session (or, worse under a wave, mid-drain with
 # sibling sessions already in flight). Reject it HERE instead, before any session spawns: an
@@ -638,7 +665,7 @@ _ROUTE_MODEL_ALLOWLIST="opus sonnet haiku fable"
 # `cmd_run`'s own WAVE_CAP/PANE_VIEWER pre-flight checks use), so a caller checking `_route`'s exit
 # status (`local out; out=$(_route "$gf"); rc=$?`, an assignment's `$?` reflects the command
 # substitution's own exit code) catches it before dispatch. Absent `Model:` (empty) is untouched,
-# still the documented inherit fallback (SPEC-107), never rejected. Case-insensitive: `Opus`/`OPUS`
+# still the documented inherit fallback, never rejected. Case-insensitive: `Opus`/`OPUS`
 # match same as `opus` (goal files are hand-authored prose headers, not a strict schema).
 #
 # Membership is EXACT-TOKEN enumeration (iterate the allowlist, compare `==`), NOT a
@@ -647,8 +674,8 @@ _ROUTE_MODEL_ALLOWLIST="opus sonnet haiku fable"
 # adjacent allowed words joined by one space are a substring of the joined list, so a MULTI-WORD
 # value like `Model: opus sonnet` would slip through (`" opus sonnet "` is a substring of
 # `" opus sonnet haiku "`) and get passed verbatim to `--model "opus sonnet"`, dying deep in the
-# spawned `claude -p` , precisely the failure ID-096 exists to stop.
-# The set of NON-claude harnesses this kit installation permits, from `mega.enabled_agent_clis` (ID-390).
+# spawned `claude -p` , precisely the failure this guard exists to stop.
+# The set of NON-claude harnesses this kit installation permits, from `mega.enabled_agent_clis`.
 # DEFAULT EMPTY = claude-only: out of the box, multi-vendor dispatch is OFF, so a stray `Harness:
 # codex` header errors clearly instead of surprise-spending on another vendor's account. An operator
 # who has, say, codex installed and authenticated opts in by setting `enabled_agent_clis = "codex"`
@@ -666,7 +693,7 @@ _ROUTE_MODEL_ALLOWLIST="opus sonnet haiku fable"
 # PR-writable); this is the single place the normal project-wins precedence is inverted, on purpose.
 _harness_allowed() { _kit_toml_get "$(kit_config_root)" mega enabled_agent_clis; }
 
-# The goal file's `Harness:` header, lowercased, defaulting to `claude` (ID-390). This is the ONE
+# The goal file's `Harness:` header, lowercased, defaulting to `claude`. This is the ONE
 # place the vendor is decided; everything downstream branches on its result. Three outcomes:
 #
 #   absent header      -> `claude` -> every existing code path runs BYTE-IDENTICALLY (the backward-
@@ -703,7 +730,7 @@ _route() {
     model=$(grep -iE '^Model:[[:space:]]*' "$gf" | head -1 | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]+$//')
     effort=$(grep -iE '^Effort:[[:space:]]*' "$gf" | head -1 | sed -E 's/^[^:]*:[[:space:]]*//; s/[[:space:]]+$//')
   fi
-  # ID-390: the tier allowlist below is CLAUDE-ONLY. `opus`/`sonnet`/`haiku`/`fable` are Claude
+  # The tier allowlist below is CLAUDE-ONLY. `opus`/`sonnet`/`haiku`/`fable` are Claude
   # alias names, so validating a codex sub-goal's `Model: gpt-5` against them would reject every
   # legitimate non-claude model. There is no honest cross-vendor tier mapping (gpt-5 is not "opus"),
   # so a non-claude harness passes its model through VERBATIM and that vendor's own CLI is what
@@ -720,7 +747,7 @@ _route() {
   # model_reasoning_effort="<effort>"`, a TOML string an embedded `"` can break out of; (b) the
   # claude path word-splits `route_flags` (`--effort $reffort`) into the real `claude -p` argv, so a
   # value like `x --mcp-config /tmp/e.json` injects extra flags (the same argument-injection class
-  # SPEC-119 closed for the tmux path). A charset gate at this ONE chokepoint closes both. `Model:`
+  # already closed for the tmux path). A charset gate at this ONE chokepoint closes both. `Model:`
   # needs no equivalent: claude models pass the exact-token tier allowlist below, and a non-claude
   # model becomes a single `harness_argv` array token (never word-split), so it has no injection
   # surface. Effort words for every vendor fit `[A-Za-z0-9_-]` (low/medium/high/xhigh/max/minimal/off).
@@ -729,12 +756,12 @@ _route() {
     printf '%s\t%s\n' "$model" "$effort"
     return 64
   fi
-  # SG-03: the goal-file `Model:` field is UNCHANGED and still wins outright (Scope: "the
+  # The goal-file `Model:` field is UNCHANGED and still wins outright (Scope: "the
   # goal-file Model: parse ... still wins"). Only when the field is ABSENT does the run fall
   # back through the config layer's [mega].default_model (project .kit.toml > kit-root
   # kit.toml). No hardcoded value is baked in HERE: with no config file either, `model` stays
   # empty and the pre-existing "inherit the session's own tier" behavior is preserved byte-
-  # for-byte (SPEC-087). The documented "hardcoded" floor of the four-layer chain is
+  # for-byte. The documented "hardcoded" floor of the four-layer chain is
   # kit.toml.example's own shipped `default_model = "sonnet"` line -- once an adopter installs
   # that file as their kit-root kit.toml, THIS lookup picks it up as the kit-root layer, same
   # as any other operator-set value.
@@ -756,10 +783,10 @@ _route() {
   printf '%s\t%s\n' "$model" "$effort"
 }
 
-# Emit a gate-ledger START for a dispatched sub-goal (SPEC-101 / ID-085), the automated
+# Emit a gate-ledger START for a dispatched sub-goal, the automated
 # mirror of the `gate-ledger.sh start` that `commands/assign.md` makes for hand-run work.
 # Without it, mega-dispatched runs are untracked (`?` lane/type) in lane-telemetry, the root
-# cause of the SPEC-073 eval's NULL lane/type/skip/escape rates. Advisory + non-fatal: a
+# cause of the eval's NULL lane/type/skip/escape rates. Advisory + non-fatal: a
 # missing goal file or a goal file with no `**Branch:**` WARNs and skips (a rid that does not
 # match the session's real branch would only orphan the START). The rid is derived from the
 # goal file's declared `**Branch:** <type>/<slug>` (branch does not exist yet at dispatch;
@@ -768,7 +795,7 @@ _route() {
 # classified on both axes: the automated path takes the classifier verbatim (no human
 # override), which is honest and never reads as a misroute.
 # _rid_for: the canonical rid (branch slug) for a sub-goal, from its goal file's **Branch:** header.
-# SHARED by _emit_start (writes the START line) and the SPEC-110 token hook (writes the TOKENS line)
+# SHARED by _emit_start (writes the START line) and the token hook (writes the TOKENS line)
 # so both land in the SAME <rid>.log (spec-validate: no drift into separate ledger files). Empty
 # output => no goal file or no **Branch:** header; the caller decides how to warn.
 _rid_for() {  # dir id
@@ -780,8 +807,8 @@ _rid_for() {  # dir id
 }
 
 # _record_tokens <dir> <id> <slog>: extract per-session token usage from a captured stream-json
-# file and record a TOKENS ledger line for the sub-goal's rid (SPEC-110). SHARED by the serial
-# per-sub-goal loop (cmd_run) AND the wave reap loop (_wave_run, ID-094) so both paths write to
+# file and record a TOKENS ledger line for the sub-goal's rid. SHARED by the serial
+# per-sub-goal loop (cmd_run) AND the wave reap loop (_wave_run) so both paths write to
 # the exact same ledger stream via the exact same extraction. CAPTURE-GATED but the gate lives in
 # the CALLER (an absent/empty $slog is also a harmless no-op here, so double-gating is safe, never
 # load-bearing). Non-fatal: a parse miss must not stop the loop.
@@ -815,6 +842,8 @@ _emit_start() {  # dir id
   [ -n "$type" ] || type=spec-feature
   bash "$LIB_ROOT/gate/gate-ledger.sh" start "$slug" "$lane" "$lane" "$type" "$type" \
     && _say "[orchestrate] [telemetry] $id START recorded (rid=$slug lane=$lane type=$type)."
+  # A full-lane suggestion is logged against the run, not turned into its lane.
+  bash "$LIB_ROOT/classify/lane-classify.sh" classify --rid "$slug" "$title" >/dev/null 2>&1 || true
 }
 
 _build_prompt() {
@@ -832,18 +861,18 @@ _build_prompt() {
     printf -- '- The orchestrator grounds your completion on the PR EXISTING, so the PR is the deliverable.\n'
   fi
   # Inject the goal file's CONTENT (not just a path), so the session has the contract and
-  # re-discovery is actually eliminated (SPEC-087 "Session invocation").
+  # re-discovery is actually eliminated ("Session invocation").
   local gf; gf=$(_goalfile "$dir" "$id")
   if [ -n "$gf" ]; then
     printf '\nGOAL FILE (%s, the contract for this sub-goal):\n' "$(basename "$gf")"
     cat "$gf"
   fi
-  # Two-tier feed-forward (SPEC-087 Mechanism B):
+  # Two-tier feed-forward (Mechanism B):
   #   HOT  HANDOFF.md  -- overwritten each transition; injected in FULL but capped. Carries the
   #                      next action + read-pointers so re-discovery becomes a read.
   #   WARM DECISIONS.md -- append-only ledger of invariants + dead-ends; injected as a POINTER
   #                      only (path + size), read on demand, so it never bloats the prompt.
-  # Per-edge feed-forward (SPEC-106 TASK-005): if <id> DECLARES deps, inject each dep-PARENT's
+  # Per-edge feed-forward: if <id> DECLARES deps, inject each dep-PARENT's
   # HANDOFF-<MM>.md (falling back to plain HANDOFF.md when the per-edge file is absent, so a chain
   # root that only wrote plain still feeds forward). A sub-goal with NO deps takes the ORIGINAL
   # plain path below UNCHANGED (byte-identical) -- do not fold the two together.
@@ -880,7 +909,7 @@ _build_prompt() {
     printf '\nWARM LEDGER: %s exists (%s lines) -- invariants + dead-ends. Read it on demand before re-deciding; it is NOT inlined here to keep this prompt lean.\n' "$dir/DECISIONS.md" "$dlines"
   fi
   # pi-swarm wording: the next session reads these records, not your transcript.
-  # Per-edge WRITE target (SPEC-106 TASK-005): a sub-goal that HAS DEPENDENTS writes its own
+  # Per-edge WRITE target: a sub-goal that HAS DEPENDENTS writes its own
   # HANDOFF-<id>.md so parallel siblings never clobber one hot file; a leaf / linear-tail keeps
   # writing plain HANDOFF.md, so the instruction stays byte-identical for the no-dependents case.
   local hf="HANDOFF.md"
@@ -891,14 +920,14 @@ _build_prompt() {
 cmd_next() {
   local dir="${1:-}"
   [ -f "$dir/ROADMAP.md" ] || { echo "no ROADMAP.md in '$dir'" >&2; return 64; }
-  _prune_streams "$dir"   # ID-095: age-cap sweep at the cheap, frequently-run "what's next" touchpoint
+  _prune_streams "$dir"   # age-cap sweep at the cheap, frequently-run "what's next" touchpoint
   local nx; nx=$(_next "$dir/ROADMAP.md")
   if [ -n "$nx" ]; then printf '%s\n' "$nx"; else _say "(none unchecked)"; fi
 }
 
 # cmd_flip <megadir> <id>: flip "- [ ] SG-NN" -> "- [x]" in the SHARED absolute-path
-# `$megadir/ROADMAP.md` (never a per-sub-goal worktree copy: the driver only sees the shared one,
-# SPEC-106 DEC-008), UNDER the flip lock, via write-temp-then-`mv` (atomic rename) so a concurrent
+# `$megadir/ROADMAP.md` (never a per-sub-goal worktree copy: the driver only sees the shared one),
+# UNDER the flip lock, via write-temp-then-`mv` (atomic rename) so a concurrent
 # reader/flip never sees a torn file. Idempotent: flipping an already-checked box is a no-op
 # success. Unknown id -> nonzero + a clear message. NO scheduling is wired here (waves land later);
 # this is the mutual-exclusion primitive the wave loop will call for grounded box-flips.
@@ -948,7 +977,7 @@ _step_pause() {
   esac
 }
 
-# ---- Stream retention + redaction (ID-095) ----------------------------------------------------
+# ---- Stream retention + redaction ----------------------------------------------------
 # Verified reality (orchestrate-hardening NOTES advisor #3): `.orchestrate/*.stream.jsonl` files
 # are NOT unbounded growth -- each is per-sub-goal-id and truncated (`: > "$slog"`) at the start of
 # every run, so the SET is bounded by the sub-goal count, not by wall-clock time. The real risk is
@@ -999,12 +1028,39 @@ _prune_streams() {  # dir
   _say "[orchestrate] [retention] pruned $n stream/session file(s) older than ${STREAM_RETENTION_DAYS}d from $logdir"
 }
 
-# Run a session under the stall-watchdog (SG-11). Backgrounds claude (output -> a session log),
+# Did a captured stream-json session end AT the turn ceiling? Reads the LAST `type:"result"`
+# event's subtype (`error_max_turns`, verified against the CLI's --max-turns exit: rc 1 +
+# is_error). `jq -R ... fromjson?` tolerates non-JSON lines (a plain-text session log, a mock
+# that emits no stream-json) by yielding nothing, so the cap only fires on the real signal.
+_session_capped() {  # slog -> 0 iff the session hit --max-turns
+  local s="$1" st
+  [ -n "$s" ] && [ -s "$s" ] || return 1
+  st=$(jq -Rr 'fromjson? | select(.type=="result") | .subtype // empty' "$s" 2>/dev/null | tail -1)
+  [ "$st" = "error_max_turns" ]
+}
+
+# Is a sub-goal's ROADMAP box already checked? Read-only mirror of the grounded-completion
+# probe cmd_run runs after a session; the segment loop uses it to stop re-dispatching when a
+# capped session actually finished on its last turn. $dir is the mega-goal dir in BOTH the
+# serial and wave paths (a wave session flips the SHARED roadmap via `orchestrate.sh flip`).
+_box_checked() {  # dir id -> 0 iff checked in dir's ROADMAP or the session cwd's copy
+  # Under wave dispatch the session flips the WORKTREE's ROADMAP copy ($(pwd) inside the
+  # spawned subshell), and the megadir's own copy only updates on reap; check both so a
+  # capped-but-finished segment is not mistaken for unfinished.
+  local id="$2" roadmap
+  for roadmap in "$1/ROADMAP.md" "$(pwd)/ROADMAP.md"; do
+    [ -f "$roadmap" ] || continue
+    [ "$(_subgoals "$roadmap" | awk -F'\t' -v i="$id" '$1==i {print $3}')" = 1 ] && return 0
+  done
+  return 1
+}
+
+# Run a session under the stall-watchdog. Backgrounds claude (output -> a session log),
 # polls liveness (`kill -0`, no daemon) + the log's mtime; after WATCHDOG_STALL_SECS of no new
 # output while the process is still alive, emits a `stalled` event + WARN ONCE (advisory: never
 # kills). Returns the session's exit code. The captured output is surfaced after completion.
 #
-# Token accounting (ID-097): before this fix, the watchdog branch NEVER exposed a slog to its
+# Token accounting: before this fix, the watchdog branch NEVER exposed a slog to its
 # caller, so `_record_tokens` always no-op'd on a stalled/watchdog-run session -- a stall was an
 # accounting black hole, not just an event. Fix: when a capture was actually requested (`capture`
 # param = 1, mirroring `_run_one_session`'s own stream/DETERMINISTIC_HANDOFF/CAPTURE_TOKENS gate),
@@ -1045,14 +1101,14 @@ _run_session_watchdog() {  # dir id pfile route_flags capture
     fi
   done
   wait "$spid"; local rc=$?
-  _redact_secrets_file "$slog"   # ID-095: redact before it's surfaced (cat) or returned to the caller
+  _redact_secrets_file "$slog"   # redact before it's surfaced (cat) or returned to the caller
   cat "$slog"
   _WD_SLOG=""
   [ "$capture" = 1 ] && _WD_SLOG="$slog"
   return "$rc"
 }
 
-# Run ONE sub-goal on a NON-CLAUDE harness (ID-390). Split out of `_run_one_session` rather than
+# Run ONE sub-goal on a NON-CLAUDE harness. Split out of `_run_one_session` rather than
 # folded into its if/elif chain so the claude path keeps exactly the shape 178 existing assertions
 # already pin; this function is only ever reached when a goal file explicitly says `Harness:`.
 #
@@ -1062,8 +1118,8 @@ _run_session_watchdog() {  # dir id pfile route_flags capture
 # correctness ones, so per the house convention (advisory failures WARN+continue; only
 # grounded-completion / gate / nonzero-session failures halt) this WARNs once and degrades instead of
 # refusing to dispatch -- a globally-set CAPTURE_TOKENS=1 must not become a wall that blocks every
-# non-claude sub-goal. The WARN is what keeps it from being the silent accounting black hole ID-097
-# closed on the watchdog path.
+# non-claude sub-goal. The WARN is what keeps it from being the silent accounting black hole this
+# path already closed on the watchdog side.
 #
 # Grounded completion is UNAFFECTED and still the real done-signal: the caller re-reads ROADMAP.md
 # for the flipped checkbox regardless of vendor, so a non-claude session cannot self-claim done
@@ -1084,12 +1140,12 @@ _run_one_session_vendor() {  # dir id pfile harness stream
   [ "$route_rc" = 0 ] || { echo "[orchestrate] $id: routing rejected (see the 'orchestrate:' reason above); not dispatching to '$harness'." >&2; return 64; }
   IFS=$'\t' read -r model effort <<<"$route_out"
 
-  # Degrade WARN. `WATCHDOG_STALL_SECS` is included (review): the vendor path cannot run the SG-11
+  # Degrade WARN. `WATCHDOG_STALL_SECS` is included (review): the vendor path cannot run the
   # stall watchdog either (it needs the same stream-json capture the vendor CLIs lack), so an
   # operator running with the watchdog on must be told this sub-goal is exempt -- not left to assume
   # every session is monitored. Same advisory-WARN posture as the other lost observability features.
-  if [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] || [ "$WATCHDOG_STALL_SECS" -gt 0 ]; then
-    echo "[orchestrate] WARN $id: harness '$harness' has no stream-json equivalent; running the plain path (no live tail, no deterministic handoff, no token capture, no stall watchdog for this sub-goal)." >&2
+  if [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] || [ "$WATCHDOG_STALL_SECS" -gt 0 ] || [ "$TURN_CAP" -gt 0 ]; then
+    echo "[orchestrate] WARN $id: harness '$harness' has no stream-json equivalent or --max-turns; running the plain path (no live tail, no deterministic handoff, no token capture, no stall watchdog, no turn ceiling for this sub-goal)." >&2
   fi
 
   while IFS= read -r t; do argv+=("$t"); done < <(harness_argv "$harness" "$model" "$effort")
@@ -1120,12 +1176,13 @@ _run_one_session_vendor() {  # dir id pfile harness stream
 }
 
 # _run_one_session: run ONE sub-goal session via the correct mutually-exclusive run-path
-# (SG-11 watchdog / --stream|DETERMINISTIC_HANDOFF stream-json / plain claude -p). Keyed on
+# (watchdog / --stream|DETERMINISTIC_HANDOFF stream-json / plain claude -p). Keyed on
 # `dir id pfile route_flags stream` (stream is a cmd_run local, so it is passed explicitly).
 # Returns the session exit code; exposes the stream-log path via the global _ROS_SLOG so the
 # caller can wire post-session logic (grounded completion, deterministic handoff) to it. Extracted
-# from cmd_run (TASK-000) so the serial and wave paths share ONE copy and the three run-paths are
-# never forked. Zero behavior change vs the former inline block.
+# from cmd_run so the serial and wave paths share ONE copy and the three run-paths are
+# never forked. TURN_CAP>0 wraps the run-path in a segment loop (--max-turns + deterministic
+# handoff + re-dispatch, below); TURN_CAP=0 is byte-identical to the former inline block.
 _run_one_session() {  # dir id pfile route_flags stream
   local dir="$1" id="$2" pfile="$3" route_flags="$4" stream="$5"
   # --stream (opt-in observability): emit stream-json and tee it to a per-sub-goal capture so
@@ -1133,7 +1190,7 @@ _run_one_session() {  # dir id pfile route_flags stream
   # byte-identical (no pipe, no tee). pipefail (set at top) keeps the `if ! ... | tee` honest.
   local rc=0 slog="" wd_capture=0
 
-  # ID-390 multi-vendor branch. The harness is re-read from the goal file here rather than threaded
+  # Multi-vendor branch. The harness is re-read from the goal file here rather than threaded
   # in as a 6th positional, because `route_flags` reaches this function through FOUR call sites
   # (serial cmd_run, the wave subshell, _pane_spawn, cmd_pane_exec) and widening all of them for one
   # string would be a far larger diff than one grep. A non-claude sub-goal takes the plain path only.
@@ -1142,57 +1199,119 @@ _run_one_session() {  # dir id pfile route_flags stream
     _run_one_session_vendor "$dir" "$id" "$pfile" "$_h" "$stream"
     return $?
   fi
-  # Everything below is the ORIGINAL claude path, untouched: `$CLAUDE_CMD` stays the mock seam every
-  # pre-existing test drives, so an absent `Harness:` header is byte-for-byte the old behavior.
-  if [ "$WATCHDOG_STALL_SECS" -gt 0 ]; then
-    # SG-11 watchdog path (opt-in). Token accounting (ID-097): mirror the same capture gate the
-    # non-watchdog elif below uses, so a stall no longer silently drops the sub-goal's tokens (the
-    # accounting-black-hole gap `_run_session_watchdog`'s own header comment used to describe).
-    # `_WD_SLOG` (set by `_run_session_watchdog`) feeds `_ROS_SLOG` below exactly like the elif's
-    # local `slog` does, so the CALLER (cmd_run's `_record_tokens "$dir" "$id" "$slog"`, and the
-    # wave reap loop's recomputed `${id}.stream.jsonl` path) needs zero further changes.
-    [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] && wd_capture=1
-    _run_session_watchdog "$dir" "$id" "$pfile" "$route_flags" "$wd_capture" || rc=$?
-    slog="$_WD_SLOG"
-  elif [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ]; then
-    # Capture stream-json when the operator wants a live tail (--stream) OR the deterministic
-    # handoff needs the transcript (DETERMINISTIC_HANDOFF=1) OR lean token capture is on
-    # (CAPTURE_TOKENS=1, SPEC-117). The live `tee` to the terminal happens ONLY under --stream;
-    # det-handoff and capture-tokens both take the SILENT `> "$slog"` branch below, so the child
-    # transcript lands in the FILE only and never reaches the conductor's stdout (ADR-0032 s3).
-    local logdir="$dir/.orchestrate"; mkdir -p "$logdir"
-    slog="$logdir/${id}.stream.jsonl"
-    # shellcheck disable=SC2086 # CLAUDE_FLAGS + route_flags are operator/goal config; word-splitting is intended.
-    if [ "$stream" = 1 ]; then
-      _say "[orchestrate] streaming $id -> $slog (live tail + captured)"
-      "$CLAUDE_CMD" -p $route_flags --output-format stream-json --verbose $CLAUDE_FLAGS < "$pfile" | tee "$slog" || rc=$?
+  # Everything below is the ORIGINAL claude path shape. Turn ceiling: `--max-turns $TURN_CAP`
+  # rides on the route flags (word-split like the rest) and TURN_CAP>0 forces the same silent
+  # stream-json capture DETERMINISTIC_HANDOFF/CAPTURE_TOKENS already use -- the cap is detected
+  # off the transcript's result subtype and the segment handoff is regenerated from it.
+  local cap_flags=""
+  [ "$TURN_CAP" -gt 0 ] && cap_flags=" --max-turns $TURN_CAP"
+
+  # Segment loop (TURN_CAP>0 only). One iteration runs ONE `claude -p` segment; a segment that
+  # ends at the ceiling hands off deterministically and the SAME sub-goal re-dispatches in a
+  # fresh session. The caller's prompt file is never mutated: a continuation rides on a COPY,
+  # so the serial / wave-flip-contract / gate held-PR prompts all carry forward unchanged.
+  # TURN_CAP=0 -> the loop runs exactly once, byte-identical to before.
+  local seg=1 cur_pfile="$pfile" seg_pfile=""
+  while :; do
+    rc=0; slog=""
+    if [ "$WATCHDOG_STALL_SECS" -gt 0 ]; then
+      # Watchdog path (opt-in). Token accounting: mirror the same capture gate the
+      # non-watchdog elif below uses, so a stall no longer silently drops the sub-goal's tokens (the
+      # accounting-black-hole gap `_run_session_watchdog`'s own header comment used to describe).
+      # `_WD_SLOG` (set by `_run_session_watchdog`) feeds `_ROS_SLOG` below exactly like the elif's
+      # local `slog` does, so the CALLER (cmd_run's `_record_tokens "$dir" "$id" "$slog"`, and the
+      # wave reap loop's recomputed `${id}.stream.jsonl` path) needs zero further changes.
+      # The watchdog stays the LEASE (alerts, never kills); it runs per segment under the cap.
+      [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] || [ "$TURN_CAP" -gt 0 ] && wd_capture=1
+      _run_session_watchdog "$dir" "$id" "$cur_pfile" "$route_flags$cap_flags" "$wd_capture" || rc=$?
+      slog="$_WD_SLOG"
+    elif [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] || [ "$TURN_CAP" -gt 0 ]; then
+      # Capture stream-json when the operator wants a live tail (--stream) OR the deterministic
+      # handoff needs the transcript (DETERMINISTIC_HANDOFF=1) OR lean token capture is on
+      # (CAPTURE_TOKENS=1) OR the turn ceiling needs it for cap detection + segment handoff
+      # (TURN_CAP>0). The live `tee` to the terminal happens ONLY under --stream;
+      # det-handoff and capture-tokens both take the SILENT `> "$slog"` branch below, so the child
+      # transcript lands in the FILE only and never reaches the conductor's stdout (s3).
+      local logdir="$dir/.orchestrate"; mkdir -p "$logdir"
+      slog="$logdir/${id}.stream.jsonl"
+      # shellcheck disable=SC2086 # CLAUDE_FLAGS + route_flags + cap_flags are operator/goal config; word-splitting is intended.
+      if [ "$stream" = 1 ]; then
+        _say "[orchestrate] streaming $id -> $slog (live tail + captured)"
+        "$CLAUDE_CMD" -p $route_flags$cap_flags --output-format stream-json --verbose $CLAUDE_FLAGS < "$cur_pfile" | tee "$slog" || rc=$?
+      else
+        # ponytail: fd1-only redirect. The transcript (the accumulation trap) is claude's
+        # STDOUT and goes to the file; `--verbose` STDERR (diagnostic, no usage/turn content) is left
+        # on fd2. Redirecting stderr too (`2>...`) is a deferred hardening for a stdout+stderr-merging
+        # conductor invocation -- skipped because it would also silence real error output on this opt-in
+        # path, and the driver is non-LLM bash so stderr is not an accumulation vector.
+        "$CLAUDE_CMD" -p $route_flags$cap_flags --output-format stream-json --verbose $CLAUDE_FLAGS < "$cur_pfile" > "$slog" || rc=$?
+      fi
     else
-      # ponytail: fd1-only redirect. The transcript (the ADR-0032 accumulation trap) is claude's
-      # STDOUT and goes to the file; `--verbose` STDERR (diagnostic, no usage/turn content) is left
-      # on fd2. Redirecting stderr too (`2>...`) is a deferred hardening for a stdout+stderr-merging
-      # conductor invocation -- skipped because it would also silence real error output on this opt-in
-      # path, and the driver is non-LLM bash so stderr is not an accumulation vector.
-      "$CLAUDE_CMD" -p $route_flags --output-format stream-json --verbose $CLAUDE_FLAGS < "$pfile" > "$slog" || rc=$?
+      # shellcheck disable=SC2086 # CLAUDE_FLAGS + route_flags are operator/goal config; word-splitting is intended.
+      "$CLAUDE_CMD" -p $route_flags $CLAUDE_FLAGS < "$cur_pfile" || rc=$?
     fi
-  else
-    # shellcheck disable=SC2086 # CLAUDE_FLAGS + route_flags are operator/goal config; word-splitting is intended.
-    "$CLAUDE_CMD" -p $route_flags $CLAUDE_FLAGS < "$pfile" || rc=$?
-  fi
-  # ID-095: redact secret-shaped substrings from the captured file before it's handed back (the
-  # live `--stream` terminal tee above already happened by this point -- redacting the FILE closes
-  # the at-rest exposure, the primary risk this fix targets; a live-tee filter would need a
-  # process-substitution rewrite of the stream FORMAT plumbing, out of scope for this sweep).
-  [ -n "$slog" ] && _redact_secrets_file "$slog"
-  _ROS_SLOG="$slog"
+    # Redact secret-shaped substrings from the captured file before it's handed back (the
+    # live `--stream` terminal tee above already happened by this point -- redacting the FILE closes
+    # the at-rest exposure, the primary risk this fix targets; a live-tee filter would need a
+    # process-substitution rewrite of the stream FORMAT plumbing, out of scope for this sweep).
+    [ -n "$slog" ] && _redact_secrets_file "$slog"
+    _ROS_SLOG="$slog"
+
+    # ---- segment gate (TURN_CAP>0) ----
+    [ "$TURN_CAP" -gt 0 ] || break
+    _session_capped "$slog" || break        # finished under the ceiling -> done
+    # Finished exactly at the ceiling: the flipped box is the grounded truth, so translate the
+    # --max-turns exit code into success the same way a clean finish under the cap would read.
+    _box_checked "$dir" "$id" && { rc=0; break; }
+    if [ "$seg" -ge "$TURN_CAP_SEGMENTS" ]; then
+      _emit_event "$dir" "$id" blocked "turn-cap: exhausted $TURN_CAP_SEGMENTS segments at $TURN_CAP turns each"
+      _say "[orchestrate] [turn-cap] $id exhausted $TURN_CAP_SEGMENTS segments ($TURN_CAP turns each) without flipping its box; halting for a human. Re-running resumes from the records on disk."
+      break
+    fi
+    # Deterministic continuation handoff for the SAME sub-goal, written to a per-id file so
+    # concurrent wave siblings that both cap never clobber one shared HANDOFF.md. Failure is
+    # non-fatal (advisory, like the det-handoff regen below): the successor still gets the goal
+    # file plus whatever records the capped segment wrote itself.
+    local sraw stitle
+    sraw=$(_sg_line "$dir/ROADMAP.md" "$id"); stitle=$(_sg_title "$sraw" "$id")
+    if "$LIB_ROOT/goal/handoff-gen" "$slog" --dir "$dir" --next-id "$id" --next-title "$stitle" \
+         --date "$(date -u +%F)" --handoff-name "HANDOFF-$id.seg.md"; then
+      _emit_event "$dir" "$id" handoff "turn-cap segment $seg -> $((seg + 1)) at $TURN_CAP turns"
+      _say "[orchestrate] [turn-cap] $id hit the $TURN_CAP-turn ceiling; handoff regenerated (HANDOFF-$id.seg.md), dispatching segment $((seg + 1))/$TURN_CAP_SEGMENTS."
+    else
+      echo "[orchestrate] WARN: [turn-cap] handoff regeneration failed for $id segment $seg; the successor continues on the goal file + the capped segment's own records." >&2
+    fi
+    # Per-segment token usage BEFORE the transcript is archived (the caller's _record_tokens
+    # covers only the final segment's ${id}.stream.jsonl; without this the earlier segments are
+    # an accounting hole -- the exact quadratic burn this feature exists to bound).
+    _record_tokens "$dir" "$id" "$slog"
+    [ -n "$slog" ] && mv -f "$slog" "$dir/.orchestrate/${id}.seg${seg}.stream.jsonl" 2>/dev/null
+    # Continuation prompt: the caller's original prompt + a segment block that points the
+    # successor at the fresh per-id handoff and the warm ledger, by absolute path (a wave
+    # session's cwd is its own worktree). Rebuilt into the SAME temp file each segment.
+    seg_pfile="${seg_pfile:-$(mktemp)}"
+    cat "$pfile" > "$seg_pfile"
+    {
+      printf '\n\n---\nTURN-CEILING CONTINUATION (segment %s of %s)\n' "$((seg + 1))" "$TURN_CAP_SEGMENTS"
+      printf 'Your previous segment of THIS sub-goal (%s) stopped at the %s-turn ceiling.\n' "$id" "$TURN_CAP"
+      printf 'A deterministic handoff was generated from that segment:\n'
+      printf -- '- Read %s/HANDOFF-%s.seg.md first (next action + read-pointers).\n' "$dir" "$id"
+      printf -- '- %s/DECISIONS.md is the warm ledger (invariants + dead-ends); read on demand.\n' "$dir"
+      printf 'Continue the SAME sub-goal from those records; do not redo completed work. Every earlier instruction (including any flip or held-PR contract) still applies.\n'
+    } >> "$seg_pfile"
+    cur_pfile="$seg_pfile"
+    seg=$((seg + 1))
+  done
+  [ -n "$seg_pfile" ] && rm -f "$seg_pfile"
   return "$rc"
 }
 
-# ---- Wavefront spawn/reap primitive (SPEC-106 TASK-004a, DEC-005) -----------------------------
+# ---- Wavefront spawn/reap primitive -----------------------------
 # The concurrent-wave engine: take the admitted `run` set, run those sub-goals concurrently (each in
 # its OWN worktree), reap on completion, drain safely on a sibling failure. bash-3.2 throughout: no
 # assoc arrays (the reap map is index-aligned plain arrays), no `wait -n` (poll `kill -0` like
 # `_run_session_watchdog`), no `flock`. Standalone-testable with a MOCK CLAUDE_CMD; wiring into
-# cmd_run (size-dispatch on admitted count) is the NEXT task (TASK-004b), so `_wave_run` has ZERO
+# cmd_run (size-dispatch on admitted count) is the NEXT task, so `_wave_run` has ZERO
 # call sites in the run loop after this task.
 
 # A sub-goal's declared branch from its goal file's `**Branch:** <type>/<slug>` header (same parse
@@ -1205,7 +1324,7 @@ _sg_branch() {  # goalfile id
   printf '%s\n' "$branch"
 }
 
-# Atomically reserve ONE SPEC number for a wave sub-goal at dispatch (SPEC-128), so a
+# Atomically reserve ONE SPEC number for a wave sub-goal at dispatch, so a
 # concurrent wave cannot hand the same number to two workers. Delegates to `spec-next.sh
 # reserve` (mkdir-mutex + reservation ledger folded into the scan). Best-effort by contract:
 # on any failure it echoes nothing and returns nonzero, and the caller degrades to letting
@@ -1260,7 +1379,7 @@ _wave_worktree() {  # repo id branch
   printf '%s\n' "$wt"
 }
 
-# ---- Multiplexer panes (SPEC-119, ADR-0032 s4) ------------------------------------------------
+# ---- Multiplexer panes (s4) ------------------------------------------------
 # The per-megagoal tmux session name a wave's panes live in: $TMUX_SESSION if the operator set
 # one, else derived from the megadir's basename (sanitized to tmux-safe chars). Pure function.
 _mux_session_name() {  # megadir
@@ -1269,8 +1388,8 @@ _mux_session_name() {  # megadir
   printf 'orch-%s\n' "$(printf '%s' "$base" | tr -c 'A-Za-z0-9_-' '-')"
 }
 
-# Spawn ONE wave sub-goal's REAL session inside a tmux window (visibility + intervention, ADR-0032
-# s4) instead of a plain backgrounded job. `tmux new-window` cannot call a bash function in THIS
+# Spawn ONE wave sub-goal's REAL session inside a tmux window (visibility + intervention)
+# instead of a plain backgrounded job. `tmux new-window` cannot call a bash function in THIS
 # process -- it execs a fresh command line -- so the pane re-enters `orchestrate.sh` via the hidden
 # `_pane-exec` subcommand, which runs the exact same `_run_one_session` the plain path uses (no
 # duplicated dispatch logic). Ensures the shared per-megagoal tmux session exists first (`has-session`
@@ -1294,13 +1413,18 @@ _pane_spawn() {  # megadir id wt pfile route_flags donefile
   local mux; mux=$(_mux_session_name "$megadir")
   "$TMUX_CMD" has-session -t "$mux" 2>/dev/null || "$TMUX_CMD" new-session -d -s "$mux" -n _init 2>/dev/null || return 1
   "$TMUX_CMD" kill-window -t "$mux:$id" 2>/dev/null || true
-  # SECURITY (SPEC-119 fix): pass the pane command as SEPARATE argv tokens after `--`, never a
+  # SECURITY (fix): pass the pane command as SEPARATE argv tokens after `--`, never a
   # single joined string. tmux hands a lone command STRING to `$SHELL -c`, a second shell parse
   # (an eval); with the multi-arg form it execs directly, no re-parse. `route_flags` is built from
   # the goal file's unsanitized `Model:`/`Effort:` header, so the joined form was a host command
   # injection reachable via a hostile mega-goal PR under MULTIPLEXER=1. It stays ONE argv token so
   # cmd_pane_exec still receives 5 positional args (route_flags splits later, non-mux path parity).
+  # `env` prefix carries the resolved turn-cap knobs into the pane: `tmux new-window` execs under
+  # the tmux SERVER's env, not this process's, so an operator's `TURN_CAP=0` (or a custom value)
+  # would otherwise be silently dropped in a muxed wave while plain-bg siblings honor it. `env`
+  # stays inside the multi-arg exec-direct form (no string join, no re-parse).
   "$TMUX_CMD" new-window -d -t "$mux" -n "$id" -c "$wt" -- \
+    env "TURN_CAP=$TURN_CAP" "TURN_CAP_SEGMENTS=$TURN_CAP_SEGMENTS" \
     "$ORCH_DIR/orchestrate.sh" _pane-exec "$megadir" "$id" "$pfile" "$route_flags" "$donefile"
 }
 
@@ -1320,8 +1444,8 @@ _pane_send_keys() {  # megadir id keys...
   "$TMUX_CMD" send-keys -t "$mux:$id" "$@"
 }
 
-# ---- Pane viewer push (SPEC-121) ----------------------------------------------------------------
-# The push half of SPEC-119's pull-only panes: on wave spawn, open ONE viewer tab/surface in the
+# ---- Pane viewer push ----------------------------------------------------------------
+# The push half of the pull-only panes: on wave spawn, open ONE viewer tab/surface in the
 # operator's terminal app, attached to the wave's tmux session. Three functions: a pure env
 # detector, a mode resolver, and the best-effort opener. See the PANE_VIEWER env block up top.
 
@@ -1331,7 +1455,7 @@ _pane_send_keys() {  # megadir id keys...
 _viewer_tty() { [ -t 2 ]; }
 
 # Pure env sniff -> the running viewer's name, or nothing. Order is load-bearing: cmux embeds a
-# terminal that sets $TERM_PROGRAM too, so the cmux env must win (SPEC-121 edge case 1).
+# terminal that sets $TERM_PROGRAM too, so the cmux env must win (edge case 1).
 _viewer_detect() {
   if [ -n "${CMUX_WORKSPACE_ID:-}" ]; then printf 'cmux\n'; return 0; fi
   case "${TERM_PROGRAM:-}" in
@@ -1346,7 +1470,7 @@ _viewer_detect() {
 
 # PANE_VIEWER mode -> the effective viewer (or `none`). `auto` degrades SILENTLY to none when
 # stderr is not a TTY or nothing is detected (headless CI byte-identical -- the named negative
-# control). An explicit name is operator intent and skips the TTY gate (DEC-005). An unknown
+# control). An explicit name is operator intent and skips the TTY gate. An unknown
 # value maps to none here (defense-in-depth; cmd_run's pre-flight already rejected it loudly).
 _viewer_resolve() {
   case "$PANE_VIEWER" in
@@ -1366,7 +1490,7 @@ _viewer_resolve() {
 # Exec seam for the viewer argv, mirroring $TMUX_CMD/$CLAUDE_CMD: VIEWER_CMD set -> the mock
 # receives the FULL argv (binary name first) so tests assert both the pick and the exact
 # arguments; unset -> exec the argv DIRECTLY ("$@": no string join, no `$SHELL -c` re-parse --
-# the SPEC-119 #143 exec-direct pattern). Missing real binary -> nonzero (caller warns).
+# the #143 exec-direct pattern). Missing real binary -> nonzero (caller warns).
 _viewer_exec() {
   if [ -n "$VIEWER_CMD" ]; then "$VIEWER_CMD" "$@"; return $?; fi
   command -v "$1" >/dev/null 2>&1 || return 127
@@ -1374,12 +1498,12 @@ _viewer_exec() {
 }
 
 # Open ONE viewer surface attached to the wave's tmux session. Best-effort by contract: ALWAYS
-# returns 0 (a viewer is a visibility affordance; its failure must never mark the wave failed,
-# DEC-003). The exec itself is FIRE-AND-FORGET (backgrounded + disowned; review fix, architecture
+# returns 0 (a viewer is a visibility affordance; its failure must never mark the wave failed).
+# The exec itself is FIRE-AND-FORGET (backgrounded + disowned; review fix, architecture
 # P1): the osascript paths can block indefinitely on a first-run macOS Automation permission
 # dialog ("Terminal wants to control iTerm"), and a synchronous call here sits inside
 # `_wave_run`'s spawn loop, where a hang would stall every subsequent sub-goal -- exactly the
-# blocking-call class SG-11's watchdog exists for. `disown` drops the job from the shell's job
+# blocking-call class the watchdog exists for. `disown` drops the job from the shell's job
 # table so `_wave_abort`'s bare `wait` can never block on a hung viewer either. Reuse guard: one
 # attempt per tmux session name per run (`_VIEWER_OPENED`, a space-separated list -- bash 3.2 has
 # no assoc arrays), success or not, so a persistently broken viewer warns once instead of once
@@ -1428,7 +1552,7 @@ _viewer_open() {  # megadir
 }
 # -----------------------------------------------------------------------------------------------
 
-# ---- Subagent panes (SPEC-234) ------------------------------------------------------------------
+# ---- Subagent panes ------------------------------------------------------------------
 # The DEFAULT mega-goal run mode dispatches sub-goals as parallel background SUBAGENTS via the
 # conductor's own Agent tool (commands/mega.md "Run mode"), not through this driver's dispatch
 # loop -- there is nothing here to hook (`_wave_run` only runs under DELEGATE mode). `panes` is a
@@ -1436,7 +1560,7 @@ _viewer_open() {  # megadir
 # live JSONL transcript (`~/.claude/projects/<slug>/<session>/subagents/agent-<id>.jsonl`) gets a
 # READ-ONLY tmux pane the operator can watch (`tmux attach`). Read-only by construction (the
 # pane's process tree is `tail | jq`, no shell, no REPL); steering still routes through the
-# conductor (SendMessage), never the pane -- see SPEC-234 "Out of scope".
+# conductor (SendMessage), never the pane (see "Out of scope" above).
 
 # Slugify a cwd the way the harness names `~/.claude/projects/<slug>` dirs: EACH '/' and '.'
 # character becomes '-' individually (not collapsed) -- verified against a live worktree project
@@ -1446,7 +1570,7 @@ _panes_project_slug() {  # path
 }
 
 # `--latest`: the conductor cannot name its own dispatched subagents' transcript paths (the Agent
-# tool returns none, DEC-007), so this derives them -- slugify $PWD, then pick the newest-mtime
+# tool returns none), so this derives them -- slugify $PWD, then pick the newest-mtime
 # `subagents/` dir among that project's session dirs. Pure + fake-$HOME testable (T4). Prints
 # nothing (rc 0) on a clean miss (no such project/session yet) -- the caller warns and moves on,
 # no error.
@@ -1510,7 +1634,7 @@ _panes_abspath() {  # file-path
 }
 
 # `agent-<id>.jsonl` -> `sa-<id>`, charset-gated the same way `_mux_session_name` sanitizes a
-# derived name (DEC-004: the `sa-` prefix namespaces subagent panes away from mega.md's `SG-NN`
+# derived name (the `sa-` prefix namespaces subagent panes away from mega.md's `SG-NN`
 # sub-goal windows, and guarantees the name is never all-digits, which tmux would resolve as a
 # window INDEX rather than a name).
 _panes_window_name() {  # jsonl-path
@@ -1519,7 +1643,7 @@ _panes_window_name() {  # jsonl-path
   printf 'sa-%s\n' "$(printf '%s' "$id" | tr -c 'A-Za-z0-9_-' '-')"
 }
 
-# Render-side counterpart of the formatter's own viz strip (SPEC-119 pane-tail.jq): a target path
+# Render-side counterpart of the formatter's own viz strip (pane-tail.jq): a target path
 # is SUBAGENT-INFLUENCED data (the conductor names its own transcript files), so an operator
 # WARNING that echoes it verbatim would put an attacker-chosen ESC/OSC byte sequence straight onto
 # the operator's real terminal (window-NAME charset gates like `_panes_window_name` above already
@@ -1591,7 +1715,7 @@ cmd_panes() {  # megadir target...
     fi
   done < <(_panes_resolve_targets "$@")
 
-  # SPEC-121 push, gated on session CREATION here (not `_viewer_open`'s own `_VIEWER_OPENED`
+  # Push, gated on session CREATION here (not `_viewer_open`'s own `_VIEWER_OPENED`
   # guard, which is process-local -- every `panes` call is a fresh process, so that guard cannot
   # dedupe ACROSS calls): a second `panes` call against an already-running session must not
   # re-open a viewer.
@@ -1601,9 +1725,9 @@ cmd_panes() {  # megadir target...
   return 0
 }
 
-# Hidden re-entry point for a `panes` window (SPEC-234): `tmux new-window` always execs a fresh
+# Hidden re-entry point for a `panes` window: `tmux new-window` always execs a fresh
 # command line, so the pane re-enters `orchestrate.sh` via this subcommand instead of the shell
-# expressing `tail | jq` as a joined string (the SPEC-119 #143 exec-direct rule). Refuses
+# expressing `tail | jq` as a joined string (the #143 exec-direct rule). Refuses
 # non-regular / symlinked / wrong-basename transcripts and a missing/unreadable formatter itself
 # (defense in depth -- `cmd_panes` already gates these, but a re-entry subcommand must not be
 # repurposable to tail an arbitrary file). tmux closes a window whose command exits, so a refusal
@@ -1659,11 +1783,11 @@ cmd_pane_tail() {  # jsonl formatter
 _wave_abort() {
   local p ok=1
   for p in ${_WAVE_PIDS[@]+"${_WAVE_PIDS[@]}"}; do
-    [ -n "$p" ] || continue   # SPEC-119: a muxed entry has no reapable pid; handled below instead
+    [ -n "$p" ] || continue   # a muxed entry has no reapable pid; handled below instead
     kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || ok=0
   done
   wait 2>/dev/null
-  # SPEC-119: a muxed wave session's REAL process lives in a tmux pane, not this shell's job
+  # A muxed wave session's REAL process lives in a tmux pane, not this shell's job
   # table, so the pid loop above cannot reach it -- kill its window directly instead (best-effort;
   # a failure here does not flip `ok`, the pid-loop TERM confirmation is unrelated to pane cleanup).
   local n="${#_WAVE_DONEFILES[@]}" i mux
@@ -1727,7 +1851,7 @@ _wave_run() {  # megadir roadmap
   # `_wave_abort` can `rm -f` any still-live ones on an INT/TERM instead of leaking them into
   # ${TMPDIR:-/tmp}. Index-aligned with `_WAVE_PIDS` / `_WAVE_IDS`, same as the other reap-map arrays.
   _WAVE_PFILES=()
-  # `_WAVE_IDS` / `_WAVE_DONEFILES` are GLOBAL (SPEC-119, same reason as `_WAVE_PIDS`): a muxed
+  # `_WAVE_IDS` / `_WAVE_DONEFILES` are GLOBAL (same reason as `_WAVE_PIDS`): a muxed
   # entry has no reapable pid, so `_wave_abort` needs the sub-goal id (to address its tmux window)
   # and `_WAVE_DONEFILES[i]` non-empty is what marks index `i` as muxed vs plain-backgrounded.
   # `_WAVE_MUX_MEGADIR` lets the abort handler derive the tmux session name; harmless when unset
@@ -1761,7 +1885,7 @@ _wave_run() {  # megadir roadmap
     fi
 
     # Per-sub-goal model/effort routing (matches cmd_run); absent hint -> no flag -> inherit.
-    # ID-096: `route_out=$(_route "$gf")` assigns `$?` from `_route` itself (a simple command-
+    # `route_out=$(_route "$gf")` assigns `$?` from `_route` itself (a simple command-
     # substitution assignment, unlike `< <(...)` process substitution above it, which reflects
     # `read`'s exit status instead) -- an off-allowlist `Model:` tier is rejected HERE, before this
     # sub-goal's session ever spawns, same as a worktree-setup failure just above.
@@ -1769,7 +1893,7 @@ _wave_run() {  # megadir roadmap
     route_out=$(_route "$gf"); route_rc=$?
     IFS=$'\t' read -r rmodel reffort <<<"$route_out"
     if [ "$route_rc" != 0 ]; then
-      # ID-390: generic like the serial path -- _route rejects both an off-allowlist model tier and
+      # Generic like the serial path -- _route rejects both an off-allowlist model tier and
       # an unknown/not-enabled harness, each already reasoned to stderr.
       _emit_event "$megadir" "$id" blocked "wave: rejected pre-flight by routing (model tier or harness gate)"
       wave_failed=1
@@ -1780,7 +1904,7 @@ _wave_run() {  # megadir roadmap
 
     pfile=$(mktemp)
     _build_prompt "$megadir" "$id" > "$pfile"
-    # Flip-contract injection (WAVE sessions only, ID-090 activation). A wave session runs in its
+    # Flip-contract injection (WAVE sessions only, activation). A wave session runs in its
     # own worktree , a separate checkout , so editing ROADMAP.md there flips only the worktree's
     # copy, invisible to the driver, which reads the SHARED mega-goal-dir ROADMAP. Tell the session
     # to flip via the lock-guarded CLI against the shared ABSOLUTE path instead. Appended AFTER
@@ -1794,7 +1918,7 @@ _wave_run() {  # megadir roadmap
       printf 'once your box is flipped there (grounded completion; no self-claim).\n'
     } >> "$pfile"
 
-    # Reserved SPEC number injection (SPEC-128). Claim a number atomically at DISPATCH , before
+    # Reserved SPEC number injection. Claim a number atomically at DISPATCH , before
     # this worker (and its siblings) can race `spec-next next` at spec-time , and tell the worker
     # to use exactly it. Best-effort: a reserve failure leaves no block, and the worker falls back
     # to computing its own number (the reservation ledger it would then scan already folds in any
@@ -1803,7 +1927,7 @@ _wave_run() {  # megadir roadmap
     local reserved_spec
     if reserved_spec="$(_wave_reserve_spec)"; then
       {
-        printf '\n\n---\nRESERVED SPEC NUMBER (SPEC-128 wavefront reservation)\n'
+        printf '\n\n---\nRESERVED SPEC NUMBER\n'
         printf 'This wave dispatch reserved SPEC-%s for your sub-goal. When you run /kit:spec (or\n' "$reserved_spec"
         printf 'call lib/spec/spec-next.sh), USE SPEC-%s , it is already claimed for you under a lock, so\n' "$reserved_spec"
         printf 'no sibling wave worker can take it. Do NOT re-derive a different number.\n'
@@ -1813,21 +1937,21 @@ _wave_run() {  # megadir roadmap
       _say "[orchestrate] [wave] $id: SPEC reservation unavailable; worker will self-compute (degraded, still scan-safe)."
     fi
     _emit_event "$megadir" "$id" executing "wave (worktree $wt)"
-    # ID-099: mirror the serial path's START/rid emission (cmd_run calls `_emit_start` right after
+    # Mirror the serial path's START/rid emission (cmd_run calls `_emit_start` right after
     # its own `executing` event, see line ~1811). Before this fix, `_wave_run`'s spawn loop emitted
     # ONLY `executing` and never `_emit_start`, so every wave dispatch was invisible to
     # lane-telemetry (zero START/rid records, even though the serial path tracked every run). Same
     # advisory behavior as serial: `_emit_start` itself WARNs-and-skips (does not abort the spawn)
     # when the goal file has no `**Branch:**` header to derive a rid from -- pinned to stay
     # advisory (a `?`-rid run is degraded-but-runnable, not corrupt), so no change needed here
-    # beyond adding the call. NC_SKIP_WAVE_START=1 is a TEST-ONLY escape hatch (ID-099 negative
+    # beyond adding the call. NC_SKIP_WAVE_START=1 is a TEST-ONLY escape hatch (negative
     # control, same pattern as NC_SKIP_WAVE_TOKENS above): it disables just this call so a test can
     # prove the causal effect (same wave scenario, but the pre-fix-equivalent code path records
     # ZERO START lines). Unset/0 in every real invocation; never documented as an operator flag.
     [ "${NC_SKIP_WAVE_START:-0}" = 1 ] || _emit_start "$megadir" "$id"
 
     if [ "$MULTIPLEXER" = 1 ]; then
-      # SPEC-119: host the REAL session inside a tmux pane instead of a plain background job (the
+      # Host the REAL session inside a tmux pane instead of a plain background job (the
       # off-by-default path below is untouched). `tmux new-window` returns as soon as the window is
       # created, before the pane's command exits, so there is no pid to `wait` on here -- the pane
       # writes its own exit code to $donefile instead (the reap loop polls it, see below).
@@ -1841,7 +1965,7 @@ _wave_run() {  # megadir roadmap
       fi
       pid=""
       _say "[orchestrate] [wave] [mux] spawned $id in tmux pane $(_mux_session_name "$megadir"):$id (worktree $wt)"
-      # SPEC-121 push: open ONE viewer surface attached to this wave's tmux session. Reuse-guarded
+      # Push: open ONE viewer surface attached to this wave's tmux session. Reuse-guarded
       # inside (one surface per session per run) and best-effort (always rc 0) -- a viewer failure
       # never marks the wave failed. Scoped INSIDE the MULTIPLEXER=1 branch: with the multiplexer
       # off there is no tmux session to attach, so the default path stays byte-identical.
@@ -1849,7 +1973,7 @@ _wave_run() {  # megadir roadmap
     else
       # Background the session INSIDE its worktree (genuine isolation). `_run_one_session` picks the
       # run-path (plain in the default/test posture); its `_ROS_SLOG` global is unused on the wave
-      # path (deterministic-handoff regen is TASK-005), so losing it in the subshell is fine. The
+      # path (deterministic-handoff regen is), so losing it in the subshell is fine. The
       # session's exit code comes back via `wait` in the reap loop, NOT via the subshell here.
       #
       # Job control ON only around the spawn itself (review-fix FIX 1): under `set -m` a `&` job
@@ -1886,7 +2010,7 @@ _wave_run() {  # megadir roadmap
   # which is bash 4.3+/absent on macOS). As each PID exits, reap it with `wait`, then run the
   # grounded box-flip check for THAT sub-goal. A nonzero exit OR an unflipped box marks the wave
   # failed but does NOT break the loop: in-flight siblings DRAIN to completion (never killed).
-  # SPEC-119: a muxed index (`_WAVE_DONEFILES[i]` non-empty) has no reapable pid -- `tmux
+  # A muxed index (`_WAVE_DONEFILES[i]` non-empty) has no reapable pid -- `tmux
   # new-window` already returned -- so that index polls for its donefile instead of `kill -0`.
   local remaining="$spawned" i rc box donefile mux
   while [ "$remaining" -gt 0 ]; do
@@ -1916,7 +2040,7 @@ _wave_run() {  # megadir roadmap
       else
         _emit_event "$megadir" "$id" shipped "wave: box checked"
         _WAVE_LANDED+=("$id")
-        # ID-098: happy-path tmux cleanup. Before this fix, ONLY `_wave_abort` ever killed a
+        # Happy-path tmux cleanup. Before this fix, ONLY `_wave_abort` ever killed a
         # window (and only an in-flight one, on operator Ctrl-C) -- a clean, successful reap left
         # the completed pane sitting in the shared per-megagoal tmux session forever, so a
         # multi-wave run accumulated one stale window per landed sub-goal. `_pane_spawn` already
@@ -1929,7 +2053,7 @@ _wave_run() {  # megadir roadmap
           mux=$(_mux_session_name "$megadir")
           "$TMUX_CMD" kill-window -t "$mux:$id" 2>/dev/null || true
         fi
-        # Token accounting (ID-094): closes the SPEC-117 declared gap ("the wave-path per-sub-goal
+        # Token accounting: closes the declared gap ("the wave-path per-sub-goal
         # ledger extraction is a declared gap"). The serial path reads $slog off `_ROS_SLOG`, a
         # global `_run_one_session` sets directly in the caller's shell; the wave path backgrounds
         # `_run_one_session` in a FORKED SUBSHELL ("( cd "$wt" ... ) &" above), so that global never
@@ -1939,11 +2063,11 @@ _wave_run() {  # megadir roadmap
         # (mirrors _run_one_session's own capture gate at CAPTURE_TOKENS/DETERMINISTIC_HANDOFF);
         # `_record_tokens` is itself a no-op on an absent/empty file, so this is belt-and-braces, not
         # load-bearing, but avoids a pointless stat on the default (no-capture) path.
-        # NC_SKIP_WAVE_TOKENS=1 is a TEST-ONLY escape hatch (ID-094 negative control): it disables
+        # NC_SKIP_WAVE_TOKENS=1 is a TEST-ONLY escape hatch (negative control): it disables
         # just this extraction call so a test can prove the causal effect (same wave scenario, same
         # captured child.jsonl, but the pre-fix-equivalent code path records ZERO ledger lines).
         # Unset/0 in every real invocation; never documented as an operator flag.
-        if { [ "$CAPTURE_TOKENS" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ]; } && [ "${NC_SKIP_WAVE_TOKENS:-0}" != 1 ]; then
+        if { [ "$CAPTURE_TOKENS" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$TURN_CAP" -gt 0 ]; } && [ "${NC_SKIP_WAVE_TOKENS:-0}" != 1 ]; then
           _record_tokens "$megadir" "$id" "$megadir/.orchestrate/${id}.stream.jsonl"
         fi
         _say "[orchestrate] [wave] $id complete (box checked)."
@@ -1957,13 +2081,13 @@ _wave_run() {  # megadir roadmap
 }
 # -----------------------------------------------------------------------------------------------
 
-# ---- Wave convergence sequencer (SPEC-106 TASK-004c, DEC-008) ----------------------------------
+# ---- Wave convergence sequencer ----------------------------------
 # After a wave lands its sub-goals on their worktree branches, their merges back to the mega-goal base
 # MUST happen ONE AT A TIME (never concurrently), in ROADMAP order, each under the flip lock , so two
 # same-base merges never race. This is a THIN SEQUENCER: it does NOT reimplement merging. Each merge
 # goes through the MOCKABLE `$WAVE_MERGE_CMD` hook (default `lib/goal/mega-merge.sh merge`, whose merge
 # SEMANTICS stay untouched per scope , we only sequence calls to it). Real gh-backed merge is DEFERRED
-# to ID-090 (waves are off at the default WAVE_CAP=1, so this is never reached and the serial
+# for now (waves are off at the default WAVE_CAP=1, so this is never reached and the serial
 # path stays byte-identical; a real merge also needs `gh` + real PRs).
 
 # Files a wave branch changed vs the base: three-dot diff = changes on <branch> since its merge-base
@@ -1975,7 +2099,7 @@ _wave_branch_files() {  # repo base branch
 
 # The PR number on a sub-goal's ROADMAP line (`... , PR #<n>`), or empty for a placeholder (`PR #__`)
 # / absent. A sub-goal with no real PR cannot be merged yet, so `_wave_converge` SKIPS it (the real
-# PR-open + merge wiring is ID-090), never fails on it.
+# PR-open + merge wiring is still pending), never fails on it.
 _sg_pr() {  # roadmap id
   _sg_line "$1" "$2" | sed -nE 's/.*PR #([0-9]+).*/\1/p' | head -1
 }
@@ -1984,14 +2108,14 @@ _sg_pr() {  # roadmap id
 # exactly those; with none, it reads the just-landed set from the global `_WAVE_LANDED` (populated by
 # `_wave_run`). Steps:
 #   1. Order the target ids by ROADMAP position (NOT argv order) , merges land in ROADMAP order.
-#   2. SAME-FILE cross-wave guard (belt-and-suspenders over dispatch-gate's PRE-admission disjointness,
-#      the SPEC-106 risk row): diff each landed branch vs the base; if two branches changed the SAME
+#   2. SAME-FILE cross-wave guard (belt-and-suspenders over dispatch-gate's PRE-admission
+#      disjointness): diff each landed branch vs the base; if two branches changed the SAME
 #      file, FLAG (event + message + nonzero) and REFUSE to merge , never silently land a clean-but-
 #      wrong merge. A file appearing from >=2 branches (union `sort | uniq -d`) is the overlap.
 #   3. Merge each in ROADMAP order, ONE AT A TIME under the flip lock, through `$WAVE_MERGE_CMD`. A
 #      sub-goal with no real PR (placeholder `#__`) is SKIPPED (merge wiring deferred), not failed.
 # bash-3.2: no assoc arrays (membership via a space-padded string match); arrays empty-guarded
-# `${arr[@]+"${arr[@]}"}` (DEC-005, mega-merge.sh:224). Returns 0 iff every mergeable sub-goal's hook
+# `${arr[@]+"${arr[@]}"}` (mega-merge.sh:224). Returns 0 iff every mergeable sub-goal's hook
 # succeeded and no same-file overlap was found; nonzero on an overlap flag or a merge-hook failure.
 _wave_converge() {  # megadir [id...]
   local megadir="$1"; shift 2>/dev/null || true
@@ -2040,8 +2164,8 @@ _wave_converge() {  # megadir [id...]
   fi
 
   # 3. Merge each in ROADMAP order, ONE AT A TIME under the flip lock, via the mockable hook.
-  #    The default hook is `lib/goal/mega-merge.sh merge`, whose signature is `<pr> <rid> <lane>` (ID-090:
-  #    the arity was `<pr> <id>` before). rid = the sub-goal's run id (its branch slug, from the goal
+  #    The default hook is `lib/goal/mega-merge.sh merge`, whose signature is `<pr> <rid> <lane>`
+  #    (the arity was `<pr> <id>` before). rid = the sub-goal's run id (its branch slug, from the goal
   #    file's `**Branch:**`); lane = the mega-goal's lane (`WAVE_MERGE_LANE`, default full , mega-goals
   #    run the full lane). Tests override `WAVE_MERGE_CMD` with a recorder, so the extra arg is inert.
   local lockdir="$megadir/.orchestrate/flip.lock"
@@ -2070,7 +2194,7 @@ _wave_converge() {  # megadir [id...]
 }
 # -----------------------------------------------------------------------------------------------
 
-# ---- TIER-4 mega-close (SPEC-118/ID-093, executes ADR-0032 section 5) --------------------------
+# ---- TIER-4 mega-close (executes section 5) --------------------------
 # Runs AFTER every sub-goal box is checked, over the ASSEMBLED WAVE -- it does NOT re-run each
 # sub-goal's per-task V-model (that already fired). Three steps: (1) a mechanical no-orphan sweep,
 # (2) THREE independent fresh-context `claude -p` verifier sessions (integration-verifier /
@@ -2118,7 +2242,7 @@ _tier4_objective() {  # roadmap
 }
 
 # _build_verifier_prompt <dir> <roadmap> <n>: compose the n-th (1..3) of THREE independent
-# fresh-context verifier prompts for the TIER-4 close (ID-093). Splitting one single-prompt
+# fresh-context verifier prompts for the TIER-4 close. Splitting one single-prompt
 # verifier (that ran all three checks itself, in one session) into three separate sessions means
 # no single session's blind spot can silently pass the whole assembled wave -- each of the three
 # reports its OWN verdict, and `_aggregate_tier4_verdicts` fails closed if any one dissents. Each
@@ -2155,7 +2279,7 @@ EOF
 }
 
 # _aggregate_tier4_verdicts <out1> <out2> <out3>: fail-closed aggregation over the three verifier
-# outputs (ID-093). PASS only when all three sessions exited 0 (checked by the caller, which passes
+# outputs. PASS only when all three sessions exited 0 (checked by the caller, which passes
 # an already-nonzero session through as a synthetic DISSENT line) AND all three printed
 # `TIER4-VERDICT: PASS` as their last matching verdict line. A single dissent -- one session, one
 # blind spot averted -- is enough to fail closed; this is the whole point of the split (a single
@@ -2183,8 +2307,8 @@ _aggregate_tier4_verdicts() {  # out1 out2 out3
 }
 
 # _dispatch_tier4_verifiers <dir> <roadmap>: dispatch the THREE independent fresh-context verifier
-# sessions (ID-093), each a separate `claude -p` process (never --stream to the conductor, ADR-0032
-# section 1), capture each session's stdout to its own temp file, then aggregate. Returns
+# sessions, each a separate `claude -p` process (never --stream to the conductor),
+# capture each session's stdout to its own temp file, then aggregate. Returns
 # `_aggregate_tier4_verdicts`'s rc; a nonzero session exit is folded in as a synthetic DISSENT line
 # (a crashed/erroring verifier must never be silently treated as an implicit PASS). Temp files are
 # cleaned up inline after the loop (NOT via a RETURN trap): a `trap ... RETURN` referencing a `local`
@@ -2233,7 +2357,7 @@ _tier4_close() {  # dir roadmap
   local corpus="${TIER4_CORPUS:-}"
   [ -n "$corpus" ] || corpus=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)
 
-  # Render the mega-review dashboard (SPEC-197, harness-loop SG-07): ONE self-contained static
+  # Render the mega-review dashboard (harness-loop): ONE self-contained static
   # HTML sign-off page, composed from ledger + gh + proof data, generated next to RUN_REPORT.md
   # -- "the one surface with a guaranteed reader" the goal file names. Runs FIRST (before the
   # no-orphan sweep / verifier dispatch) so it reflects a snapshot as of close-time regardless of
@@ -2264,9 +2388,9 @@ _tier4_close() {  # dir roadmap
       _say "[orchestrate] [close] no-orphan sweep clean over $corpus (every agent has a live dispatch)." ;;
   esac
 
-  # 2. Dispatch THREE independent fresh-context verifier sessions (ID-093: integration-verifier /
+  # 2. Dispatch THREE independent fresh-context verifier sessions (integration-verifier /
   #    review-team+security / advisor-both-modes, one process each, NEVER --stream to the
-  #    conductor, ADR-0032 section 1) and fail-closed aggregate their verdicts. This replaces the
+  #    conductor) and fail-closed aggregate their verdicts. This replaces the
   #    old single combined-prompt session: one session's blind spot could pass the whole assembled
   #    wave silently; three independent reads mean a lone dissent surfaces instead of being averaged
   #    away inside one session's own judgment.
@@ -2286,14 +2410,22 @@ _tier4_close() {  # dir roadmap
 }
 # -----------------------------------------------------------------------------------------------
 
+# Load the opt-in Orca backend (ORCA_BACKEND_LIB is a test seam for a mutated copy).
+_orca_load() {
+  # shellcheck source=lib/queue/orca-backend.sh
+  . "${ORCA_BACKEND_LIB:-$ORCH_DIR/orca-backend.sh}" || { echo "orchestrate: cannot load the Orca backend" >&2; return 1; }
+}
+
 cmd_run() {
-  local dir="" dry=0 step=0 stream=0 board_arg="" forced_pick=""
+  local dir="" dry=0 step=0 stream=0 board_arg="" forced_pick="" backend="${MEGA_BACKEND:-claude}"
   while [ $# -gt 0 ]; do
     case "$1" in
+      --backend)  backend="${2:-}"; [ $# -gt 0 ] && shift ;;   # the flag wins over MEGA_BACKEND
+      --backend=*) backend="${1#--backend=}" ;;
       --dry-run)  dry=1 ;;
       --step)     step=1 ;;
       --stream)   stream=1 ;;
-      --capture-tokens) CAPTURE_TOKENS=1 ;;   # SPEC-117: lean token capture (silent stream-to-file); sets the global
+      --capture-tokens) CAPTURE_TOKENS=1 ;;   # lean token capture (silent stream-to-file); sets the global
       --board)    board_arg="both" ;;
       --board=*)  board_arg="${1#--board=}" ;;
       --*)        echo "unknown flag: $1" >&2; return 64 ;;
@@ -2301,16 +2433,25 @@ cmd_run() {
     esac
     shift
   done
+  # Backend allowlist, exact tokens (no kit.toml key on purpose: a committed file must not switch
+  # a run onto another runtime).
+  case "$backend" in
+    claude|orca) ;;
+    *) echo "orchestrate: backend must be claude|orca (got: '$backend')" >&2; return 64 ;;
+  esac
   [ -d "$dir" ] || { echo "no such megagoal dir: '$dir'" >&2; return 64; }
   local roadmap="$dir/ROADMAP.md"
   [ -f "$roadmap" ] || { echo "no ROADMAP.md in '$dir'" >&2; return 64; }
-  # ID-095: age-cap sweep at the start of every REAL run, not just `next`. Skipped under --dry-run
+  # Age-cap sweep at the start of every REAL run, not just `next`. Skipped under --dry-run
   # (dry=1): a preview must stay non-mutating, it never touches disk beyond reading.
   [ "$dry" = 1 ] || _prune_streams "$dir"
+  # One warning line when the host is loaded (lib/host/load-warn.sh): warning only, never
+  # reroutes or blocks, and a real run only (a dry-run preview stays quiet).
+  [ "$dry" = 1 ] || bash "$LIB_ROOT/host/load-warn.sh" "this mega run" || true
   local board_mode; board_mode=$(_resolve_board_mode "$board_arg")
   case "$board_mode" in roadmap|kanban|both) ;; *) echo "unknown --board mode: '$board_mode' (want roadmap|kanban|both)" >&2; return 64 ;; esac
 
-  # WAVE_CAP parse-time validation (SPEC-106 TASK-004b / DEC-009 / Edge case 4). Default 1 (waves
+  # WAVE_CAP parse-time validation (Edge case 4). Default 1 (waves
   # off). A non-numeric or <1 value is REJECTED with a clear error + nonzero exit here, NOT silently
   # coerced to 1 elsewhere, so a typo (`WAVE_CAP=0`, `WAVE_CAP=two`) fails loudly instead of quietly
   # running serial. The digit-class check rejects empty / non-numeric / negative (the sign char is a
@@ -2320,7 +2461,18 @@ cmd_run() {
   esac
   [ "$WAVE_CAP" -lt 1 ] && { echo "orchestrate: WAVE_CAP must be >=1 (got: '$WAVE_CAP')" >&2; return 64; }
 
-  # PANE_VIEWER pre-flight allowlist (SPEC-121, mirrors the WAVE_CAP rejection above): an unknown
+  # TURN_CAP / TURN_CAP_SEGMENTS parse-time validation (mirrors WAVE_CAP above): a non-numeric
+  # value is REJECTED loudly, never silently coerced. TURN_CAP=0 is legal (the off switch);
+  # TURN_CAP_SEGMENTS must be >=1 or the ceiling could never fire a single segment.
+  case "$TURN_CAP" in
+    ''|*[!0-9]*) echo "orchestrate: TURN_CAP must be a non-negative integer (got: '$TURN_CAP')" >&2; return 64 ;;
+  esac
+  case "$TURN_CAP_SEGMENTS" in
+    ''|*[!0-9]*) echo "orchestrate: TURN_CAP_SEGMENTS must be a positive integer >=1 (got: '$TURN_CAP_SEGMENTS')" >&2; return 64 ;;
+  esac
+  [ "$TURN_CAP_SEGMENTS" -lt 1 ] && { echo "orchestrate: TURN_CAP_SEGMENTS must be >=1 (got: '$TURN_CAP_SEGMENTS')" >&2; return 64; }
+
+  # PANE_VIEWER pre-flight allowlist (mirrors the WAVE_CAP rejection above): an unknown
   # value is REJECTED loudly here, never silently coerced to none -- a typo (`PANE_VIEWER=kity`)
   # must not quietly disable the push the operator asked for. EXACT-token enumeration, not a
   # substring test against the joined allowlist (review fix, security P2: `PANE_VIEWER="cmux
@@ -2332,11 +2484,19 @@ cmd_run() {
     *) echo "orchestrate: PANE_VIEWER must be one of: ${PANE_VIEWER_ALLOWED// /|} (got: '$PANE_VIEWER')" >&2; return 64 ;;
   esac
 
+  # Orca backend: the ONLY place orca-backend.sh is sourced on the run path. Everything below this
+  # branch is the untouched default path.
+  if [ "$backend" = orca ]; then
+    _orca_load || return 1
+    orca_run "$dir" "$dry"; return $?
+  fi
+
   if [ "$dry" = 1 ]; then
     _say "[plan] mega-goal: $dir"
     [ "$step" = 1 ]   && _say "  (--step: pause for the operator after each sub-goal)"
     [ "$stream" = 1 ] && _say "  (--stream: each session streamed live + captured to .orchestrate/<id>.stream.jsonl)"
     [ "$CAPTURE_TOKENS" = 1 ] && _say "  (--capture-tokens: each session streamed to .orchestrate/<id>.stream.jsonl for usage extraction; conductor stays lean)"
+    [ "$TURN_CAP" -gt 0 ] && _say "  (turn ceiling: $TURN_CAP turns/segment, up to $TURN_CAP_SEGMENTS segments per sub-goal; TURN_CAP=0 disables)"
     local any=0
     while IFS=$'\t' read -r sg ppolicy; do
       any=1
@@ -2356,7 +2516,7 @@ cmd_run() {
       [ "$step" = 1 ] && _say "     [--step] pause here for the operator before the next sub-goal"
     done < <(_subgoals "$roadmap" | awk -F'\t' '$3==0 {print $1"\t"$2}')
     [ "$any" = 1 ] || _say "  (no unchecked sub-goals)"
-    # Preview the terminal action too (SPEC-118): with TIER4_CLOSE=1 a real run does NOT just print
+    # Preview the terminal action too: with TIER4_CLOSE=1 a real run does NOT just print
     # "done" at the all-checked terminal -- it dispatches a live verifier session + a no-orphan sweep.
     # An operator previewing the plan must see that a `claude -p` session is about to fire.
     [ "$TIER4_CLOSE" = 1 ] \
@@ -2369,7 +2529,7 @@ cmd_run() {
   fi
 
   while :; do
-    # SPEC-106 TASK-004b size-dispatch (DEC-002/006/012): serial-vs-wave decided per cycle on the
+    # Size-dispatch: serial-vs-wave decided per cycle on the
     # ADMITTED count (post-`_wave_gate`), NOT the raw ready size (a no-deps mega-goal has ready size
     # N, so raw size can't gate the serial path). WAVE_CAP defaults to 1 (waves OFF) => this guard is
     # FALSE => the loop falls straight through to the byte-identical serial body below, exactly as the
@@ -2379,9 +2539,9 @@ cmd_run() {
     # `_wave_run` serializes its own flips under the flip lock and blocks until the wave drains, so we
     # `continue` to recompute the next cycle from the freshly re-read ROADMAP: one blocking wave per
     # cycle means no double-launch and no CAP overshoot across cycles. (Gate/`--step`/`--stream`/
-    # `--board` on the wave path are TASK-005/007's scope; at the default CAP=1 they are untouched.)
+    # `--board` on the wave path are out of scope here (handled elsewhere); at the default CAP=1 they are untouched.)
     if [ "$WAVE_CAP" -ge 2 ]; then
-      # gate! GLOBAL-STOP (SPEC-106 TASK-007 / DEC-010 / Edge case 8): a ready `gate!` sub-goal halts
+      # gate! GLOBAL-STOP (Edge case 8): a ready `gate!` sub-goal halts
       # the WHOLE loop for a human, even when independent ready sub-goals could still wave. Checked
       # BEFORE admission so nothing is admitted alongside it -- the wave quiesces entirely. This is
       # the wave-path twin of the serial `gate!` stop below; plain `gate` is NOT caught here (it is a
@@ -2413,7 +2573,7 @@ cmd_run() {
       admitted_n=$(_wave_gate "$dir" "$roadmap" | awk -F'\t' '$1=="run"{n++} END{print n+0}')
       if [ "$admitted_n" -ge 2 ]; then
         if _wave_run "$dir" "$roadmap"; then
-          # Converge the landed wave (TASK-004c): merge its sub-goals ONE AT A TIME under the flip
+          # Converge the landed wave: merge its sub-goals ONE AT A TIME under the flip
           # lock, in ROADMAP order, via the mockable hook. A same-file cross-wave edit or a merge-hook
           # failure halts the loop (no self-claim). At the default WAVE_CAP=1 this block is unreachable,
           # so the serial path stays byte-identical.
@@ -2426,7 +2586,7 @@ cmd_run() {
         echo "[orchestrate] [wave] a wave sub-goal did not complete (nonzero exit or unflipped box); halting (no self-claim)." >&2
         return 1
       fi
-      # Wait-vs-complete termination guard (SPEC-106 TASK-006, Edge case 1). Reached only when
+      # Wait-vs-complete termination guard (Edge case 1). Reached only when
       # admitted<2 (no wave launched this cycle). If unchecked sub-goals REMAIN but the ready set is
       # EMPTY -- every remaining unchecked is dep-blocked, nothing is runnable, and no wave is in
       # flight (`_wave_run` blocks to drain before we get here) -- the dep-IGNORANT serial `_next`
@@ -2445,7 +2605,7 @@ cmd_run() {
           echo "[orchestrate] [wave] blocked: $unchecked_n unchecked, none runnable (all remaining sub-goals are dep-blocked; no in-flight producer). Halting for human review (not a false-complete)." >&2
           return 1
         fi
-        # Dep-blocked serial-fallthrough halt (review-fix FIX 2 / ID-090 item (d)). Reached only when
+        # Dep-blocked serial-fallthrough halt (review-fix FIX 2 / item (d)). Reached only when
         # admitted<2 but ready_n>0: the code below falls through to `_next`'s pick, which is DEP-
         # IGNORANT (first unchecked ROADMAP line regardless of `depends`). If that pick is itself NOT
         # a member of the ready set (i.e. it IS dep-blocked -- proven live: a ROADMAP with an
@@ -2475,7 +2635,7 @@ cmd_run() {
       nx=$(_next "$roadmap")
     fi
     if [ -z "$nx" ]; then
-      # All boxes checked. TIER-4 mega-close (SPEC-118) replaces the bare "done"-and-return: verify
+      # All boxes checked. TIER-4 mega-close replaces the bare "done"-and-return: verify
       # the assembled wave (no-orphan sweep + integration-verifier + review-team + advisor) THEN HOLD
       # the human gate. TIER4_CLOSE=0 restores the old return (the unrelated-all-auto-test escape hatch).
       if [ "$TIER4_CLOSE" = 1 ]; then _tier4_close "$dir" "$roadmap"; return $?; fi
@@ -2483,7 +2643,7 @@ cmd_run() {
     fi
     id=$(printf '%s' "$nx" | cut -f1); policy=$(printf '%s' "$nx" | cut -f2)
 
-    # gate! GLOBAL-STOP on the serial path too (SPEC-106 TASK-007): when the pick is a `gate!`
+    # gate! GLOBAL-STOP on the serial path too: when the pick is a `gate!`
     # sub-goal, halt the WHOLE loop for a human, preserving the pre-wavefront global `gate` stop
     # exactly (blocked event + message + return 0). Checked BEFORE plain `gate` since they are
     # distinct policy values. On WAVE_CAP=1 this is the ONLY gate! stop (the wave-block twin above
@@ -2505,7 +2665,7 @@ cmd_run() {
         _emit_event "$dir" "$id" blocked "gate: human review"
         [ "$board_mode" != roadmap ] && _render_board "$dir" "$roadmap" "$board_mode" >/dev/null
         _say "[orchestrate] STOP: $id is a gate sub-goal; open/await its PR for review, then re-run."
-        # Advisory (ID-090 default flip): under the concurrent default (WAVE_CAP>=2) a `gate` holds only
+        # Advisory (default flip): under the concurrent default (WAVE_CAP>=2) a `gate` holds only
         # its OWN dependent chain , independent branches with disjoint `## Touches` keep running in the
         # wave. If you meant "quiesce EVERYTHING for review", use `gate!` (global stop-all) instead. (On
         # a Touches-less mega-goal there is no concurrency, so this `gate` still stopped the whole loop.)
@@ -2514,17 +2674,17 @@ cmd_run() {
       fi
     fi
 
-    # Per-sub-goal model/effort routing (SPEC-087): read the goal file's hints and pass them as
+    # Per-sub-goal model/effort routing: read the goal file's hints and pass them as
     # flags, so this sub-goal runs on its own tier instead of inheriting Opus-for-everything.
     # Absent hint -> no flag -> inherit.
-    # ID-096: reject an off-allowlist `Model:` tier pre-flight (same command-substitution exit-
+    # Reject an off-allowlist `Model:` tier pre-flight (same command-substitution exit-
     # code capture as the wave path above), same treatment as a `gate` sub-goal: halt the serial
     # loop for a human instead of dispatching a session that would die mid-`claude` on a typo.
     local rmodel reffort route_flags="" route_out route_rc
     route_out=$(_route "$(_goalfile "$dir" "$id")"); route_rc=$?
     IFS=$'\t' read -r rmodel reffort <<<"$route_out"
     if [ "$route_rc" != 0 ]; then
-      # ID-390: _route now has TWO pre-flight rejections -- an off-allowlist claude `Model:` tier
+      # _route now has TWO pre-flight rejections -- an off-allowlist claude `Model:` tier
       # AND a `Harness:` that is unknown or not enabled. Both already printed the precise reason to
       # stderr (the `orchestrate: ...` line), so this STOP stays GENERIC rather than hardcoding
       # "invalid Model: tier", which was a plain lie for a harness-gate rejection.
@@ -2535,19 +2695,19 @@ cmd_run() {
     fi
     [ -n "$rmodel" ] && route_flags="$route_flags --model $rmodel"
     [ -n "$reffort" ] && route_flags="$route_flags --effort $reffort"
-    # Guardrail (SG-11): a sub-goal with no goals/ file runs without its contract -- a re-discovery
+    # Guardrail: a sub-goal with no goals/ file runs without its contract -- a re-discovery
     # hazard. Warn loudly (advisory; the loop still runs it on POINTER_PROMPT + handoff alone).
     if [ -z "$(_goalfile "$dir" "$id")" ]; then
       echo "[orchestrate] [guardrail] WARN: $id has no goals/ file; session runs without its contract (re-discovery hazard)." >&2
     fi
     _emit_event "$dir" "$id" executing "model=${rmodel:-inherit} effort=${reffort:-inherit}"
-    # SPEC-101: record the run's routing facts so mega-dispatched runs are as measurable
+    # Record the run's routing facts so mega-dispatched runs are as measurable
     # as hand-run ones (assign.md makes this same START call). Before the session spawns,
     # so a run that dies mid-session is still tracked, not '?'.
     _emit_start "$dir" "$id"
     [ "$board_mode" != roadmap ] && _render_board "$dir" "$roadmap" "$board_mode" >/dev/null
-    # ID-390: name the ACTUAL harness. This line hardcoded "$CLAUDE_CMD -p", which read as a plain
-    # lie once a sub-goal could dispatch to codex ("running SG-01 ... (claude -p, model: gpt-5)").
+    # Name the ACTUAL harness. This line hardcoded "$CLAUDE_CMD -p", which read as a plain
+    # lie once a sub-goal could dispatch to codex ("running ... (claude -p, model: gpt-5)").
     # An operator scanning a run log has to be able to see which vendor a sub-goal went to.
     local _rh; _rh=$(_harness_of "$(_goalfile "$dir" "$id")") || _rh="claude"
     _say "[orchestrate] running $id in a fresh session ($([ "$_rh" = claude ] && printf '%s -p' "$CLAUDE_CMD" || printf 'harness: %s' "$_rh"), model: ${rmodel:-inherit}, effort: ${reffort:-inherit}) ..."
@@ -2562,7 +2722,7 @@ cmd_run() {
     # EXIT trap this script sets on the serial path).
     trap 'rm -f "$pfile"' EXIT
     _build_prompt "$dir" "$id" "$gate_hold" > "$pfile"
-    # Run the session via the extracted helper (TASK-000): it picks the correct run-path
+    # Run the session via the extracted helper: it picks the correct run-path
     # (watchdog / --stream|det-handoff stream-json / plain) and returns the session exit code.
     # slog (the stream-log path, "" when no capture happened) comes back via _ROS_SLOG for the
     # grounded-completion + deterministic-handoff logic below.
@@ -2639,7 +2799,7 @@ cmd_run() {
     [ "$board_mode" != roadmap ] && _render_board "$dir" "$roadmap" "$board_mode" >/dev/null
     _say "[orchestrate] $id complete (box checked); advancing."
 
-    # Deterministic handoff (SG-02): regenerate the two-tier handoff for the NEXT sub-goal from
+    # Deterministic handoff: regenerate the two-tier handoff for the NEXT sub-goal from
     # this session's captured transcript, so the handoff is always produced and reproducible
     # rather than depending on the model having written a good one. Overwrites HANDOFF.md (hot)
     # and appends DECISIONS.md (warm, idempotent). Failure is non-fatal: the loop continues and
@@ -2651,7 +2811,7 @@ cmd_run() {
         nid=$(printf '%s' "$nx2" | cut -f1)
         nraw=$(_sg_line "$roadmap" "$nid"); ntitle=$(_sg_title "$nraw" "$nid")
         if "$LIB_ROOT/goal/handoff-gen" "$slog" --dir "$dir" --next-id "$nid" --next-title "$ntitle" --date "$(date -u +%F)"; then
-          # Per-edge WRITE (SPEC-106 TASK-005): handoff-gen always writes $dir/HANDOFF.md; if the
+          # Per-edge WRITE: handoff-gen always writes $dir/HANDOFF.md; if the
           # JUST-completed $id HAS DEPENDENTS, rename it to the per-edge HANDOFF-<id>.md so parallel
           # siblings (CAP>1) never clobber one hot file. No dependents -> leave plain (byte-identical).
           if _sg_dependents "$roadmap" "$id"; then
@@ -2664,13 +2824,13 @@ cmd_run() {
         fi
       fi
     fi
-    # Token accounting (SPEC-110): whenever this session was CAPTURED to stream-json (--stream or
+    # Token accounting: whenever this session was CAPTURED to stream-json (--stream or
     # DETERMINISTIC_HANDOFF both set $slog), extract per-session usage and record a TOKENS ledger
     # line for this sub-goal's rid, so lane-telemetry can price the run. CAPTURE-GATED: the default
     # no-capture path leaves $slog empty and writes NO token line (honest usage=?, never a fake
-    # zero). Additive marker; non-fatal (a parse miss must not stop the loop). SPEC-087 default
+    # zero). Additive marker; non-fatal (a parse miss must not stop the loop). Default
     # invocation is untouched (this runs only when a capture exists). Delegates to the shared
-    # `_record_tokens` helper (ID-094) so the wave reap loop below writes to the identical stream.
+    # `_record_tokens` helper so the wave reap loop below writes to the identical stream.
     _record_tokens "$dir" "$id" "$slog"
     # --step: pause for the operator between sub-goals, but only when the NEXT one is auto (the
     # loop would actually run it). If next is a gate, the gate-stop below is the natural halt, so
@@ -2684,7 +2844,7 @@ cmd_run() {
   done
 }
 
-# Hidden re-entry point for a tmux-hosted wave session (SPEC-119): `_pane_spawn` execs THIS
+# Hidden re-entry point for a tmux-hosted wave session: `_pane_spawn` execs THIS
 # subcommand as the pane's command line -- `tmux new-window` always execs a fresh command line, it
 # cannot call a bash function living in the orchestrator's own process. Runs the EXACT same
 # `_run_one_session` the plain background-job path uses (no duplicated dispatch logic), then writes
@@ -2693,7 +2853,11 @@ cmd_run() {
 # operator directly; deliberately absent from the `usage:` string in `main()` below.
 cmd_pane_exec() {  # megadir id pfile route_flags donefile
   local megadir="$1" id="$2" pfile="$3" route_flags="$4" donefile="$5"
-  _run_one_session "$megadir" "$id" "$pfile" "$route_flags" 0
+  # Under the turn ceiling every segment captures silently to stream-json; tee it back to the
+  # pane so a muxed wave keeps its live tail (the pane is the point of MULTIPLEXER=1).
+  # TURN_CAP=0 keeps the plain pass-through, byte-identical.
+  local pstream=0; [ "$TURN_CAP" -gt 0 ] && pstream=1
+  _run_one_session "$megadir" "$id" "$pfile" "$route_flags" "$pstream"
   local rc=$?
   printf '%s\n' "$rc" > "$donefile"
   return "$rc"
@@ -2705,18 +2869,20 @@ main() {
     next) cmd_next "$@" ;;
     run)  cmd_run "$@" ;;
     flip) cmd_flip "$@" ;;
+    status) _orca_load && cmd_status "$@" ;;
+    orca-reset) _orca_load && { [ -f "${1:-}/ROADMAP.md" ] || { echo "usage: orchestrate.sh orca-reset <megagoal-dir>" >&2; exit 64; }; orca_reset "$1"; } ;;
     _pane-exec) cmd_pane_exec "$@" ;;
-    # Subagent panes (SPEC-234): read-only tmux tail windows over background-subagent transcripts.
+    # Subagent panes: read-only tmux tail windows over background-subagent transcripts.
     # `_pane-tail` is the hidden re-entry the pane's own command line runs, deliberately absent
     # from the usage string below, same as `_pane-exec`.
     panes) cmd_panes "$@" ;;
     _pane-tail) cmd_pane_tail "$@" ;;
-    # Overnight queue LAUNCHER (SPEC-148): a thin alias for the sibling lib/queue/queue.sh, whose logic
+    # Overnight queue LAUNCHER: a thin alias for the sibling lib/queue/queue.sh, whose logic
     # lives entirely there (orchestrate.sh's own suite stays untouched). `orchestrate.sh queue
     # <src>` == `queue.sh run <src>`. It drives REAL interactive `/goal` sessions via terminal-mux
     # send-keys, NOT the headless `claude -p` per-sub-goal path the rest of this driver uses.
     queue) exec "$ORCH_DIR/queue.sh" run "$@" ;;
-    *) echo "usage: orchestrate.sh {next|run|flip|panes|queue} <megagoal-dir|src> [<SG-NN>] [--dry-run] [--step] [--stream] [--capture-tokens] [--board=roadmap|kanban|both]" >&2; exit 64 ;;
+    *) echo "usage: orchestrate.sh {next|run|flip|panes|queue|status|orca-reset} <megagoal-dir|src> [<SG-NN>] [--dry-run] [--step] [--stream] [--capture-tokens] [--board=roadmap|kanban|both] [--backend claude|orca]" >&2; exit 64 ;;
   esac
 }
 
