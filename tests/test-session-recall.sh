@@ -5,6 +5,8 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE/../lib/session/recall" || exit 1
+# test_recall.py reads commands/wrap.md; naming it here on a live line lets bin/test-affected pick this suite for it.
+[ -f "$HERE/../commands/wrap.md" ] || { echo "FAIL: session-recall: commands/wrap.md missing"; exit 1; }
 if python3 tests/test_recall.py >/dev/null 2>&1; then
   echo "PASS: session-recall"
 else

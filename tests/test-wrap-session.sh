@@ -99,7 +99,7 @@ index_after="$(stat -c %Y "$clone/.git/index" 2>/dev/null || stat -f %m "$clone/
 if [ -e "$gd_common/FETCH_HEAD" ]; then fh_after=yes; else fh_after=no; fi
 chk "the fallback gather exits 0" "$rc"
 jqok "with wrap sweep present the gather reads its JSON (run with --no-fetch)" "$out" '.repos[0].sweep.format == "json" and .repos[0].sweep.document.schema == "wrap-sweep/1"'
-nosweep="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"; printf '#!/bin/sh\nexit 64\n' > "$nosweep"; chmod +x "$nosweep"
+nosweep="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '#!/bin/sh\nexit 64\n' > "$nosweep"; chmod +x "$nosweep"
 out_ns="$(WRAP_SESSION_WRAP_BIN="$nosweep" "$WRAP" session --json "$clone" 2>/dev/null)"; rm -f "$nosweep"
 jqok "without wrap sweep the row falls back to read-only inventory text" "$out_ns" '.repos[0].sweep.format == "text" and .repos[0].sweep.document == null and (.repos[0].sweep.text|type) == "string" and (.repos[0].sweep.text | contains("read-only; no fetch"))'
 chk "the fallback gather changes no ref" "$([ "$refs_before" = "$refs_after" ]; echo $?)"
@@ -207,6 +207,34 @@ git -C "$noorigin" commit -qm base
 out="$(WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$noorigin" 2>/dev/null)"; rc=$?
 chk "a repo without origin still exits 0" "$rc"
 jqok "fetch_error reports the missing origin instead of a hardcoded null" "$out" '.repos[0].fetch_error == "no origin remote"'
+
+# ===========================================================================
+echo "=== the board vocabulary comes from states.tsv, failing loudly and matching by equality ==="
+# ===========================================================================
+kitcp="$TMPD/kit-states"
+mkdir -p "$kitcp"
+cp -R "$KIT_DIR/lib" "$KIT_DIR/bin" "$kitcp/"
+rm -f "$kitcp/lib/board/states.tsv"
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>"$TMPD/states.err")"; rc=$?
+chk "a missing states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ]; echo $?)"
+chk_has "a missing states.tsv is named on stderr" "$(cat "$TMPD/states.err")" "lib/board/states.tsv"
+chk "a missing states.tsv prints no JSON document" "$([ -z "$out" ]; echo $?)"
+printf '# every state was commented out\n' > "$kitcp/lib/board/states.tsv"
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>"$TMPD/states.err")"; rc=$?
+chk "a comment-only states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ]; echo $?)"
+chk_has "a comment-only states.tsv is named on stderr" "$(cat "$TMPD/states.err")" "lib/board/states.tsv"
+chk "a comment-only states.tsv prints no JSON document" "$([ -z "$out" ]; echo $?)"
+printf 'a.b\tactive\t-\nexecuting\tactive\tshipped\nshipped\tterminal\t-\n' > "$kitcp/lib/board/states.tsv"
+cat > "$clone/_meta/BACKLOG.md" <<'BOARD'
+| ID | Title | State |
+|---|---|---|
+| DK-201 | literal state | a.b |
+| DK-202 | would match a dot regex | aXb |
+| DK-203 | declared open | executing |
+BOARD
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>/dev/null)"; rc=$?
+chk "a state with a regex character still exits 0" "$rc"
+jqok "a state is matched by equality: a.b is open, aXb is not" "$out" '[.repos[0].board.rows[].id] == ["DK-201","DK-203"]'
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
