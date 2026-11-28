@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# always: scans lib, hooks and bin for a hand-copied board vocabulary, so any diff can break it
 # The board row machine is declared once, in lib/board/states.tsv, and every reader derives
 # from it (docs/briefs/DECISION-BRIEF-declared-state-machines.md).
 #
