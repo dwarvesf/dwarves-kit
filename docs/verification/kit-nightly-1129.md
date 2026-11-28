@@ -75,6 +75,9 @@ Per-suite ceilings are `max(60, 2 x p95)` from `bin/test-affected.timeouts`: tes
 - test-wrap-merge and test-proof-negctl: no code slowdown; their alone times match the baseline.
 - Host load: the summed suite time was 14634 s against 8403 s the night before (1.7x), and the suites that took 3 s or less took 1.7x longer too (180 s to 311 s over 154 suites), so most of the slowdown was the host. A Virtualization VM held about 290 percent CPU from 03:21 ICT through the whole window, and the load average now reads 11 to 100.
 
+## Rollback
+Revert the merge commit. The change writes no state outside the repo: a shell parse of `states.tsv`, one doc sentence, test headers and a regenerated registry.
+
 ## Not proven
 - The nightly itself was not re-run; the full run-all was not run.
 - test-wrap-ci stays near its 186 s ceiling under a four-wide run on a loaded host. Raising it, or cutting the post-merge sweep cost in the suite, is a separate decision.
