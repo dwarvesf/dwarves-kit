@@ -9,7 +9,7 @@ _session_lines_json() { jq -R . 2>/dev/null | jq -s . 2>/dev/null; }
 # board itself can be long. The wrapper path is reported so the write still goes through
 # the repo's own board surface.
 _session_board_json() {
-  local repo="$1" file wrapper="" rows
+  local repo="$1" file wrapper="" rows open_states
   file="$repo/_meta/BACKLOG.md"
   [ -e "$repo/_meta/board" ] && wrapper="$repo/_meta/board"
   [ -z "$wrapper" ] && [ -e "$repo/board" ] && wrapper="$repo/board"
@@ -18,7 +18,10 @@ _session_board_json() {
       '{present:false,file:$file,wrapper:(if $wrapper=="" then null else $wrapper end),rows:[]}'
     return 0
   fi
-  rows="$(awk -F'|' '
+  # Open rows are every state whose class is not terminal in the declared machine.
+  open_states="$(awk -F'\t' '!/^#/ && NF >= 2 && $2 != "terminal" { printf "%s%s", sep, $1; sep = "|" }' "$LIB_ROOT/board/states.tsv" 2>/dev/null)"
+  [ -n "$open_states" ] || { echo "wrap session: $LIB_ROOT/board/states.tsv missing or empty" >&2; return 1; }
+  rows="$(awk -F'|' -v open_states="$open_states" '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
     /^[ \t]*\|/ {
       id=trim($2)
@@ -26,7 +29,7 @@ _session_board_json() {
       title=trim($3)
       status=trim($(NF-1))
       state=status; sub(/[ \t].*$/, "", state)
-      if (state ~ /^(queued|claimed|speccing|validated|executing|parked)$/)
+      if (state ~ ("^(" open_states ")$"))
         printf "%s\t%s\t%s\t%s\n", id, title, state, status
     }' "$file" 2>/dev/null \
     | jq -R 'split("\t") | {id:.[0],title:.[1],state:.[2],status:.[3]}' 2>/dev/null \

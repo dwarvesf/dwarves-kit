@@ -99,7 +99,7 @@ index_after="$(stat -c %Y "$clone/.git/index" 2>/dev/null || stat -f %m "$clone/
 if [ -e "$gd_common/FETCH_HEAD" ]; then fh_after=yes; else fh_after=no; fi
 chk "the fallback gather exits 0" "$rc"
 jqok "with wrap sweep present the gather reads its JSON (run with --no-fetch)" "$out" '.repos[0].sweep.format == "json" and .repos[0].sweep.document.schema == "wrap-sweep/1"'
-nosweep="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"; printf '#!/bin/sh\nexit 64\n' > "$nosweep"; chmod +x "$nosweep"
+nosweep="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '#!/bin/sh\nexit 64\n' > "$nosweep"; chmod +x "$nosweep"
 out_ns="$(WRAP_SESSION_WRAP_BIN="$nosweep" "$WRAP" session --json "$clone" 2>/dev/null)"; rm -f "$nosweep"
 jqok "without wrap sweep the row falls back to read-only inventory text" "$out_ns" '.repos[0].sweep.format == "text" and .repos[0].sweep.document == null and (.repos[0].sweep.text|type) == "string" and (.repos[0].sweep.text | contains("read-only; no fetch"))'
 chk "the fallback gather changes no ref" "$([ "$refs_before" = "$refs_after" ]; echo $?)"
