@@ -12,7 +12,7 @@ Run after `/kit:ship`, at session end, or when the operator asks to land work. N
 
 The distill half is the candidate scan, both seams, steps 7a-7c, and the drain. It is on unless the operator root config sets `wrap.distill = false`; `harvest` hands it to the harvest sweep only when `<state>/sweep/installed` exists and `harvest.enable` is true. With distill off, skip those distill steps by name and report `SKIPPED: distill off`. The retro is landing, not distill, and still runs when its ledger condition is met. Harvest mode reports `SKIPPED: distill runs in the harvest sweep`; in phase 1 the sweep reports candidates and builds none. Read `harvest_sweep.py --status` for the newest report. When the knob resolves as true but the marker is absent, the FYI row says `not installed on this host`. An explicit one-shot distill means the sweep will also see this session.
 
-**Wrapping another session.** Never scan the wrapper's empty context. Resolve it with `bin/session recall --name`, list worker transcripts with `bin/session recall --subagents`, confirm the target with `bin/session recall --tail <id>` and check its hint against `git` or `gh`, collect the target and pickup transcript paths, dispatch one read-only Sonnet miner, and use only its candidate list and landing facts. The lead never reads a transcript into its own context.
+**Wrapping another session.** Never scan the wrapper's empty context. Resolve it with `bin/session recall --name`, list worker transcripts with `bin/session recall --subagents`, collect the target and pickup transcript paths, dispatch one read-only Sonnet miner, and use only its candidate list and landing facts. The lead never reads a transcript into its own context.
 
 ## Start gather
 
