@@ -4,6 +4,15 @@
 # _session_lines_json -- stdin lines as a JSON array of strings.
 _session_lines_json() { jq -R . 2>/dev/null | jq -s . 2>/dev/null; }
 
+# _session_open_states -- the non-terminal board states, one per line, from the declared machine
+# (lib/board/states.tsv). A missing or comment-only table is an error that names the file.
+_session_open_states() {
+  local states
+  states="$(awk -F'\t' '!/^#/ && NF >= 2 && $2 != "terminal" { print $1 }' "$LIB_ROOT/board/states.tsv" 2>/dev/null)"
+  [ -n "$states" ] || { echo "wrap session: $LIB_ROOT/board/states.tsv is missing or declares no states" >&2; return 1; }
+  printf '%s\n' "$states"
+}
+
 # _session_board_json <repo> -- active and held board rows, read straight from BACKLOG.md.
 # Terminal rows are omitted: step 1 only needs rows a session could still close, and the
 # board itself can be long. The wrapper path is reported so the write still goes through
@@ -19,17 +28,17 @@ _session_board_json() {
     return 0
   fi
   # Open rows are every state whose class is not terminal in the declared machine.
-  open_states="$(awk -F'\t' '!/^#/ && NF >= 2 && $2 != "terminal" { printf "%s%s", sep, $1; sep = "|" }' "$LIB_ROOT/board/states.tsv" 2>/dev/null)"
-  [ -n "$open_states" ] || { echo "wrap session: $LIB_ROOT/board/states.tsv missing or empty" >&2; return 1; }
-  rows="$(awk -F'|' -v open_states="$open_states" '
+  open_states="$(_session_open_states)" || return 1
+  rows="$(OPEN_STATES="$open_states" awk -F'|' '
     function trim(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+    BEGIN { n = split(ENVIRON["OPEN_STATES"], list, "\n"); for (i = 1; i <= n; i++) open[list[i]] = 1 }
     /^[ \t]*\|/ {
       id=trim($2)
       if (id !~ /^[A-Z]+-[0-9]+$/) next
       title=trim($3)
       status=trim($(NF-1))
       state=status; sub(/[ \t].*$/, "", state)
-      if (state ~ ("^(" open_states ")$"))
+      if (state in open)
         printf "%s\t%s\t%s\t%s\n", id, title, state, status
     }' "$file" 2>/dev/null \
     | jq -R 'split("\t") | {id:.[0],title:.[1],state:.[2],status:.[3]}' 2>/dev/null \
@@ -564,7 +573,7 @@ _session_repo_json() {
   origin="$(_origin_url "$repo")"
   slug="$(_session_repo_slug "$origin" 2>/dev/null)"
   checkout="$(_session_checkout_json "$repo" "$def")"
-  board="$(_session_board_json "$repo")"
+  board="$(_session_board_json "$repo")" || return 1
   handoffs="$(_session_handoffs_json "$repo")"
   prs="$(_session_prs_json "$repo" "$def")"
   sweep="$(_session_sweep_json "$repo" "$def")"
@@ -649,7 +658,8 @@ cmd_session() {
 
   start_epoch="$(date +%s)"; start=$(( start_epoch * 1000 ))
   tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
-  for arg in "${repos_args[@]}"; do _session_repo_json "$arg" >> "$tmp"; done
+  _session_open_states >/dev/null || { rm -f "$tmp"; return 1; }
+  for arg in "${repos_args[@]}"; do _session_repo_json "$arg" >> "$tmp" || { rm -f "$tmp"; return 1; }; done
   repos="$(jq -s . "$tmp" 2>/dev/null)"; [ -n "$repos" ] || repos='[]'
   rm -f "$tmp"
   config="$(_session_config_json "$follow")"

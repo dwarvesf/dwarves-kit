@@ -208,6 +208,34 @@ out="$(WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$noorigin" 2>/dev/n
 chk "a repo without origin still exits 0" "$rc"
 jqok "fetch_error reports the missing origin instead of a hardcoded null" "$out" '.repos[0].fetch_error == "no origin remote"'
 
+# ===========================================================================
+echo "=== the board vocabulary comes from states.tsv, failing loudly and matching by equality ==="
+# ===========================================================================
+kitcp="$TMPD/kit-states"
+mkdir -p "$kitcp"
+cp -R "$KIT_DIR/lib" "$KIT_DIR/bin" "$kitcp/"
+rm -f "$kitcp/lib/board/states.tsv"
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>"$TMPD/states.err")"; rc=$?
+chk "a missing states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ]; echo $?)"
+chk_has "a missing states.tsv is named on stderr" "$(cat "$TMPD/states.err")" "lib/board/states.tsv"
+chk "a missing states.tsv prints no JSON document" "$([ -z "$out" ]; echo $?)"
+printf '# every state was commented out\n' > "$kitcp/lib/board/states.tsv"
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>"$TMPD/states.err")"; rc=$?
+chk "a comment-only states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ]; echo $?)"
+chk_has "a comment-only states.tsv is named on stderr" "$(cat "$TMPD/states.err")" "lib/board/states.tsv"
+chk "a comment-only states.tsv prints no JSON document" "$([ -z "$out" ]; echo $?)"
+printf 'a.b\tactive\t-\nexecuting\tactive\tshipped\nshipped\tterminal\t-\n' > "$kitcp/lib/board/states.tsv"
+cat > "$clone/_meta/BACKLOG.md" <<'BOARD'
+| ID | Title | State |
+|---|---|---|
+| DK-201 | literal state | a.b |
+| DK-202 | would match a dot regex | aXb |
+| DK-203 | declared open | executing |
+BOARD
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>/dev/null)"; rc=$?
+chk "a state with a regex character still exits 0" "$rc"
+jqok "a state is matched by equality: a.b is open, aXb is not" "$out" '[.repos[0].board.rows[].id] == ["DK-201","DK-203"]'
+
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
 echo "test-wrap-session: all $PASS passed"
