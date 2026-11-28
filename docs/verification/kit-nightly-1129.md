@@ -1,6 +1,6 @@
 # Verification: kit-nightly-1129
 
-Six suites failed the 2026-11-29 nightly (three assertions, three timeouts). This change fixes the three offending sources, puts the board vocabulary scan on every diff, and makes `bin/test-affected` pick `test-session-recall` for `commands/wrap.md`. The three timeouts were measured, and no limit was changed.
+Six suites failed the 2026-11-29 nightly (three assertions, three timeouts). This change fixes two of the three offending sources, puts the board vocabulary scan on every diff, and makes `bin/test-affected` pick `test-session-recall` for `commands/wrap.md`. The third fix, the `commands/wrap.md` doc line behind `test-session-recall`, ships in its own PR (see the section below). The three timeouts were measured, and no limit was changed.
 
 ## Cause and fix
 
@@ -8,7 +8,7 @@ Six suites failed the 2026-11-29 nightly (three assertions, three timeouts). Thi
 |---|---|---|---|
 | test-board-states | #1219 (introduced), #1220 | `lib/wrap/wrap-session.sh` hardcoded the open states in an awk regex | derive the non-terminal states from `lib/board/states.tsv` |
 | test-mktemp-template-guard | #1220 | `tests/test-wrap-session.sh` line with an unguarded `mktemp` | add `|| exit 1` |
-| test-session-recall | #1219 (wrap rewrite) | `commands/wrap.md` lost the `session recall --tail` confirm step | restore the sentence |
+| test-session-recall | #1219 (wrap rewrite) | `commands/wrap.md` lost the `session recall --tail` confirm step | not in this PR: the sentence is restored in the separate wrap-tail-line PR |
 
 ## Green run
 ```
@@ -17,7 +17,7 @@ Exit: 0 for each
 Output:
 test-board-states                              ok (3s)
 test-mktemp-template-guard                     ok (13s)
-test-session-recall                            ok (4s)
+test-session-recall                            ok (4s)   (measured with the doc line present, before it moved out of this branch)
 test-wrap-session                              ok (25s)
 run-all: all 1 suites passed, 0 skipped for missing tooling   (each run)
 
@@ -74,6 +74,10 @@ Per-suite ceilings are `max(60, 2 x p95)` from `bin/test-affected.timeouts`: tes
 - test-wrap-ci: a real slowdown. Alone it is 57 s at 4aef0abf (#1219) and 105 s at 19cfc11f (#1220); with `_post_merge_sweep` returning at once it is 55 s. Cause: #1220 runs `wrap sweep --apply --worktrees` (a fetch plus a worktree and branch walk) after every merge and land, and this suite merges and lands many times. It is intended behaviour, so it is not changed here.
 - test-wrap-merge and test-proof-negctl: no code slowdown; their alone times match the baseline.
 - Host load: the summed suite time was 14634 s against 8403 s the night before (1.7x), and the suites that took 3 s or less took 1.7x longer too (180 s to 311 s over 154 suites), so most of the slowdown was the host. A Virtualization VM held about 290 percent CPU from 03:21 ICT through the whole window, and the load average now reads 11 to 100.
+
+## The session-recall doc line moved to a second PR
+
+`commands/wrap.md` is the rule file the unattended wrap sweep runs under, so its restore ships as its own change (branch docs/wrap-tail-line, proof docs/verification/wrap-tail-line.md). This PR no longer touches that file, and the commit that restored it here was reverted. Until that PR merges, `test-session-recall` is RED on this branch (`'--tail' not found` in `commands/wrap.md`). This PR does not fix that suite. The negative control above for `test-session-recall` is kept as the record of that line's effect; the live guard line in `tests/test-session-recall.sh` stays in this PR.
 
 ## Rollback
 Revert the merge commit. The change writes no state outside the repo: a shell parse of `states.tsv`, one doc sentence, test headers and a regenerated registry.
