@@ -1,0 +1,80 @@
+# Verification: kit-nightly-1129
+
+Six suites failed the 2026-11-29 nightly (three assertions, three timeouts). This change fixes the three offending sources, puts the board vocabulary scan on every diff, and makes `bin/test-affected` pick `test-session-recall` for `commands/wrap.md`. The three timeouts were measured, and no limit was changed.
+
+## Cause and fix
+
+| Suite | Broken by | Offending file | Fix |
+|---|---|---|---|
+| test-board-states | #1219 (introduced), #1220 | `lib/wrap/wrap-session.sh` hardcoded the open states in an awk regex | derive the non-terminal states from `lib/board/states.tsv` |
+| test-mktemp-template-guard | #1220 | `tests/test-wrap-session.sh` line with an unguarded `mktemp` | add `|| exit 1` |
+| test-session-recall | #1219 (wrap rewrite) | `commands/wrap.md` lost the `session recall --tail` confirm step | restore the sentence |
+
+## Green run
+```
+Command: bash tests/run-all.sh --only <suite> --time   (one suite each)
+Exit: 0 for each
+Output:
+test-board-states                              ok (3s)
+test-mktemp-template-guard                     ok (13s)
+test-session-recall                            ok (4s)
+test-wrap-session                              ok (25s)
+run-all: all 1 suites passed, 0 skipped for missing tooling   (each run)
+
+Command: bash tests/run-all.sh --changed --time   (30 suites; run before the FEATURES.md regeneration)
+Exit: 1, one suite red: test-meta-docs-registry, "docs/reference/FEATURES.md is fresh"
+Output (slowest): 213s test-wrap-apply, 172s test-wrap-land, 56s test-gate-validate-round, 37s test-wrap-session
+run-all: FAILED -> test-meta-docs-registry
+
+Command: bash tests/run-all.sh --only test-meta-docs-registry --time   (after bash lib/registry/feature-registry.sh generate, committed)
+Exit: 0
+Output: test-meta-docs-registry                        ok (10s)
+Verdict: the 29 other suites of the --changed run passed; the one red was the registry pin, regenerated and green.
+```
+
+## Negative control
+Each break was made on the committed tree, the suite run, then restored with `git checkout -- <file>` (tree clean after).
+```
+Command: re-add the awk regex /^(queued|claimed|speccing|validated|executing|parked)$/ in lib/wrap/wrap-session.sh; run test-board-states
+Exit: 1
+Output: test-board-states                              FAIL (rc=1) (2s)
+        ! FAIL hardcoded vocabulary, derive it from states.tsv instead:
+
+Command: delete the --tail sentence from commands/wrap.md; run test-session-recall
+Exit: 1
+Output: test-session-recall                            FAIL (rc=1) (9s)
+        ! FAIL: test_readme_and_wrap_document_tail
+        | AssertionError: '--tail' not found in '---\ndescription: "The session-scoped landing step ...
+
+Command: drop the || exit 1 from the mktemp line in tests/test-wrap-session.sh; run test-mktemp-template-guard
+Exit: 1
+Output: test-mktemp-template-guard                     FAIL (rc=1) (14s)
+        !   FAIL violations:
+
+Command: bash bin/test-affected --list with only commands/wrap.md changed, before the guard line existed (master tree)
+Output: 22 suites listed (test-wrap-land, test-wrap-apply, ...); test-session-recall absent
+Command: same, after the guard line
+Output: tests/test-session-recall.sh  (references commands/wrap.md)
+
+Command: grep -l '^# always:' tests/test-*.sh | grep board-states   (header removed, then restored)
+Output: no match without the header; tests/test-board-states.sh with it
+Verdict: each fix is what turns its suite green; each re-break turns it red.
+```
+
+## Timeouts (measured, nothing loosened)
+
+Per-suite ceilings are `max(60, 2 x p95)` from `bin/test-affected.timeouts`: test-proof-negctl 60, test-wrap-ci 186, test-wrap-merge 250. Seconds alone with `run-all --only`, one suite at a time; load average in brackets.
+
+| Suite | Nightly 11-28 (1911dd2) | Nightly 11-29 (4421422) | Alone at 1911dd2 | Alone at 4421422 or later |
+|---|---|---|---|---|
+| test-proof-negctl | 48 | 60 (killed) | 28 [19] | 30 [100] |
+| test-wrap-ci | 83 | 187 (killed) | 62 [20] | 100, 110, 99 [18 to 84] |
+| test-wrap-merge | 111 | 254 (killed) | 79 [20] | 82 [30] |
+
+- test-wrap-ci: a real slowdown. Alone it is 57 s at 4aef0abf (#1219) and 105 s at 19cfc11f (#1220); with `_post_merge_sweep` returning at once it is 55 s. Cause: #1220 runs `wrap sweep --apply --worktrees` (a fetch plus a worktree and branch walk) after every merge and land, and this suite merges and lands many times. It is intended behaviour, so it is not changed here.
+- test-wrap-merge and test-proof-negctl: no code slowdown; their alone times match the baseline.
+- Host load: the summed suite time was 14634 s against 8403 s the night before (1.7x), and the suites that took 3 s or less took 1.7x longer too (180 s to 311 s over 154 suites), so most of the slowdown was the host. A Virtualization VM held about 290 percent CPU from 03:21 ICT through the whole window, and the load average now reads 11 to 100.
+
+## Not proven
+- The nightly itself was not re-run; the full run-all was not run.
+- test-wrap-ci stays near its 186 s ceiling under a four-wide run on a loaded host. Raising it, or cutting the post-merge sweep cost in the suite, is a separate decision.
