@@ -63,7 +63,8 @@ PAT_MERGED='--state merged|merged_?[Aa]t|--state[[:space:]]+"?[$]|branch[[:space
 # Skipped: tests, docs and data files, the shared files, comment-only statements, a find that prunes docs/specs.
 logical() {
   ( cd "$1" && find hooks lib bin -type f \
-      ! -path '*/tests/*' ! -name '*.md' ! -name '*.html' ! -name '*.tsv' ! -name '*.json' ! -name '*.py' \
+      ! -path '*/tests/*' ! -path '*/__pycache__/*' ! -path '*/.venv/*' \
+      ! -name '*.md' ! -name '*.html' ! -name '*.tsv' ! -name '*.json' ! -name '*.py' ! -name '*.pyc' ! -name '*.pyo' \
       ! -path lib/gate/branch-merged.sh ! -path lib/spec/spec-find.sh ! -path lib/spec/spec-active.sh \
       -print0 2>/dev/null | LC_ALL=C sort -z | LC_ALL=C PAT="$2" MARK="$3" MODE="$4" xargs -0 awk '
     function flush(   hit, has) {
@@ -131,7 +132,7 @@ spec-active-ok lib/spec/spec-next.sh 3"
 echo "=== the repository: no private copy, only the pinned markers ==="
 P="$(problems "$KIT_DIR")"
 eq "no unmarked hit, no marker without a reason, no dead marker" "$P" ""
-GOT="$(marked "$KIT_DIR" | sort | uniq -c | awk '{ print $2 " " $3 " " $1 }')"
+GOT="$(marked "$KIT_DIR" | LC_ALL=C sort | uniq -c | awk '{ print $2 " " $3 " " $1 }')"
 eq "the marked hits are exactly the pinned list" "$GOT" "$PINNED"
 
 echo "=== each migrated caller names the shared function ==="
@@ -179,6 +180,8 @@ find "$root/docs" -path "$root/docs/specs" -prune -o -print
 EOF
 echo 'ls docs/specs/SPEC-*.md' > "$FX/lib/x/tests/t.sh"        # a test file: ignored
 echo 'ls docs/specs/SPEC-*.md' > "$FX/lib/spec/spec-active.sh" # the shared file: ignored
+mkdir -p "$FX/lib/__pycache__"
+printf '\000--state merged\000merged_at\n' > "$FX/lib/__pycache__/compiled.pyc" # bytecode: ignored
 printf 'gh pr view 1 \\\n  --json state # merged-ok: the PR this script just merged, marker on the last line\n' > "$FX/lib/ok-marker.sh"
 echo 'gh pr view 1 --json state # merged-ok:' > "$FX/lib/no-reason.sh"
 echo 'x=1 # merged-ok: nothing here matches a pattern' > "$FX/lib/dead.sh"
