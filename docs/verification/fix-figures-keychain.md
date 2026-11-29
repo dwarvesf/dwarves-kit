@@ -13,7 +13,7 @@ Every browser start found in the repo:
 | Start | Keychain flags |
 |---|---|
 | `lib/system-design/shots.mjs` | missing before, added here |
-| `lib/proof-capture/bin/proof-capture` | already passed, asserted by its own suite |
+| `lib/proof-capture/bin/proof-capture` | already passed, asserted by its own suite. Its own discovery list has no Helium, so with no browser named it can pick Edge (with both flags); unchanged here |
 | `lib/ui-verify/run.mjs` (Playwright `chromium.launch`) | already passed by Playwright 1.65.1 default switches; read in the installed bundle, `ignoreDefaultArgs` not used |
 | late-helper wrapper in `tests/test-doc-figures.sh` | execs the browser with the argv `shots.mjs` built |
 
@@ -41,6 +41,15 @@ tiny-flow.png: PNG image data, 1876 x 376, 8-bit/color RGB, non-interlaced
 Verdict: PASS
 ```
 
+The browser pick, run alone on this host (the `browsers=` line and the loop taken from the test, no browser started):
+```
+Command: bash -c '<browsers= line and while loop from tests/test-doc-figures.sh>; echo "picked: $chrome"'
+Exit: 0
+Output:
+picked: /Applications/Helium.app/Contents/MacOS/Helium
+Verdict: PASS
+```
+
 ## Negative control
 Before the edit, a stub set as `CHROME` recorded this argv from the unchanged `shots.mjs` (neither flag):
 ```
@@ -49,7 +58,7 @@ Before the edit, a stub set as `CHROME` recorded this argv from the unchanged `s
 
 Flags removed:
 ```
-Command: bash lib/gate/negctl.sh "$PWD" "CHROME=/nonexistent bash tests/test-doc-figures.sh" "<delete the two flags from shots.mjs>"
+Command: bash lib/gate/negctl.sh "$PWD" "CHROME=/nonexistent bash tests/test-doc-figures.sh" "sed -i.bak \"s/ '--use-mock-keychain', '--password-store=basic',//\" lib/system-design/shots.mjs && rm lib/system-design/shots.mjs.bak"
 Exit: 1
 Output:
   FAIL shots.mjs starts the browser with --use-mock-keychain
@@ -60,7 +69,7 @@ Verdict: PASS (red under the mutation, green after restore)
 
 Helium entry removed from the list:
 ```
-Command: same, with the mutation "<delete the Helium line from shots.mjs>"
+Command: bash lib/gate/negctl.sh "$PWD" "CHROME=/nonexistent bash tests/test-doc-figures.sh" "sed -i.bak \"/Helium.app\\/Contents/d\" lib/system-design/shots.mjs && rm lib/system-design/shots.mjs.bak"
 Exit: 1
 Output:
   FAIL the shots.mjs browser list tries Helium before Edge
