@@ -1,4 +1,4 @@
-# Verification: master-green
+# Verification: ci-full-run-suites
 
 Clear the six failing test suites on master (run 46277116677) before the rename to devkit. `test-session-recall` is intentionally left alone (draft PR 1226 holds its fix).
 
