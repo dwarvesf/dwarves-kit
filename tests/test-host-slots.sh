@@ -105,6 +105,21 @@ else
   echo "  SKIP no DARWIN_USER_TEMP_DIR on this platform"
 fi
 
+echo "=== a racing mkdir -p failure still returns an existing slot dir ==="
+D7="$T/slots7"; BIN7="$T/bin7"; mkdir -p "$BIN7"
+REAL_MKDIR="$(command -v mkdir)"
+cat >"$BIN7/mkdir" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-p" ]; then
+  "$REAL_MKDIR" -p "\${@:2}"
+  exit 1
+fi
+exec "$REAL_MKDIR" "\$@"
+EOF
+chmod +x "$BIN7/mkdir"
+OUT7="$(PATH="$BIN7:$PATH" KIT_TEST_HOST_SLOTS=1 KIT_TEST_SLOT_DIR="$D7" bash -c '. "$1"; host_slot_acquire; [ -n "$HOST_SLOT_HELD" ] && echo held; host_slot_release' _ "$LIB")"
+assert "a racing mkdir -p does not skip the gate" "$([ "$OUT7" = held ] && echo 0 || echo 1)"
+
 echo ""
 echo "=== $PASS/$((PASS+FAIL)) passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

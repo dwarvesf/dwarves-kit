@@ -94,13 +94,20 @@ HOST_SLOT_HELD=""
 _hs_dir() {
   local d base
   if [ -n "${KIT_TEST_SLOT_DIR:-}" ]; then
-    mkdir -p "$KIT_TEST_SLOT_DIR" 2>/dev/null && printf '%s\n' "$KIT_TEST_SLOT_DIR"
-    return
+    # Check [ -d ] after mkdir -p so a concurrent mkdir -p EEXIST race (uutils) does not fail open.
+    if [ -d "$KIT_TEST_SLOT_DIR" ] || mkdir -p "$KIT_TEST_SLOT_DIR" 2>/dev/null || [ -d "$KIT_TEST_SLOT_DIR" ]; then
+      printf '%s\n' "$KIT_TEST_SLOT_DIR"
+      return 0
+    fi
+    return 1
   fi
   for base in "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" "${TMPDIR:-/tmp}"; do
     [ -n "$base" ] || continue
     d="${base%/}/dwarves-kit-test-slots"
-    mkdir -p "$d" 2>/dev/null && { printf '%s\n' "$d"; return 0; }
+    if [ -d "$d" ] || mkdir -p "$d" 2>/dev/null || [ -d "$d" ]; then
+      printf '%s\n' "$d"
+      return 0
+    fi
   done
   return 1
 }
