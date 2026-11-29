@@ -2,7 +2,8 @@
 # test-doc-figures.sh -- lib/system-design/doc-figures keeps docs/figures honest: check passes on the
 # committed state, and fails on an edited sheet with no re-render, a missing PNG, a manifest entry
 # with no sheet, and a doc reference to an unknown figure id. Every mutation runs on a temp copy.
-# render (browser needed) runs only when node and Chrome or Edge are present.
+# The browser start flags are checked with a stub browser (node only). render (browser needed) runs only
+# when node and a browser from the list in shots.mjs are present.
 #
 # Run: bash tests/test-doc-figures.sh
 
@@ -158,17 +159,40 @@ chk "an unknown verb is refused" "$([ $? -ne 0 ]; echo $?)"
 DOC_FIGURES_ROOT="$TMPD/none" bash "$DF" check >/dev/null 2>&1
 chk "check on a root with no model is refused" "$([ $? -ne 0 ]; echo $?)"
 
+echo "== browser pick and start flags (no real browser) =="
+SHOTS="$KIT_DIR/lib/system-design/shots.mjs"
+# The browser list lives in shots.mjs only. The render below reads it from there, so the two cannot drift.
+browsers=$(sed -n "/^const chrome = /,/\.find(/s/^ *'\(\/Applications\/[^']*\)',\$/\1/p" "$SHOTS")
+helium_at=$(printf '%s\n' "$browsers" | grep -n '/Helium$' | cut -d: -f1)
+edge_at=$(printf '%s\n' "$browsers" | grep -n '/Microsoft Edge$' | cut -d: -f1)
+chk "the shots.mjs browser list tries Helium before Edge" "$([ -n "$helium_at" ] && [ -n "$edge_at" ] && [ "$helium_at" -lt "$edge_at" ]; echo $?)"
+if ! command -v node >/dev/null 2>&1; then
+  echo "  SKIP node not installed"
+else
+  # The stub records its argv, then names a closed port, so shots.mjs gives up at once.
+  cat > "$TMPD/stub-browser" <<'STUBEOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$STUB_ARGV"
+echo 'ws://127.0.0.1:1/' >&2
+STUBEOF
+  chmod +x "$TMPD/stub-browser"
+  STUB_ARGV="$TMPD/stub-argv" CHROME="$TMPD/stub-browser" node "$SHOTS" "$TMPD/none.html" "$TMPD/stub-shots" >/dev/null 2>&1
+  for flag in --use-mock-keychain --password-store=basic; do
+    chk "shots.mjs starts the browser with $flag" "$(grep -qxF -- "$flag" "$TMPD/stub-argv"; echo $?)"
+  done
+fi
+
 echo "== render (browser needed) =="
 chrome=${CHROME:-}
 if [ -z "$chrome" ]; then
-  for c in "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"; do
+  while IFS= read -r c; do
     [ -x "$c" ] && { chrome=$c; break; }
-  done
+  done <<<"$browsers"
 fi
 if ! command -v node >/dev/null 2>&1; then
   echo "  SKIP node not installed"
 elif [ -z "$chrome" ] || [ ! -x "$chrome" ]; then
-  echo "  SKIP no Chrome or Edge found (set CHROME)"
+  echo "  SKIP no browser found (set CHROME)"
 elif ! curl -fsS -m 8 -o /dev/null https://cdnjs.cloudflare.com/ajax/libs/js-yaml/4.1.0/js-yaml.min.js 2>/dev/null; then
   echo "  SKIP no network (the page loads js-yaml from cdnjs)"
 else
