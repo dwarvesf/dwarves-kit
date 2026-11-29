@@ -1,6 +1,6 @@
 # Verification: ci-full-run-suites
 
-Clear the six failing test suites on master (run 46277116677) before the rename to devkit. `test-session-recall` is intentionally left alone (draft PR 1226 holds its fix).
+Clear the six failing test suites on master (run 46277116677) before the rename to devkit. After PR #1226 landed on master (`288053c6`), `origin/master` was merged into this branch and `tests/test-session-recall.sh` passes as well.
 
 ## Cause and fix
 
@@ -85,6 +85,14 @@ GNU: 946684800
 Verdict: PASS
 ```
 
+```text
+Command: bash tests/test-session-recall.sh (after merging origin/master 288053c6)
+Exit: 0
+Output:
+PASS: session-recall
+Verdict: PASS
+```
+
 ## Negative control
 
 Each fix was verified red on the unfixed code before the change and green after:
@@ -128,4 +136,3 @@ Each fix was verified red on the unfixed code before the change and green after:
 
 - `tests/test-wrap-sweep.sh`: not run locally (blocked by `branch-guard` PreToolUse hook because the test script contains `git push` calls against local bare fixtures; coordinator directed not to override or route around the hook). Verified via `bash -n`, direct `_sweep_lock_mtime` BSD/GNU-stat harness, and CI on the pushed PR branch.
 - Ubuntu 26.04 container: Docker/Colima is not running on this host, so Ubuntu-only failures were reproduced via local GNU tools (`gawk`, `mawk`, GNU-stat stub, racing `mkdir -p` stub) and left to GitHub Actions CI on the PR for final Ubuntu 26.04 confirmation.
-- `test-session-recall`: intentionally untouched (draft PR 1226 holds the fix for the owner).
