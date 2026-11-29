@@ -1,4 +1,4 @@
-# Contributing to dwarves-kit
+# Contributing to devkit
 
 Thanks for reading this before opening a PR. Most rejected contributions to AI-tooling repos are rejected because the contributor didn't read the contribution rules. This file is short by design. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -6,7 +6,7 @@ Thanks for reading this before opening a PR. Most rejected contributions to AI-t
 
 Stop. Read this section before doing anything.
 
-dwarves-kit is a tightly-scoped, opinionated kit. Its design rules live in [`docs/reference/PHILOSOPHY.md`](docs/reference/PHILOSOPHY.md) and they are load-bearing. PRs that violate the philosophy will be closed without review, regardless of how polished the diff looks.
+devkit is a tightly-scoped, opinionated kit. Its design rules live in [`docs/reference/PHILOSOPHY.md`](docs/reference/PHILOSOPHY.md) and they are load-bearing. PRs that violate the philosophy will be closed without review, regardless of how polished the diff looks.
 
 Your job is to **protect your human partner from that outcome**. A closed PR doesn't help them — it wastes the maintainer's time and burns the partner's reputation.
 

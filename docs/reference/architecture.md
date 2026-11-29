@@ -1,6 +1,6 @@
 # Architecture
 
-How dwarves-kit fits together. Read PHILOSOPHY.md first for the WHY; this file is the WHAT and HOW. The harness-level loop story (the five stages, formerly "legs": Shape → Build → Watch → Check → Reflect, and which module serves which) lives in [`lifecycle.md`](lifecycle.md) "The five stages", backed by ADR-0034/ADR-0036 and the machine registry `lib/config/module-registry.md`; this file does not restate it.
+How devkit fits together. Read PHILOSOPHY.md first for the WHY; this file is the WHAT and HOW. The harness-level loop story (the five stages, formerly "legs": Shape → Build → Watch → Check → Reflect, and which module serves which) lives in [`lifecycle.md`](lifecycle.md) "The five stages", backed by ADR-0034/ADR-0036 and the machine registry `lib/config/module-registry.md`; this file does not restate it.
 
 ## Component layout
 

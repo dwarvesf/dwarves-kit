@@ -4,7 +4,7 @@ The long-form picture of how one change moves through the kit and how the kit is
 
 ## The loop and the toolbox
 
-Agent workflows are shifting from `prompt -> output` to `goal -> loop -> evaluate -> improve -> result`. dwarves-kit is the **closed** kind of that loop: you set the goal and the gates up front, and agents iterate inside them until a read-only verifier passes, never grading their own homework.
+Agent workflows are shifting from `prompt -> output` to `goal -> loop -> evaluate -> improve -> result`. devkit is the **closed** kind of that loop: you set the goal and the gates up front, and agents iterate inside them until a read-only verifier passes, never grading their own homework.
 
 It ships as a **toolbox, not an appliance.** Every subsystem is a standalone shell command that already works on its own, `bash lib/board/board.sh --help`, and the same for `gate`/`stats`/`classify`/`spec`/`goal`/`session`/`precedent`/`intake`/`wrap` (for example `bin/precedent find "<query>"`). There is no `kit` uber-binary and no install step to just poke at it, and the same bash reads under pi, opencode, Claude Code, or a bare terminal. Wiring it into Claude Code (`bash install.sh`) adds an always-on safety spine and lets you `--with` exactly the modules you want and nothing else; [`install.md`](install.md) has the layers.
 
@@ -69,7 +69,7 @@ New here? Start with [`../QUICKSTART.md`](../QUICKSTART.md).
 
 An open loop (the agent roams free and judges its own output) is a fast slop machine unless your standard is airtight and your budget is unlimited. The kit takes the closed shape instead: a human designs the path once, agents iterate inside it. What makes the loop trustworthy is that the gates that block are mechanical (bash hooks, tests, read-only verifiers), never the agent grading its own homework. The remaining phase gates advise and route rather than block: detect, don't dictate.
 
-| Open loop | dwarves-kit (closed) |
+| Open loop | devkit (closed) |
 |-----------|----------------------|
 | agent plans its own route | the spec is the contract, written before any build (validated on the full lane) |
 | agent grades its own work | hard gates are mechanical: bash hooks, tests, read-only verifiers |

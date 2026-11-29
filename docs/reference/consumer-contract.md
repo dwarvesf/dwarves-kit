@@ -1,6 +1,6 @@
 # Consumer contract
 
-What a project or machine needs so an adopted repo works with the dwarves-kit. This is the
+What a project or machine needs so an adopted repo works with the devkit. This is the
 onboarding page, not a tutorial: read `AGENTS.md` (the operate-contract itself) and
 `WORKFLOW.md` (the lane x phase gate matrix) for how to work once adopted.
 

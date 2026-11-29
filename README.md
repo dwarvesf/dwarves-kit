@@ -1,11 +1,11 @@
-# dwarves-kit
+# devkit
 
 [![CI](https://github.com/dwarvesf/dwarves-kit/actions/workflows/test.yml/badge.svg)](https://github.com/dwarvesf/dwarves-kit/actions/workflows/test.yml)
 [![Version](https://img.shields.io/github/v/tag/dwarvesf/dwarves-kit?label=version)](https://github.com/dwarvesf/dwarves-kit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-blue)](https://code.claude.com)
 
-dwarves-kit adds a spec-driven workflow to Claude Code: you set the goal and the gates, and agents build and fix inside them.
+devkit adds a spec-driven workflow to Claude Code: you set the goal and the gates, and agents build and fix inside them.
 A read-only verifier decides when work is done, so no agent grades its own homework.
 Safety is mechanical: bash hooks block a force push, a secret read, or (in an adopted repo) a ship with no proof, and a fix loop stops after two tries and asks you.
 
@@ -58,7 +58,7 @@ This kit owns the first row; the other rows are the kits it hands off to. The de
 
 | Kit | Learner or plane | What it owns | The seam it fills |
 |---|---|---|---|
-| dwarves-kit | the process plane: the system changes | gates, ledgers, the landing step, `reflect`, and the understanding gate (the DEBT record, the nudge, `explain` and `quiz-gate` as entry points that gather the material) | none; it declares the seams the other two fill |
+| devkit | the process plane: the system changes | gates, ledgers, the landing step, `reflect`, and the understanding gate (the DEBT record, the nudge, `explain` and `quiz-gate` as entry points that gather the material) | none; it declares the seams the other two fill |
 | learning-kit | a human learning: paying an understanding debt, or studying outside material | the `understand` teacher, the `study` lane, the one concept ledger and its flush | `understand.teach`, `wrap.after` |
 | context-kit | the knowledge tree a human and an agent share | writing knowledge into the tree and the tree's page contract | `knowledge.root` |
 
