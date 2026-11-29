@@ -140,7 +140,7 @@ has "C1 TICKED" "$OUT" "TICKED 40-drag-by-labels: - [x] 40-drag-by-labels, PR #9
 eq "C1 line written" "$(grep -c -x -F -- '- [x] 40-drag-by-labels, PR #96, merged 0c471eb' "$RM")" 1
 eq "C1 one-line diff" "$(difflines)" 2
 has "C1 attempt committed" "$(status_of "$CS" 40-drag-by-labels)" "state=done winner=a1 ref=PR#96@0c471eb"
-eq "C1 mode kept" "$(stat -f %Lp "$RM" 2>/dev/null || stat -c %a "$RM")" 644
+eq "C1 mode kept" "$(stat -c %a "$RM" 2>/dev/null || stat -f %Lp "$RM" 2>/dev/null)" 644
 [ ! -e "$MDIR/.orchestrate/flip.lock" ] && [ -d "$MDIR/.orchestrate" ] && ok "C1 lock released, .orchestrate kept" || no "C1 lock state"
 eq "C47 one gh call" "$(wc -l < "$WK/gh.log" | tr -d ' ')" 1
 has "C47 gh argv" "$(cat "$WK/gh.log")" "argv=pr view 96 --json state,mergeCommit,baseRefName,headRefName,url cwd=$WK/code prompt=1 stdin_tty=no"
