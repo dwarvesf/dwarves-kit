@@ -45,13 +45,23 @@ end_case() {
 skip_case() { NSKIP=$((NSKIP + 1)); echo "SKIP $1 $2"; }
 
 # ---- running the tool ---------------------------------------------------------------------------
+# Reset signals the parent runner may have ignored (e.g. SIGPIPE in CI runners, SIGHUP under nohup):
+# POSIX forbids a non-interactive shell from trapping an inherited SIG_IGN, which masks signal tests.
+UNIGNORE_CMD=()
+if _pc_perl=$(command -v perl 2>/dev/null); then
+  UNIGNORE_CMD=("$_pc_perl" -e '$SIG{$_}="DEFAULT" for qw(HUP INT QUIT PIPE ALRM TERM USR1 USR2); exec @ARGV' --)
+elif _pc_py=$(command -v python3 2>/dev/null); then
+  UNIGNORE_CMD=("$_pc_py" -c 'import os,signal,sys; [signal.signal(getattr(signal,"SIG"+s),signal.SIG_DFL) for s in ("HUP","INT","QUIT","PIPE","ALRM","TERM","USR1","USR2")]; os.execv(sys.argv[1],sys.argv[1:])')
+fi
+unset _pc_perl _pc_py
+
 # start_tool <args...>: runs the entry in its own process group (job control on, so INT and TERM reach it),
 # stdin from /dev/null, output in $OUTF and $ERRF. RUN_PATH, when set (even empty), is the PATH it gets.
 start_tool() {
   : >"$OUTF"; : >"$ERRF"
   {
     set -m
-    PATH="${RUN_PATH-$PATH}" "$BASH" "${ENTRY_USE:-$ENTRY}" "$@" </dev/null >"$OUTF" 2>"$ERRF" &
+    PATH="${RUN_PATH-$PATH}" "${UNIGNORE_CMD[@]+"${UNIGNORE_CMD[@]}"}" "$BASH" "${ENTRY_USE:-$ENTRY}" "$@" </dev/null >"$OUTF" 2>"$ERRF" &
     TOOL_PID=$!
     set +m
   } 2>/dev/null
@@ -1125,7 +1135,7 @@ case_17() {
   : >"$OUTF"
   {
     set -m
-    ( "$BASH" "$ENTRY" run page "$EXAMPLES/hello.html" "$d/p.png" --deadline 2 </dev/null 2>&1 >"$OUTF" | true
+    ( "${UNIGNORE_CMD[@]+"${UNIGNORE_CMD[@]}"}" "$BASH" "$ENTRY" run page "$EXAMPLES/hello.html" "$d/p.png" --deadline 2 </dev/null 2>&1 >"$OUTF" | true
       echo "${PIPESTATUS[0]}" >"$d/rc" ) &
     TOOL_PID=$!
     set +m

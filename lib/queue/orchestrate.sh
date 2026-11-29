@@ -412,7 +412,8 @@ _subgoals() {
 }
 
 # Next unchecked sub-goal as "id<TAB>policy", or empty.
-_next() { _subgoals "$1" | awk -F'\t' '$3==0 {print $1"\t"$2; exit}'; }
+# Drain stdin instead of exiting early so _subgoals's printf does not hit EPIPE when SIGPIPE is ignored.
+_next() { _subgoals "$1" | awk -F'\t' '!found && $3==0 {print $1"\t"$2; found=1}'; }
 
 # Wavefront ready set: every sub-goal that is unchecked AND has no blocking
 # deps, in ROADMAP order, as "id<TAB>policy" (the _subgoals shape minus the checked column).
