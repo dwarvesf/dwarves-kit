@@ -503,6 +503,30 @@ chk "no-fetch dry run writes no FETCH_HEAD" "$([ ! -e "$L_REPO/.git/FETCH_HEAD" 
 "$WRAP" sweep --apply --no-fetch "$L_REPO" >/dev/null 2>&1; rc=$?
 chk "no-fetch with --apply is refused (exit 1)" "$([ "$rc" -eq 1 ]; echo $?)"
 
+# 6) Regression: GNU stat where `stat -f` is --file-system (prints multi-line info, exits 1)
+GNU_STAT_BIN="$TMPD/gnu-stat-bin"; mkdir -p "$GNU_STAT_BIN"
+REAL_STAT="$(command -v stat)"
+cat > "$GNU_STAT_BIN/stat" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-f" ]; then
+  printf '  File: "%s"\n    ID: 0 Namelen: 255 Type: ext2/ext3\n' "\${3:-}"
+  exit 1
+fi
+if [ "\${1:-}" = "-c" ] && [ "\${2:-}" = "%Y" ]; then
+  echo 946684800
+  exit 0
+fi
+exec "$REAL_STAT" "\$@"
+EOF
+chmod +x "$GNU_STAT_BIN/stat"
+rm -rf "$L_DIR"; mkdir -p "$L_DIR"
+SW_GNU_STAT="$TMPD/sweep-gnu-stat.json"
+PATH="$GNU_STAT_BIN:$PATH" "$WRAP" sweep --json "$L_REPO" > "$SW_GNU_STAT" 2>"$TMPD/sweep-gnu-stat.err"; rc=$?
+chk "gnu-stat old pidless lock is reclaimed (exit 0)" "$rc"
+chk "gnu-stat old pidless lock reclaim logs stale message and runs repo" \
+  "$(grep -q 'reclaimed stale lock (no live pid' "$TMPD/sweep-gnu-stat.err" && jq -e '.repos[0].skipped == null' "$SW_GNU_STAT" >/dev/null 2>&1; echo $?)"
+rm -rf "$L_DIR"
+
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-sweep: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
 echo "test-wrap-sweep: all $PASS passed"

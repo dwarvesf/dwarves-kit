@@ -99,7 +99,12 @@ _sweep_discover_repos() {
 }
 
 _sweep_lock_mtime() {
-  stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || true
+  # GNU stat first: on Linux `stat -f` means --file-system and prints multi-line output.
+  local m
+  m="$(stat -c %Y "$1" 2>/dev/null || true)"
+  case "$m" in ''|*[!0-9]*) m="$(stat -f %m "$1" 2>/dev/null || true)" ;; esac
+  case "$m" in ''|*[!0-9]*) return 0 ;; esac
+  printf '%s\n' "$m"
 }
 
 _sweep_lock_alive() {
