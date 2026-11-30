@@ -309,6 +309,196 @@ eq "T10 5 extra reserves add only 5 live lines (56 total)" "$LINES10B" "56"
 DUP10="$(grep -v '| RESERVE |' "$RES" | sort | uniq -d | wc -l | tr -d ' ')"
 eq "T10 zero duplicate permanent lines" "$DUP10" "0"
 
+# Helper: run a command with a wall-clock timeout in seconds, writing stdout to $2.
+# Prints elapsed seconds on stdout; sets TIMED_OUT=1 if killed, RC to exit status.
+run_timed() {
+  local limit="$1" out="$2"; shift 2
+  local t0 pid ticks=0
+  TIMED_OUT=0; RC=0
+  t0="$(date -u +%s)"
+  "$@" > "$out" 2>/dev/null &
+  pid="$!"
+  while [ "$ticks" -lt $((limit * 10)) ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.1
+    ticks=$((ticks + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    TIMED_OUT=1
+    kill "$pid" 2>/dev/null || true
+    sleep 0.1
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null; RC=$?
+  ELAPSED=$(( $(date -u +%s) - t0 ))
+}
+
+# ============================================================
+echo "=== T11: foreign expired line kept while dir exists; own expired realized promoted ==="
+# ============================================================
+RA="$(mk_repo 005 t11/a)"; RB="$(mk_repo 005 t11/b)"; RC_REPO="$(mk_repo 005 t11/c)"
+RES="$SANDBOX/t11.log"
+KEY_A="$(key "$RA")"; KEY_B="$(key "$RB")"; KEY_C="$(key "$RC_REPO")"
+# Remove repo C's directory so only repo B still exists on disk.
+rm -rf "$RC_REPO"
+{
+  printf '1970-01-01T00:00:00Z | RESERVE | num=006 repo=%s\n' "$KEY_B"
+  printf '1970-01-01T00:00:00Z | RESERVE | num=007 repo=%s\n' "$KEY_C"
+  printf '1970-01-01T00:00:00Z | RESERVE | num=008 repo=%s\n' "$KEY_A"
+} > "$RES"
+# Repo A realizes its own expired 008 before reserving.
+: > "$RA/docs/specs/SPEC-008-a.md"
+N11A="$(sn_run "$RA" "$RES" reserve 2>/dev/null)"
+eq "T11 repo A reserve succeeds after own realized expired 008" "$N11A" "009"
+eq "T11 foreign expired line for existing dir B is preserved" "$(count "num=006 repo=${KEY_B}$" "$RES")" "1"
+eq "T11 foreign expired line for deleted dir C is pruned" "$(count "num=007 repo=${KEY_C}$" "$RES")" "0"
+# Delete repo A's 008 file: it must have been promoted to SPENT, not dropped as expired.
+rm -f "$RA/docs/specs/SPEC-008-a.md"
+CHK11A="$(sn_run "$RA" "$RES" check 008 2>&1; echo "rc=$?")"
+expect "T11 own expired realized 008 stays TAKEN after file deletion" "rc=1" "$CHK11A"
+eq "T11 own expired realized 008 promoted to SPENT" "$(count "| SPENT | spec=008 repo=${KEY_A}$" "$RES")" "1"
+# Now repo B realizes its preserved expired 006 and reserves: 006 promotes to SPENT.
+: > "$RB/docs/specs/SPEC-006-b.md"
+N11B="$(sn_run "$RB" "$RES" reserve 2>/dev/null)"
+eq "T11 repo B reserve advances past realized 006" "$N11B" "007"
+rm -f "$RB/docs/specs/SPEC-006-b.md"
+CHK11B="$(sn_run "$RB" "$RES" check 006 2>&1; echo "rc=$?")"
+expect "T11 repo B preserved expired claim became permanent SPENT" "rc=1" "$CHK11B"
+
+# ============================================================
+echo "=== T12: promotion dedupe (anchored) and 5,000 SPENT scale + 4 concurrent workers ==="
+# ============================================================
+RA="$(mk_repo 005 t12/app)"; RB="$(mk_repo 005 t12/app-extra)"; RES="$SANDBOX/t12a.log"
+KEY_A="$(key "$RA")"; KEY_B="$(key "$RB")"
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+{
+  printf '%s | SPENT | spec=006 repo=%s\n' "$NOW_ISO" "$KEY_A"
+  printf '%s | RESERVE | num=006 repo=%s\n' "$NOW_ISO" "$KEY_A"
+  printf '%s | RESERVE | num=007 repo=%s\n' "$NOW_ISO" "$KEY_A"
+  printf '%s | RESERVE | num=007 repo=%s\n' "$NOW_ISO" "$KEY_A"
+  printf '%s | SPENT | spec=008 repo=%s\n' "$NOW_ISO" "$KEY_B"
+  printf '%s | RESERVE | num=008 repo=%s\n' "$NOW_ISO" "$KEY_A"
+} > "$RES"
+: > "$RA/docs/specs/SPEC-006-dup.md"
+: > "$RA/docs/specs/SPEC-007-dup.md"
+: > "$RA/docs/specs/SPEC-008-prefix.md"
+N12A="$(sn_run "$RA" "$RES" reserve 2>/dev/null)"
+eq "T12a reserve advances to 009" "$N12A" "009"
+eq "T12a existing SPENT 006 not duplicated on promotion" "$(count "| SPENT | spec=006 repo=${KEY_A}$" "$RES")" "1"
+eq "T12a duplicate RESERVE 007 promoted once" "$(count "| SPENT | spec=007 repo=${KEY_A}$" "$RES")" "1"
+eq "T12a sibling app-extra SPENT 008 does not block app SPENT 008 (anchored)" "$(count "| SPENT | spec=008 repo=${KEY_A}$" "$RES")" "1"
+eq "T12a sibling app-extra SPENT 008 stays intact" "$(count "| SPENT | spec=008 repo=${KEY_B}$" "$RES")" "1"
+
+# Scale: 5,000 SPENT records of own repo -> 1 reserve <= 15s, then 4 concurrent workers all succeed.
+R5K="$(mk_repo 005 t12/scale)"; RES5K="$SANDBOX/t12-5k.log"
+KEY5K="$(key "$R5K")"
+awk -v r="$KEY5K" 'BEGIN{for(i=1;i<=5000;i++) printf "2026-01-01T00:00:00Z | SPENT | spec=%03d repo=%s\n", i, r}' > "$RES5K"
+OUT5K="$SANDBOX/t12-5k.out"
+run_timed 16 "$OUT5K" env SPEC_RESERVE_FILE="$RES5K" "$RUN_BASH" -c 'cd "$1" && exec "$2" "$3" reserve' _ "$R5K" "$RUN_BASH" "$SN"
+N5K="$(cat "$OUT5K" 2>/dev/null)"
+if [ "$TIMED_OUT" -eq 0 ] && [ "$ELAPSED" -le 15 ]; then
+  ok "T12b single reserve with 5,000 SPENT completed in ${ELAPSED}s (<= 15s)"
+else
+  bad "T12b single reserve with 5,000 SPENT too slow or timed out (${ELAPSED}s, timed_out=$TIMED_OUT)"
+fi
+eq "T12b single reserve with 5,000 SPENT returns 5001" "$N5K" "5001"
+rm -rf "$RES5K.lock" 2>/dev/null || true
+
+ACC5K="$SANDBOX/t12-5k.acc"; : > "$ACC5K"
+PIDS=()
+for _ in 1 2 3 4; do
+  (cd "$R5K" && SPEC_RESERVE_FILE="$RES5K" "$RUN_BASH" "$SN" reserve >> "$ACC5K" 2>/dev/null) &
+  PIDS+=("$!")
+done
+TICKS=0
+while [ "$TICKS" -lt 300 ]; do
+  ALIVE=0
+  for p in "${PIDS[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then ALIVE=1; break; fi
+  done
+  [ "$ALIVE" -eq 0 ] && break
+  sleep 0.1
+  TICKS=$((TICKS + 1))
+done
+for p in "${PIDS[@]}"; do
+  if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null || true; fi
+  wait "$p" 2>/dev/null || true
+done
+T12_TOTAL="$(grep -c . "$ACC5K" 2>/dev/null | tr -d ' ')"
+T12_DISTINCT="$(sort -u "$ACC5K" 2>/dev/null | grep -c . | tr -d ' ')"
+eq "T12b 4 concurrent workers on 5,000 SPENT all got a number" "${T12_TOTAL:-0}" "4"
+eq "T12b 4 concurrent numbers are all distinct" "${T12_DISTINCT:-0}" "4"
+eq "T12b lock released after 4 workers" "$([ -d "$RES5K.lock" ] && echo held || echo free)" "free"
+
+# ============================================================
+echo "=== T13: check 50 times against 5,000 numbers (no broken-pipe false free) ==="
+# ============================================================
+T13_TAKEN=0
+for _ in $(seq 1 50); do
+  CHK13="$(sn_run "$R5K" "$RES5K" check 001 2>&1; echo "rc=$?")"
+  case "$CHK13" in *TAKEN*rc=1*) T13_TAKEN=$((T13_TAKEN + 1)) ;; esac
+done
+eq "T13 check 001 is TAKEN all 50 times with 5,000 numbers" "$T13_TAKEN" "50"
+CHK13_END="$(sn_run "$R5K" "$RES5K" check 5000 2>&1; echo "rc=$?")"
+expect "T13 check 5000 is TAKEN" "rc=1" "$CHK13_END"
+CHK13_FREE="$(sn_run "$R5K" "$RES5K" check 9999 2>&1; echo "rc=$?")"
+expect "T13 check 9999 is free" "rc=0" "$CHK13_FREE"
+
+# ============================================================
+echo "=== T14: recovery guidance for a burnt spent number ==="
+# ============================================================
+R="$(mk_repo 005 t14)"; RES="$SANDBOX/t14.log"; KEY14="$(key "$R")"
+sn_run "$R" "$RES" reserve >/dev/null 2>&1
+: > "$R/docs/specs/SPEC-006-burnt.md"
+sn_run "$R" "$RES" reserve >/dev/null 2>&1
+rm -f "$R/docs/specs/SPEC-006-burnt.md"
+HDR14="$(sed -n '1,25p' "$SN")"
+expect "T14 usage header names SPENT reclaim line" "| SPENT |" "$HDR14"
+expect "T14 usage header names spec-reservations.log" "spec-reservations.log" "$HDR14"
+MSG14="$(sn_run "$R" "$RES" check 006 2>&1 | grep -v '^spec-next: open PR heads not scanned')"
+expect "T14 check spent message names the exact SPENT line to delete" "| SPENT | spec=006 repo=${KEY14}" "$MSG14"
+expect "T14 check spent message names the ledger file path" "$RES" "$MSG14"
+# Following the message (deleting that line) frees 006 again.
+grep -Fv "| SPENT | spec=006 repo=${KEY14}" "$RES" > "$RES.reclaimed"
+mv "$RES.reclaimed" "$RES"
+CHK14_AFTER="$(sn_run "$R" "$RES" check 006 2>&1; echo "rc=$?")"
+expect "T14 deleting the named SPENT line frees 006" "rc=0" "$CHK14_AFTER"
+MEGA14="$(sed -n '535,550p' "$KIT_DIR/commands/mega.md")"
+expect "T14 commands/mega.md documents permanent SPENT behavior" "SPENT" "$MEGA14"
+expect "T14 commands/mega.md documents reclaiming from spec-reservations.log" "spec-reservations.log" "$MEGA14"
+
+# ============================================================
+echo "=== T15: unterminated last ledger line (read loops and append newline) ==="
+# ============================================================
+R="$(mk_repo 005 t15a)"; RES="$SANDBOX/t15a.log"; KEY15A="$(key "$R")"
+printf '2026-01-01T00:00:00Z | SPENT | spec=006 repo=%s' "$KEY15A" > "$RES"
+CHK15A="$(sn_run "$R" "$RES" check 006 2>&1; echo "rc=$?")"
+expect "T15a check sees unterminated trailing SPENT 006" "rc=1" "$CHK15A"
+NEXT15A="$(sn_run "$R" "$RES" next 2>/dev/null)"
+eq "T15a next sees unterminated trailing SPENT 006" "$NEXT15A" "007"
+N15A="$(sn_run "$R" "$RES" reserve 2>/dev/null)"
+eq "T15a reserve after unterminated SPENT returns 007" "$N15A" "007"
+eq "T15a ledger has 2 separate lines after append" "$(wc -l < "$RES" | tr -d ' ')" "2"
+eq "T15a prior SPENT 006 line stays intact on its own line" "$(count "| SPENT | spec=006 repo=${KEY15A}$" "$RES")" "1"
+eq "T15a new RESERVE 007 starts on its own line" "$(count "| RESERVE | num=007 repo=${KEY15A}$" "$RES")" "1"
+CHK15A2="$(sn_run "$R" "$RES" check 006 2>&1; echo "rc=$?")"
+expect "T15a SPENT 006 still TAKEN after reserve" "rc=1" "$CHK15A2"
+
+R2="$(mk_repo 005 t15b)"; RES2="$SANDBOX/t15b.log"; KEY15B="$(key "$R2")"
+NOW_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+printf '%s | RESERVE | num=006 repo=%s' "$NOW_ISO" "$KEY15B" > "$RES2"
+CHK15B="$(sn_run "$R2" "$RES2" check 006 2>&1; echo "rc=$?")"
+expect "T15b check sees unterminated trailing live RESERVE 006" "rc=1" "$CHK15B"
+NEXT15B="$(sn_run "$R2" "$RES2" next 2>/dev/null)"
+eq "T15b next sees unterminated trailing live RESERVE 006" "$NEXT15B" "007"
+: > "$R2/docs/specs/SPEC-006-unterm.md"
+N15B="$(sn_run "$R2" "$RES2" reserve 2>/dev/null)"
+eq "T15b reserve promotes unterminated realized 006 and returns 007" "$N15B" "007"
+rm -f "$R2/docs/specs/SPEC-006-unterm.md"
+CHK15B2="$(sn_run "$R2" "$RES2" check 006 2>&1; echo "rc=$?")"
+expect "T15b promoted 006 from unterminated line stays TAKEN" "rc=1" "$CHK15B2"
+eq "T15b ledger has 2 clean lines after promotion and append" "$(wc -l < "$RES2" | tr -d ' ')" "2"
+
 echo ""
 echo "=== Results ==="
 echo -e "Passed: ${GREEN}$PASS${NC} / $TOTAL"
