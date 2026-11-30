@@ -23,10 +23,7 @@
 # attempt to commit wins, every later one reports the winner and is recorded
 # `superseded`. That is what makes a resume and a replacement safe to race.
 #
-# Concurrency: ONLY the lead session calls this script, and it calls sequentially.
-# A dispatched worker never touches the store. That is what makes the plain
-# load-check-save safe with no lock; a worker writing its own result directly
-# would race two interleaved saves and defeat the whole point.
+# Concurrency: writing verbs serialize per task on <task>.lock via goal_lock; reads take none.
 #
 # Store: $(git rev-parse --git-common-dir)/kit-attempts/<task>.task -- the same
 # .git-backed convention goal-registry.sh uses, so a lead reads both in one
@@ -45,6 +42,7 @@
 #   dir                                       print the resolved store root
 
 set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/goal-lock.sh"
 
 # The grace window a disconnected attempt gets before it may be declared lost.
 # One default, one flag (--grace), never a constant repeated at a call site.
@@ -75,7 +73,7 @@ disconnected>lost
 disconnected>superseded'
 
 _legal() {  # <table> <from> <to>
-  printf '%s\n' "$1" | grep -qx "$2>$3"
+  case $'\n'"$1"$'\n' in *$'\n'"$2>$3"$'\n'*) return 0;; *) return 1;; esac
 }
 
 _task_goto() {  # <to> -- mutates T_STATE, refuses an illegal move
@@ -126,6 +124,7 @@ _check_id() {  # <id> <what>
   esac
   return 0
 }
+_lock_task() { local d; _check_id "$1" "task id" || return $?; d="$(registry_dir)" || return $?; goal_lock "$d/$1.lock"; }
 
 _field() {  # <pipe-record> <n>
   printf '%s\n' "$1" | cut -d'|' -f"$2"
@@ -214,6 +213,7 @@ as_dispatch() {  # <task> <worker> [attempt-id]
   [ -n "$task" ] && [ -n "$worker" ] || { echo "usage: attempt-state dispatch <task> <worker> [attempt-id]" >&2; return 64; }
   _check_id "$task" "task id" || return $?
   _check_id "$worker" "worker id" || return $?
+  _lock_task "$task" || return $?
   _load "$task" || true
   if _excluded "$worker"; then
     echo "REFUSED: worker '$worker' is excluded from task '$task' (a prior attempt was lost on it)" >&2
@@ -244,6 +244,7 @@ as_mark_disconnected() {  # <task> [attempt] [--grace N]
   done
   [ -n "$task" ] || { echo "usage: attempt-state mark-disconnected <task> [attempt] [--grace N]" >&2; return 64; }
   case "$grace" in ''|*[!0-9]*) echo "attempt-state: --grace wants whole seconds, got '$grace'" >&2; return 64;; esac
+  _lock_task "$task" || return $?
   _load "$task" || { echo "attempt-state: unknown task '$task'" >&2; return 1; }
   _target "$task" "$aid" || return 1
   local until; until="$(_field "${ATTEMPTS[$IDX]}" 4)"
@@ -262,6 +263,7 @@ as_mark_disconnected() {  # <task> [attempt] [--grace N]
 as_resume() {  # <task> [attempt]
   local task="${1:-}" aid="${2:-}"
   [ -n "$task" ] || { echo "usage: attempt-state resume <task> [attempt]" >&2; return 64; }
+  _lock_task "$task" || return $?
   _load "$task" || { echo "attempt-state: unknown task '$task'" >&2; return 1; }
   _target "$task" "$aid" || return 1
   _attempt_goto "$IDX" running || return 1
@@ -274,6 +276,7 @@ as_resume() {  # <task> [attempt]
 as_lose_attempt() {  # <task> [attempt]
   local task="${1:-}" aid="${2:-}"
   [ -n "$task" ] || { echo "usage: attempt-state lose-attempt <task> [attempt]" >&2; return 64; }
+  _lock_task "$task" || return $?
   _load "$task" || { echo "attempt-state: unknown task '$task'" >&2; return 1; }
   _target "$task" "$aid" || return 1
   local state until now
@@ -299,6 +302,7 @@ as_lose_attempt() {  # <task> [attempt]
 as_commit_result() {  # <task> <attempt> <result-ref>
   local task="${1:-}" aid="${2:-}" ref="${3:-}"
   [ -n "$task" ] && [ -n "$aid" ] || { echo "usage: attempt-state commit-result <task> <attempt> <result-ref>" >&2; return 64; }
+  _lock_task "$task" || return $?
   _load "$task" || { echo "attempt-state: unknown task '$task'" >&2; return 1; }
   local idx; idx="$(_index_of "$aid")"
   [ -n "$idx" ] || { echo "attempt-state: unknown attempt '$aid' on task '$task'" >&2; return 1; }
@@ -333,6 +337,7 @@ as_abandon() {  # <task> <reason>
   local task="${1:-}"; shift 2>/dev/null || true
   local reason="$*"
   [ -n "$task" ] && [ -n "$reason" ] || { echo "usage: attempt-state abandon <task> <reason>" >&2; return 64; }
+  _lock_task "$task" || return $?
   _load "$task" || { echo "attempt-state: unknown task '$task'" >&2; return 1; }
   _task_goto lost || return 1
   # Resolve any live attempt in the same write, or the record reads task=lost
@@ -381,6 +386,7 @@ as_release() {  # <task>
   local task="${1:-}"
   [ -n "$task" ] || { echo "usage: attempt-state release <task>" >&2; return 64; }
   _check_id "$task" "task id" || return $?
+  _lock_task "$task" || return $?
   rm -f "$(registry_dir)/$task.task"
   echo "RELEASED $task"
 }

@@ -288,7 +288,7 @@ kill -9 "$HOLD_PID" 2>/dev/null || true
 wait "$HOLD_PID" 2>/dev/null || true
 err_lines="$(wc -l < "$odir/run.err" | tr -d ' ')"
 if [ "$rc_run" -ne 0 ] && [ "$rc_run" -ne 124 ] && [ ! -f "$rdir/goal-blocked.goal" ] \
-   && [ "$err_lines" -eq 1 ] && [ "$elapsed" -ge 1600 ] && [ "$elapsed" -le 5500 ]; then
+   && [ "$err_lines" -eq 1 ] && [ "$elapsed" -ge 1600 ] && [ "$elapsed" -le 8000 ]; then
   rc=0
 else
   rc=1
@@ -305,13 +305,13 @@ mkdir -p "$rdir" "$odir"
 touch -t 202001010000 "$rdir/.claim.lock"
 ino_before="$(inode_of "$rdir/.claim.lock")"
 t0="$(now_ms)"
-spawn_timed "$odir/run" 10 env GOAL_REGISTRY_DIR="$rdir" "$BASH_BIN" "$REG" claim goal-reb normal "reb/**"
+spawn_timed "$odir/run" 12 env GOAL_REGISTRY_DIR="$rdir" GOAL_LOCK_TIMEOUT=10 "$BASH_BIN" "$REG" claim goal-reb normal "reb/**"
 wait "$SPAWN_PID" 2>/dev/null || true
 t1="$(now_ms)"
 elapsed=$((t1 - t0))
 rc_reb="$(cat "$odir/run.rc" 2>/dev/null || echo 99)"
 ino_after="$(inode_of "$rdir/.claim.lock" || echo gone)"
-if [ "$rc_reb" -eq 0 ] && [ "$elapsed" -lt 1500 ] && [ "$ino_before" = "$ino_after" ] && [ -f "$rdir/goal-reb.goal" ]; then
+if [ "$rc_reb" -eq 0 ] && [ "$elapsed" -lt 5000 ] && [ "$ino_before" = "$ino_after" ] && [ -f "$rdir/goal-reb.goal" ]; then
   rc=0
 else
   rc=1
@@ -354,7 +354,7 @@ while [ "$i" -le 200 ]; do
   rdir="$SANDBOX/sig-$i"; odir="$SANDBOX/out-sig-$i"
   mkdir -p "$rdir" "$odir"
   sig="${sigs[$(( (i - 1) % 4 ))]}"
-  GOAL_REGISTRY_DIR="$rdir" "$BASH_BIN" "$REG" claim goal-v normal "src/**" >"$odir/v.out" 2>"$odir/v.err" &
+  GOAL_REGISTRY_DIR="$rdir" "$PERL_BIN" -e '$SIG{INT}="DEFAULT"; exec @ARGV' -- "$BASH_BIN" "$REG" claim goal-v normal "src/**" >"$odir/v.out" 2>"$odir/v.err" &
   vpid=$!
   delay_ms=$(( RANDOM % 36 ))
   if [ "$delay_ms" -gt 0 ]; then

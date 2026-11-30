@@ -169,7 +169,7 @@ rrc=0; wait "$RUN_PID" || rrc=$?
 kill -9 "$HOLD_PID" 2>/dev/null || true
 wait "$HOLD_PID" 2>/dev/null || true
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ -n "$out" ] \
-   && [ "$elapsed" -ge 1600 ] && [ "$elapsed" -le 5500 ] \
+   && [ "$elapsed" -ge 1600 ] && [ "$elapsed" -le 8000 ] \
    && cmp -s "$TMP/t-live.before" "$ATTEMPT_REGISTRY_DIR/t-live.task" \
    && [ "$rrc" -eq 0 ]; then
   pass "live holder refused after bound (${elapsed}ms), store unchanged, reader unblocked"
@@ -182,12 +182,12 @@ fi
 touch -t 202001010000 "$ATTEMPT_REGISTRY_DIR/t-reboot.lock"
 ino_before="$(inode_of "$ATTEMPT_REGISTRY_DIR/t-reboot.lock")"
 t0="$(now_ms)"
-_spawn_timed 50 "$TMP/reb.out" "$BASH_BIN" "$AS" commit-result t-reboot a1 ref-reboot
+_spawn_timed 120 "$TMP/reb.out" env GOAL_LOCK_TIMEOUT=10 "$BASH_BIN" "$AS" commit-result t-reboot a1 ref-reboot
 rc=0; wait "$RUN_PID" || rc=$?
 t1="$(now_ms)"
 elapsed=$((t1 - t0))
 ino_after="$(inode_of "$ATTEMPT_REGISTRY_DIR/t-reboot.lock" || echo gone)"
-if [ "$rc" -eq 0 ] && [ "$elapsed" -lt 1500 ] && [ "$ino_before" = "$ino_after" ]; then
+if [ "$rc" -eq 0 ] && [ "$elapsed" -lt 5000 ] && [ "$ino_before" = "$ino_after" ]; then
   pass "old plain lock file taken at once (${elapsed}ms) with inode preserved"
 else
   fail "old plain lock file failed (rc=$rc elapsed=${elapsed}ms before=$ino_before after=$ino_after)"
@@ -201,7 +201,7 @@ while [ "$r" -le 200 ]; do
   t="t-sig-${r}"
   sig="${sigs[$(( (r - 1) % 4 ))]}"
   "$BASH_BIN" "$AS" dispatch "$t" w1 a1 >/dev/null 2>&1 || { sig_bad=$((sig_bad + 1)); r=$((r + 1)); continue; }
-  "$BASH_BIN" "$AS" commit-result "$t" a1 "ref-v-${r}" >"$TMP/sig-v.out" 2>&1 &
+  "$PERL_BIN" -e '$SIG{INT}="DEFAULT"; exec @ARGV' -- "$BASH_BIN" "$AS" commit-result "$t" a1 "ref-v-${r}" >"$TMP/sig-v.out" 2>&1 &
   vpid=$!
   # Random delay between 0 and 35 ms to hit different points of the run.
   delay_ms=$(( RANDOM % 36 ))

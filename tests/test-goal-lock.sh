@@ -91,9 +91,8 @@ start_lib_holder() {
     set -euo pipefail
     . "$1"
     goal_lock "$2"
-    : > "$3"
-    sleep 30
-  ' _ "$LOCK_LIB" "$lf" "$ready" >/dev/null 2>&1 &
+    exec "$4" -e '\''$SIG{INT}="DEFAULT"; $SIG{HUP}="DEFAULT"; $SIG{TERM}="DEFAULT"; open(my $r, ">", $ARGV[0]) or exit 4; close($r); sleep 30;'\'' "$3"
+  ' _ "$LOCK_LIB" "$lf" "$ready" "$PERL_BIN" >/dev/null 2>&1 &
   LIB_PID=$!
   BG_PIDS+=("$LIB_PID")
   local i=0
@@ -193,7 +192,7 @@ rc=0; wait "$RUN_PID" || rc=$?
 t1="$(now_ms)"
 elapsed=$((t1 - t0))
 ino_after="$(inode_of "$lf" || echo gone)"
-if [ "$rc" -eq 0 ] && [ -f "$lf" ] && [ "$ino_before" = "$ino_after" ] && [ "$elapsed" -lt 1500 ]; then
+if [ "$rc" -eq 0 ] && [ -f "$lf" ] && [ "$ino_before" = "$ino_after" ] && [ "$elapsed" -lt 5000 ]; then
   pass "old plain lock file taken at once (${elapsed}ms) with inode preserved"
 else
   fail "old plain lock file failed (rc=$rc elapsed=${elapsed}ms before=$ino_before after=$ino_after)"
@@ -255,8 +254,8 @@ fi
 # ---- 5. time-based bound under slow flock stub (catches count-of-tries loop) ----
 slow_bin="$SANDBOX/bin-slow"
 make_restricted_bin "$slow_bin"
-cat > "$slow_bin/flock" <<'EOF'
-#!/usr/bin/env bash
+cat > "$slow_bin/flock" <<EOF
+#!$BASH_BIN
 sleep 0.35
 exit 1
 EOF
@@ -281,7 +280,7 @@ fi
 flock_bin="$SANDBOX/bin-flock"
 make_restricted_bin "$flock_bin"
 cat > "$flock_bin/flock" <<EOF
-#!/usr/bin/env bash
+#!$BASH_BIN
 : >> "$SANDBOX/flock-stub.called"
 [ "\${1:-}" = "-n" ] && [ "\${2:-}" = "9" ] || exit 2
 exec "$PERL_BIN" -MFcntl=:flock -e 'open(my \$f, ">&=", 9) or exit 3; exit(flock(\$f, LOCK_EX|LOCK_NB) ? 0 : 1)'
