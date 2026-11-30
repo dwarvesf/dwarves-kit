@@ -27,7 +27,7 @@ No spec: the brief was the contract (the kit ships neutral defaults, the operato
 ## Fixtures made neutral
 
 - `lib/bench/examples/renders/dashboard-2026-07-25.html`, `allocation-report-2026-W30.md`, `run-viewer-2026-07-25.html`, `session-board-tool.html`: project slugs, branch names (full and the 26-char truncated forms the dashboard prints), run ids from other projects, and domain words (`payout`, `ICY`) replaced with `acme-app`, `demo-*`, `sample-*`. Amounts and token counts were not changed: with the names gone they identify nothing, and editing them would break the sums and shares the render derives. Free-text spec titles in the dashboard may still carry domain vocabulary that is not a slug or a name; no rewrite of that prose was attempted.
-- `lib/session/observe/docs/proof-of-done.md` and `lib/stats/docs/verification/memory-lens.md`: the real-corpus tables now use neutral slugs, padded to the original column widths.
+- `lib/session/observe/docs/proof-of-done.md` and the historical stats memory-lens verification table (pruned; see git history): the real-corpus tables now use neutral slugs, padded to the original column widths.
 - Tests: `acme`, `acme-app`, `acme-dev`, `dev@users.noreply.github.com`, `op://Vault/...`, `proof.example.test`.
 - `tests/test-board.sh` NC-e compared the render against a real sibling cockpit named in the test. It now reads `$KIT_SIBLING_ROOT/$KIT_COCKPIT_REPO`; with `KIT_COCKPIT_REPO` unset it skips with a message naming both variables. An operator who ran that check locally sets `KIT_COCKPIT_REPO`.
 - `lib/stats/tool.toml` `consumers` is now empty. Nothing in the kit reads it.
