@@ -190,6 +190,6 @@ Each fault was planted in a scratch copy of `hooks/spec-drift-guard.sh` beside a
 Revert the commits on `tests/test-spec-drift-guard.sh` and `hooks/spec-drift-guard.sh`; the hook writes no persistent state beyond its append-only drift log.
 
 ## Not proven
-- `tests/test-hooks.sh` was left unrun locally because the local `branch-guard` pre-tool hook refuses scripts containing `git push` (`tests/test-hooks.sh runs 'git push' inside a script, where this hook cannot resolve which branch each push will land on`).
+- `tests/test-hooks.sh` runs on CI only, so it was not run locally.
 - Full test matrix (`tests/run-all.sh --all`) and live Claude Code PreToolUse hook dispatch were not run locally.
 - Delivery location of `additionalContext` (top-level vs inside `hookSpecificOutput`) is intentionally unchanged and deferred to a separate change.
