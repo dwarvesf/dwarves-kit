@@ -19,7 +19,7 @@ How contributors and coding agents ship changes to `dwarvesf/dwarves-kit` while 
 3. **Branch from `master`:** `git switch -c <type>/<short-slug> origin/master`. Never commit or push directly to `master`.
 4. **Implement and verify locally:** run `bash tests/run-all.sh` for diff-scoped test suites, add a proof file at `docs/verification/<slug>.md` with a negative control (`bash scripts/negctl.sh "<test>" "<mutation>"`) for any behavior change, then run `bash scripts/check.sh`.
 5. **Open the PR:** use `.github/pull_request_template.md`, a conventional title (`<type>(<scope>): <subject>`, 72 chars max), and `Closes #<n>` (or `no-board-row: <reason, 10+ chars>`).
-6. **Merge safely:** maintainers merge via `bash scripts/pr-merge.sh --wait <number>`. Changes under `scripts/`, `.github/`, `.githooks/`, or `.claude/` require `--allow-harness-change=<head sha>`, and changes matching `door_paths` in `repokit.toml` require a second maintainer's approval.
+6. **Merge safely:** maintainers merge via `bash scripts/pr-merge.sh --wait <number>`. Harness edits (`scripts/`, `.github/`, `.githooks/`, or `.claude/`) need a second maintainer's approval of the head commit, and changes matching `door_paths` in `repokit.toml` require a second maintainer's approval.
 
 ## Why each rule exists
 
@@ -36,7 +36,7 @@ How contributors and coding agents ship changes to `dwarvesf/dwarves-kit` while 
 | Local pre-push check (VER-01) | `scripts/check.sh` runs owners, secret-scan, PR shape, and fast repo lints locally before CI sees the branch. |
 | Proof, negative control, evidence, and marker (VER-02, VER-03, VER-04, VER-05) | Behavior changes ship a re-runnable proof in `docs/verification/<slug>.md` with a red negative control (`Verdict: RED`), keep screenshots in the PR rather than an evidence branch, and require a real 10+ character reason for `no-proof:`. |
 | PR template and conventional title (MRG-01, MRG-02) | Consistent sections (What, Demo, Proof, Bookkeeping) and conventional titles keep reviews fast and commit history readable. |
-| Merge guard, one-way doors, and harness guard (MRG-03, MRG-04, MRG-06) | `scripts/pr-merge.sh` refuses drafts, red or pending checks, conflicts, unapproved `door_paths` edits, and unreviewed harness edits without `--allow-harness-change=<head sha>`. |
+| Merge guard, one-way doors, and harness guard (MRG-03, MRG-04, MRG-06) | `scripts/pr-merge.sh` refuses drafts, zero or failing/pending checks, conflicts, unapproved `door_paths` edits, and harness edits without a second maintainer's approval of the head commit. |
 | PR shape CI and script ownership (CI-01, CI-05) | `.github/workflows/repokit.yml` runs base-branch scripts on `pull_request_target` without executing PR code, and `scripts/check-owners.sh` ensures every script, hook, and workflow has an owner in `docs/team/OWNERS.md`. |
 | Changelog and release channel (REL-01, REL-02, REL-04) | Release tooling (`scripts/release-notes.sh`, `pr-shape` changelog support) and `docs/team/release.md` keep releases documented and repeatable. |
 

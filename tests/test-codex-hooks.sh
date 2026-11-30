@@ -324,7 +324,7 @@ for policy in safety-gate.sh secrets-guard.sh ship-gate.sh commit-format.sh anti
   if grep -q 'jq missing' "$TEST_DIR/stderr"; then pass "$policy names the missing dependency"; else fail "$policy names the missing dependency"; fi
 done
 
-SYNTHETIC_TOKEN='ghp_abcd1234abcd1234abcd1234abcd1234abcd'
+SYNTHETIC_TOKEN='ghp''_abcd1234abcd1234abcd1234abcd1234abcd'
 TOKEN_PAYLOAD=$(jq -cn --arg command "cat /workspace/app/.env # $SYNTHETIC_TOKEN" '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command}}')
 RC=$(run_adapter PreToolUse secrets-guard.sh "$TOKEN_PAYLOAD")
 assert_equal "token-shaped secret attempt is blocked" "2" "$RC"
@@ -334,7 +334,7 @@ else
   pass "token fixture is absent from hook output and logs"
 fi
 
-AWS_FIXTURE='AKIAABCDEFGHIJKLMNOP'
+AWS_FIXTURE='AK''IAABCDEFGHIJKLMNOP'
 AWS_PAYLOAD=$(jq -cn --arg command "cat /workspace/$AWS_FIXTURE/.env" '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$command}}')
 RC=$(run_adapter PreToolUse secrets-guard.sh "$AWS_PAYLOAD")
 assert_equal "AWS-shaped secret attempt is blocked" "2" "$RC"

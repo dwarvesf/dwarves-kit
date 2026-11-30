@@ -20,12 +20,9 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || {
     exit 2
 }
 
-# Tracked synthetic test fixtures that assert secret-guard and cleanroom redaction.
+# Tracked synthetic test fixture that asserts secret-redaction output.
 EXCLUDE_FIXTURES=(
     ':(exclude)tests/fixtures/harvest-sweep/credential-evidence.txt'
-    ':(exclude)tests/test-codex-hooks.sh'
-    ':(exclude)tests/gauntlet/cleanroom/persist-check.sh'
-    ':(exclude)tests/test-gauntlet-consumer.sh'
 )
 
 fails=0

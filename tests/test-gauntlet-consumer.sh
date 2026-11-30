@@ -181,7 +181,7 @@ mkdir -p "${SNAP2A}"
 PATH="${T}/bin:${PATH}" \
 STUB_DOCKER_LOG="${LOG2A}" \
 STUB_DOCKER_SNAP="${SNAP2A}" \
-ANTHROPIC_API_KEY="dummy-probe-key-not-in-build" \
+ANTHROPIC_API_KEY="dummy-""probe-key-not-in-build" \
 PROBE_CMD="exit 0" \
 bash "${KIT_DIR}/tests/gauntlet/cleanroom/run.sh" consumer \
   --src-tar "${T}/caller/consumer.tar" \

@@ -18,12 +18,8 @@
 # with a one-line note on stderr. Nothing else is needed: no network, and no git
 # call unless the command contains `git commit` or `git push`.
 #
-# Limits: this is text matching on the command line, not a shell parser. It
-# splits on && || ; | and newlines outside quotes, skips heredoc bodies, and
-# judges the first word of each part, so `echo "gh pr merge"` and `rg 'git push'`
-# pass. It also looks inside `bash -c` and `eval`. It cannot see a command built
-# from variables or a script that runs git itself. CI (`pr-shape`) is the second
-# line; a check on the PR catches what a text match misses.
+# Limits: a text match, not a parser. CI (`pr-shape`) and branch protection
+# are the wall.
 set -o pipefail
 
 input="$(cat)"

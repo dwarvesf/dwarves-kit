@@ -4,29 +4,27 @@
 #   bash scripts/pr-merge.sh <number>            check, then merge and delete the branch
 #   bash scripts/pr-merge.sh --wait <number>     wait for pending checks, then check and merge
 #   bash scripts/pr-merge.sh --dry-run <number>  print the verdict, merge nothing
-#   bash scripts/pr-merge.sh --allow-harness-change=<head sha> <number>
 #   bash scripts/pr-merge.sh --help
 #
-# Refuses a draft, a failing or pending check, and a merge conflict. --wait polls
-# the PR's check rollup until a check has registered, none is pending and GitHub
-# has computed mergeability, then judges as usual; --timeout <seconds> (default 900) bounds
-# the wait: on a timeout it exits 1 and names the checks still pending.
-# PR_MERGE_POLL_SECS sets the poll interval (default 15).
+# Refuses a draft, zero registered checks, a failing or pending check, and a merge
+# conflict. --wait polls the PR's check rollup until a check has registered, none is
+# pending and GitHub has computed mergeability, then judges as usual; --timeout <seconds>
+# (default 900) bounds the wait: on a timeout it exits 1 and names the checks still
+# pending. PR_MERGE_POLL_SECS sets the poll interval (default 15).
 # It also refuses (MRG-06) a PR that changes scripts/, .github/, .githooks/ or
-# .claude/ unless a person who read that diff names the PR head sha in the flag
-# above: the guard cannot be edited by the change it judges.
+# .claude/ unless another maintainer (not the PR author) has submitted a latest
+# APPROVED review on the exact PR head commit.
 # And it refuses (MRG-04) a PR that changes a path in door_paths of repokit.toml
 # (read from the PR's base branch, so the PR cannot edit its own door) unless
 # the body has a line `One-way door: <door>. Second yes: #<login>` and <login>,
 # who is not the author, approved the PR (latest review is an approval).
 # The merge is pinned to the head that was judged, so a push after the check
 # makes GitHub refuse it.
-# Needs gh. Exit 0 merged (or dry run clean), 1 refused, 2 bad usage.
+# Needs gh and jq. Exit 0 merged (or dry run clean), 1 refused, 2 bad usage.
 set -euo pipefail
 
 dry=0
 wait=0
-allow=""
 timeout=900
 timeout_set=0
 number=""
@@ -35,12 +33,15 @@ while [ $# -gt 0 ]; do
     shift
     case "$arg" in
     -h | --help)
-        sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     --dry-run) dry=1 ;;
     --wait) wait=1 ;;
-    --allow-harness-change=*) allow="${arg#--allow-harness-change=}" ;;
+    --allow-harness-change | --allow-harness-change=*)
+        echo "pr-merge: --allow-harness-change is not accepted; MRG-06 requires a recorded approving review on the head commit from a second maintainer" >&2
+        exit 2
+        ;;
     --timeout | --timeout=*)
         if [ "$arg" = "--timeout" ]; then
             [ $# -gt 0 ] || {
@@ -120,6 +121,7 @@ fi
 draft="$(view isDraft .isDraft)"
 head="$(view headRefOid .headRefOid)"
 mergeable="$(view mergeable .mergeable)"
+check_count="$(view statusCheckRollup '(.statusCheckRollup // []) | length')"
 # A check is good when it concluded SUCCESS, SKIPPED or NEUTRAL. A check run
 # still in progress has an empty conclusion, so it counts as not good.
 not_green="$(view statusCheckRollup '[.statusCheckRollup[]? | select((.conclusion // .state // "") as $c | ($c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL")) | (.name // .context)] | join(", ")')"
@@ -190,17 +192,38 @@ refusals=""
 refuse() { refusals="${refusals}  refused: $1
 "; }
 if [ "$draft" = "true" ]; then refuse "the PR is a draft. Fix: gh pr ready $number"; fi
-if [ -n "$not_green" ]; then refuse "checks are red or pending: $not_green. Fix: gh pr checks $number, fix the failure or wait (or run this again with --wait)"; fi
+if [ "${check_count:-0}" -eq 0 ]; then
+    refuse "no check has registered yet. Fix: run again with --wait"
+elif [ -n "$not_green" ]; then
+    refuse "checks are red or pending: $not_green. Fix: gh pr checks $number, fix the failure or wait (or run this again with --wait)"
+fi
 case "$mergeable" in
 MERGEABLE) ;;
 CONFLICTING) refuse "the PR has a merge conflict. Fix: gh pr update-branch $number, or merge main into the branch and resolve" ;;
 *) refuse "GitHub has not computed mergeability yet ($mergeable). Fix: wait a minute and run again, or run with --wait" ;;
 esac
-if [ -n "$harness_hits" ] && [ "$allow" != "$head" ]; then
-    if [ -n "$allow" ]; then
-        refuse "MRG-06 the flag names $allow but the PR head is now $head, so the PR changed after it was read. Fix: read the new diff (gh pr diff $number), then pass the new head sha"
+
+# MRG-06: harness edits require a recorded latest APPROVED review on the exact
+# head commit from a second maintainer (not the PR author).
+if [ -n "$harness_hits" ]; then
+    author="$(view author '.author.login')"
+    if reviews_raw="$(gh api "repos/{owner}/{repo}/pulls/$number/reviews" --paginate 2>&1)"; then
+        # shellcheck disable=SC2016
+        head_approvers="$(printf '%s\n' "$reviews_raw" | jq -rs --arg head "$head" --arg author "$author" '
+            [ (add // [])[]
+              | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")
+            ]
+            | group_by(.user.login | ascii_downcase)
+            | map(sort_by(.submitted_at) | last)
+            | map(select(.state == "APPROVED" and .commit_id == $head and ((.user.login | ascii_downcase) != ($author | ascii_downcase))))
+            | map(.user.login)
+            | join(" ")
+        ')"
+        if [ -z "$head_approvers" ]; then
+            refuse "MRG-06 the PR changes the harness ($harness_hits) and has no approving review on head commit $head from a second maintainer. Fix: ask another maintainer to review and approve commit $head, then run again"
+        fi
     else
-        refuse "MRG-06 the PR changes the harness: $harness_hits. Fix: a person reads the diff (gh pr diff $number), then runs bash scripts/pr-merge.sh --allow-harness-change=<head sha> $number (gh pr view $number --json headRefOid shows the sha)"
+        refuse "MRG-06 could not read PR reviews from the GitHub API ($reviews_raw). Fix: gh auth status, then run again"
     fi
 fi
 

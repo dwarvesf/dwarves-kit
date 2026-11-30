@@ -87,6 +87,65 @@ Broke: `sed -i.bak '/scripts\/check\.sh/d' docs/team/OWNERS.md && rm -f docs/tea
 
 Also verified `scripts/pr-shape.sh` before adding this proof file: exited 1 with `FAIL  proof (VER-02): a behavior path changed and the PR adds or changes no proof file`, while passing title, board link, dashes, shellcheck (12 scripts), evidence, changelog, and rule-mirror (`BLD-02`).
 
+## Fix round (review blockers B1-B6 and secret-scan narrowing)
+
+Applied all 6 review blockers plus C6 secret-scan narrowing on `chore/repokit-harness`:
+- B1/B2 (`scripts/check.sh`): skip `pr-shape.sh` when no PR is open yet (and no `CHECK_PR_TITLE`/`CHECK_PR_BODY` is set) or when `BASE_SHA = HEAD_SHA`.
+- B3 (`scripts/doctor.sh`): set repo-local `core.hooksPath=.githooks` only when `core.hooksPath` is unset; when another `core.hooksPath` (such as a global secret-scan dispatcher) is already configured, preserve it and install chaining shims in `.git/hooks/{pre-commit,pre-push}`.
+- B4 (`scripts/pr-merge.sh`, `CONTRIBUTING.md`, `docs/team/TEAM-WORKFLOW.md`): reject `--allow-harness-change` (exit 2) and require a recorded latest `APPROVED` review on the exact PR head commit from a non-author maintainer via GitHub PR reviews API.
+- B5 (`scripts/agent-guard.sh`, `docs/verification/repokit-harness.md`): removed bypass-teaching text.
+- B6 (`scripts/pr-merge.sh`): without `--wait`, refuse when `statusCheckRollup` length is `0` (`no check has registered yet`).
+- C6 (`scripts/secret-scan.sh`, `tests/test-codex-hooks.sh`, `tests/gauntlet/cleanroom/persist-check.sh`, `tests/test-gauntlet-consumer.sh`): split the 5 synthetic fixture literals by shell concatenation and narrowed `EXCLUDE_FIXTURES` to `tests/fixtures/harvest-sweep/credential-evidence.txt` only.
+
+### Throwaway-clone regression suite (RED before fix, GREEN after fix)
+
+Before fixes (RED):
+
+Command: `bash tests/test-repokit-harness.sh`
+Exit: 1
+Output:
+NOT ok - B1: check.sh refused behavior branch with no open PR (rc=1): pr-shape: 2 failed == PR shape (PLAN-04, VER-02 to VER-05, MRG-02, REL-01, BLD-02): FAILED check: 1 failed
+NOT ok - B2: check.sh refused master with >72-char squash subject (rc=1): pr-shape: 1 failed == PR shape (PLAN-04, VER-02 to VER-05, MRG-02, REL-01, BLD-02): FAILED check: 1 failed
+NOT ok - B3: doctor --fix failed global hooksPath preservation (rc=0 local='.githooks' merged='.githooks' master_rc='1')
+ok - B3b: doctor --fix sets repo-local core.hooksPath=.githooks when unset
+NOT ok - B4a: pr-merge accepted --allow-harness-change (rc=0, out=)
+ok - B4b: pr-merge refuses harness PR without non-author head-commit approval
+NOT ok - B4c: pr-merge refused valid approved harness PR (rc=1)
+NOT ok - B6: pr-merge treated zero checks as green (rc=0, out=)
+NOT ok - B5: bypass teaching text still present
+NOT ok - C6: secret-scan missed planted token in tests/test-codex-hooks.sh (rc=0)
+Passed: 3 / 11
+8 test(s) failed.
+Verdict: RED, as expected
+
+After fixes (GREEN):
+
+Command: `bash tests/test-repokit-harness.sh`
+Exit: 0
+Output:
+ok - B1: check.sh allows first push of behavior branch with no open PR
+ok - B2: check.sh allows push on master with >72-char squash subject
+ok - B3: doctor --fix keeps global core.hooksPath, installs shims, and chains hooks
+ok - B3b: doctor --fix sets repo-local core.hooksPath=.githooks when unset
+ok - B4a: pr-merge refuses --allow-harness-change self-attested flag
+ok - B4b: pr-merge refuses harness PR without non-author head-commit approval
+ok - B4c: pr-merge allows harness PR with non-author head-commit approval
+ok - B6: pr-merge without --wait refuses PR with zero registered checks
+ok - B5: no bypass teaching in agent-guard.sh or repokit-harness.md
+ok - C6: secret-scan catches a token planted inside tests/test-codex-hooks.sh
+ok - real ~/.gitconfig checksum unchanged
+Passed: 11 / 11
+All repokit-harness tests passed.
+Verdict: PASS
+
+Command: `bash scripts/secret-scan.sh && bash tests/run-all.sh --only test-codex-hooks`
+Exit: 0
+Output:
+secret-scan: 2527 tracked files, no secret found
+test-codex-hooks                               ok
+run-all: all 1 suites passed, 0 skipped for missing tooling
+Verdict: PASS
+
 ## Not proven
 
 - Live GitHub Actions execution of `.github/workflows/repokit.yml` on a pull request (branch is local-only and not pushed).
@@ -94,4 +153,4 @@ Also verified `scripts/pr-shape.sh` before adding this proof file: exited 1 with
 
 ## Rollback
 
-Revert the commits on `chore/repokit-harness` (`git revert --no-edit <sha>` or drop the unmerged branch `git branch -D chore/repokit-harness`). If a local clone enabled git hooks via `bash scripts/doctor.sh --fix`, unset them with `git config --unset core.hooksPath`. No live services, external configs, `hooks/`, `lib/gate/`, or `.github/workflows/test.yml` were modified.
+Revert the commits on `chore/repokit-harness` (`git revert --no-edit <sha>` or drop the unmerged branch `git branch -D chore/repokit-harness`); `bash scripts/doctor.sh --fix` restores the hook setting it recorded. No live services, external configs, `hooks/`, `lib/gate/`, or `.github/workflows/test.yml` were modified.
