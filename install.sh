@@ -34,7 +34,6 @@ KIT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLAUDE_DIR="${CLAUDE_DIR:-$HOME/.claude}"   # overridable for fixture installs (SPEC-066)
 SETTINGS_FILE="$CLAUDE_DIR/settings.json"
 BACKUP_DIR="$CLAUDE_DIR/backups"
-KIT_MARKER="dwarves-kit"
 
 # Claude Code mods shipped in integrations/claude-code/<name>/. One list drives the install, the
 # plugin-compat install and the uninstall; a mod's runtime parts are copied, its tests stay behind.
@@ -69,7 +68,7 @@ kit_mod_skip_dup() {
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     if [ "$entry" = "$own_copy" ] || [ "$entry" = "$own_checkout" ]; then continue; fi
-    case "$entry" in "~"|"~/"*) resolved="$HOME${entry#"~"}" ;; *) resolved="$entry" ;; esac
+    case "$entry" in \~|\~/*) resolved="$HOME${entry#\~}" ;; *) resolved="$entry" ;; esac
     resolved="${resolved%/}"
     found=$(jq -r '.name // empty' "$resolved/.claude-plugin/plugin.json" 2>/dev/null || true)
     [ -n "$found" ] || found="${resolved##*/}"
@@ -208,6 +207,14 @@ if [ "${1:-}" = "--uninstall" ]; then
     rm "$PLAYBOOK_DEST" && echo "[ok] Removed docs/impl-playbook symlink: $PLAYBOOK_DEST"
   elif [ -d "$PLAYBOOK_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
     rm -rf "$PLAYBOOK_DEST" && echo "[ok] Removed copied docs/impl-playbook dir: $PLAYBOOK_DEST"
+  fi
+
+  # Remove the settings.json template we deployed (compat symlink or out-of-place copy).
+  SETTINGS_TEMPLATE_DEST="$CLAUDE_DIR/dwarves-kit/settings.json"
+  if [ -L "$SETTINGS_TEMPLATE_DEST" ]; then
+    rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed settings.json symlink: $SETTINGS_TEMPLATE_DEST"
+  elif [ -f "$SETTINGS_TEMPLATE_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
+    rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed copied settings.json template: $SETTINGS_TEMPLATE_DEST"
   fi
 
   # Remove the operate-contract files (SPEC-049 symlinks, or SPEC-066 copies recorded in
@@ -369,7 +376,8 @@ kit_toml_modules_section_true() {
 # `[gate]`, `[features]`, `[team]`) rides through unchanged, so the install copy is
 # the full schema, not just the old minimal manifest.
 kit_render_install_toml() {
-  local src="$1" dst="$2"
+  local src="$1" dst="$2" tmp
+  tmp="$(mktemp "$(dirname "$dst")/.kit.toml.XXXXXX")"
   {
     echo "# --- Rendered by install.sh from the repo-root kit.toml + --with (SPEC-183). ---"
     echo "# Do not hand-edit the [modules] section; re-run \`install.sh --with <modules>\`"
@@ -388,7 +396,7 @@ kit_render_install_toml() {
       }
       { print }
     ' "$src"
-  } > "$dst"
+  } > "$tmp" && mv -f "$tmp" "$dst"
 }
 
 KIT_WITH_ARG=""
@@ -498,7 +506,8 @@ kit_symlink_hardened() {
     return 0
   fi
   if [ -e "$linkname" ] && [ ! -L "$linkname" ] && [ -d "$linkname" ] && [ -n "$(ls -A "$linkname" 2>/dev/null)" ]; then
-    local bak="${linkname}.pre-symlink.bak.$(date +%Y%m%d-%H%M%S)"
+    local bak
+    bak="${linkname}.pre-symlink.bak.$(date +%Y%m%d-%H%M%S)"
     echo "[warn] $linkname is a real non-empty directory (ln -sfn would silently no-op); moving it to $bak"
     mv "$linkname" "$bak"
   fi
@@ -587,7 +596,7 @@ if [ "$KIT_PLUGIN_PRESENT" -eq 1 ] && [ "$KIT_FORCE_BOTH" -eq 0 ]; then
     done
   fi
   mkdir -p "$CLAUDE_DIR/dwarves-kit/docs"
-  for f in bin lib hooks WORKFLOW.md AGENTS.md kit.toml VERSION docs/WORKFLOW.md docs/impl-playbook; do
+  for f in bin lib hooks WORKFLOW.md AGENTS.md kit.toml VERSION settings.json docs/WORKFLOW.md docs/impl-playbook; do
     kit_symlink_hardened "$KIT_DIR/$f" "$CLAUDE_DIR/dwarves-kit/$f"
     echo "[ok] compat symlink ~/.claude/dwarves-kit/$f -> $KIT_DIR/$f"
   done
@@ -786,6 +795,19 @@ else
   echo "[ok] Copied docs/impl-playbook into $PLAYBOOK_DEST (pinned, SPEC-066)"
 fi
 
+# 1d-ter. Deploy root settings.json so lib/adopt.sh run from the installed path can wire
+# enabled module hooks into a project's .claude/settings.json. Copied rather than symlinked;
+# any prior compat symlink is dropped first so we never write through into the checkout.
+if [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ]; then
+  echo "[ok] Kit is installed in place; settings.json already at \$HOME/.claude/dwarves-kit/settings.json"
+elif [ -f "$KIT_DIR/settings.json" ]; then
+  SETTINGS_TEMPLATE_DEST="$CLAUDE_DIR/dwarves-kit/settings.json"
+  mkdir -p "$CLAUDE_DIR/dwarves-kit"
+  [ -L "$SETTINGS_TEMPLATE_DEST" ] && rm "$SETTINGS_TEMPLATE_DEST"
+  cp "$KIT_DIR/settings.json" "$SETTINGS_TEMPLATE_DEST"
+  echo "[ok] Copied settings.json into $SETTINGS_TEMPLATE_DEST (pinned)"
+fi
+
 # 1e. Version stamp (SPEC-066): records WHAT is installed so kit-health can flag a stale
 # install (the upgrade path is: pull the repo, re-run install.sh). Skipped for in-place
 # installs (the clone IS the install).
@@ -834,7 +856,9 @@ if [ -f "$SETTINGS_FILE" ] && command -v jq >/dev/null 2>&1; then
 fi
 
 KIT_DEFAULT_MODULES=""
-if [ -z "$KIT_PRIOR_MODULES" ] && [ -z "$KIT_EXISTING_WIRED_MODULES" ] && { [ ! -f "$KIT_TOML" ] || [ -L "$KIT_TOML" ]; }; then
+if [ -z "$KIT_PRIOR_MODULES" ] && [ -z "$KIT_EXISTING_WIRED_MODULES" ] \
+  && { [ ! -f "$KIT_TOML" ] || [ -L "$KIT_TOML" ] \
+    || { [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ] && { [ ! -f "$SETTINGS_FILE" ] || ! grep -q 'dwarves-kit/hooks/' "$SETTINGS_FILE" 2>/dev/null; }; }; }; then
   KIT_DEFAULT_MODULES="$KIT_CORE_MODULES"
 fi
 
@@ -951,36 +975,40 @@ rm -f "$KIT_SETTINGS_FILTERED"
 # ([ledger]/[mega]/[gate]/[features]/[team]) rides through verbatim, so the kit-root
 # default -> install render -> resolver read chain stays coherent (the resolver,
 # lib/config/kit-config.sh, reads this same file in a prod install).
-mkdir -p "$(dirname "$KIT_TOML")"
-# A compat install leaves kit.toml as a symlink into the checkout. Writing through it
-# would rewrite the checkout's own kit.toml, so the full install drops that link first.
-if [ -L "$KIT_TOML" ]; then
-  rm -f "$KIT_TOML"
-fi
-if [ -f "$KIT_DIR/kit.toml" ]; then
-  kit_render_install_toml "$KIT_DIR/kit.toml" "$KIT_TOML"
+if [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ]; then
+  echo "[ok] Kit is installed in place; kit.toml already at $KIT_TOML"
 else
-  # Defensive fallback (should not happen in a real checkout: kit.toml ships at
-  # repo root). Falls back to the pre-SPEC-183 minimal [modules]-only manifest so
-  # install still succeeds.
-  echo "[warn] repo-root kit.toml not found at $KIT_DIR/kit.toml; writing a minimal [modules]-only manifest"
-  {
-    echo "# dwarves-kit module manifest. Generated by install.sh -- do not hand-edit;"
-    echo "# use \`install.sh --with <modules>\` (or \`--prune --with <modules>\` to trim) to change it."
-    echo "# This is a shell-install RECORD, not a runtime feature-registry: no hook reads it."
-    echo ""
-    echo "[modules]"
-    echo "team_mode = false"
-    for _mod in $KIT_KNOWN_MODULES; do
-      case " $KIT_ENABLED_MODULES " in
-        *" $_mod "*) echo "$_mod = true" ;;
-        *) echo "$_mod = false" ;;
-      esac
-    done
-    unset _mod
-  } > "$KIT_TOML"
+  mkdir -p "$(dirname "$KIT_TOML")"
+  # A compat install leaves kit.toml as a symlink into the checkout. Writing through it
+  # would rewrite the checkout's own kit.toml, so the full install drops that link first.
+  if [ -L "$KIT_TOML" ]; then
+    rm -f "$KIT_TOML"
+  fi
+  if [ -f "$KIT_DIR/kit.toml" ]; then
+    kit_render_install_toml "$KIT_DIR/kit.toml" "$KIT_TOML"
+  else
+    # Defensive fallback (should not happen in a real checkout: kit.toml ships at
+    # repo root). Falls back to the pre-SPEC-183 minimal [modules]-only manifest so
+    # install still succeeds.
+    echo "[warn] repo-root kit.toml not found at $KIT_DIR/kit.toml; writing a minimal [modules]-only manifest"
+    {
+      echo "# dwarves-kit module manifest. Generated by install.sh -- do not hand-edit;"
+      echo "# use \`install.sh --with <modules>\` (or \`--prune --with <modules>\` to trim) to change it."
+      echo "# This is a shell-install RECORD, not a runtime feature-registry: no hook reads it."
+      echo ""
+      echo "[modules]"
+      echo "team_mode = false"
+      for _mod in $KIT_KNOWN_MODULES; do
+        case " $KIT_ENABLED_MODULES " in
+          *" $_mod "*) echo "$_mod = true" ;;
+          *) echo "$_mod = false" ;;
+        esac
+      done
+      unset _mod
+    } > "$KIT_TOML"
+  fi
+  echo "[ok] Wrote kit.toml: $KIT_TOML"
 fi
-echo "[ok] Wrote kit.toml: $KIT_TOML"
 echo "[ok] Enabled modules: ${KIT_ENABLED_MODULES:-<spine-only>}"
 
 # 2c. Claude Code mods (integrations/claude-code/, list in KIT_MODS): each loads in every

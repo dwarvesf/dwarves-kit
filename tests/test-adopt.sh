@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-adopt.sh -- lib/adopt.sh: fresh adopt, idempotency, --check, no-clobber.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "ok - $1"; }
 no() { FAIL=$((FAIL + 1)); echo "NOT ok - $1"; }
@@ -493,6 +493,7 @@ seed_old() { local d; d="$(newrepo)"; old_kit_copy > "$d/AGENTS.md"; echo "$d"; 
 
 # T1 / AC-1 / AC-2: a fresh adopt writes a pointer at or under the cap that names the contract.
 P1="$(newrepo)"; bash lib/adopt.sh "$P1" >/dev/null
+# shellcheck disable=SC2088 # pointer text intentionally carries a literal tilde path
 if [ "$(wc -c < "$P1/AGENTS.md")" -le 1200 ] && grep -qF '~/.claude/dwarves-kit/AGENTS.md' "$P1/AGENTS.md" \
   && head -n 1 "$P1/AGENTS.md" | grep -qF 'kit:agents-pointer' && cmp -s "$P1/AGENTS.md" "$POINTER"; then
   ok "fresh adopt writes the pointer: at or under 1200 bytes, names the installed contract, has the marker"
@@ -636,7 +637,7 @@ git -C "$KS" -c user.email=t@t -c user.name=t commit -qm one
 printf 'two\n' >> "$KS/AGENTS.md"; git -C "$KS" -c user.email=t@t -c user.name=t commit -qam two
 KC="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; KC="$KC/clone"; git clone -q --depth 1 "file://$KS" "$KC" 2>/dev/null
 E5="$(bash "$KC/lib/adopt/known-hashes.sh" 2>&1)"; r5=$?
-KFULL="$(bash "$KS/lib/adopt/known-hashes.sh" 2>&1)"; rf=$?
+bash "$KS/lib/adopt/known-hashes.sh" >/dev/null 2>&1; rf=$?
 if [ "$r5" -ne 0 ] && echo "$E5" | grep -qi 'shallow' && [ "$(cat "$KC/lib/adopt/agents-known.sha256")" = "KEEP" ] \
   && [ "$rf" -eq 0 ] && [ "$(grep -c '^[0-9a-f]\{64\} agents:' "$KS/lib/adopt/agents-known.sha256")" -eq 2 ]; then
   ok "known-hashes refuses shallow"
@@ -680,6 +681,7 @@ fi
 # Operator config with single_source = true: AC-1 and AC-2 still pass (pointer only, no block).
 OPD="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '[adopt]\nsingle_source = true\n' > "$OPD/kit.toml"
 P11="$(newrepo)"; KIT_CONFIG_OPERATOR="$OPD" bash lib/adopt.sh "$P11" >/dev/null 2>&1; r12=$?
+# shellcheck disable=SC2088 # pointer text intentionally carries a literal tilde path
 if [ "$r12" -eq 0 ] && [ "$(wc -c < "$P11/AGENTS.md")" -le 1200 ] && grep -qF '~/.claude/dwarves-kit/AGENTS.md' "$P11/AGENTS.md" \
   && head -n 1 "$P11/AGENTS.md" | grep -qF 'kit:agents-pointer' && [ "$(cat "$P11/CLAUDE.md")" = "@AGENTS.md" ] \
   && KIT_CONFIG_OPERATOR="$OPD" bash lib/adopt.sh --check "$P11" >/dev/null; then
@@ -692,7 +694,7 @@ fi
 MT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkdir "$MT/lib"; cp lib/adopt.sh "$MT/lib/"; cp -R lib/adopt lib/config "$MT/lib/"; rm -f "$MT/lib/adopt/AGENTS.pointer.md"
 P12="$(seed_old)"; cp "$P12/AGENTS.md" "$P12/AGENTS.before"
 E12="$(bash "$MT/lib/adopt.sh" --refresh --swap-agents "$P12" 2>&1)"; r13=$?
-P13="$(newrepo)"; E13="$(bash "$MT/lib/adopt.sh" "$P13" 2>&1)"; r14=$?
+P13="$(newrepo)"; bash "$MT/lib/adopt.sh" "$P13" >/dev/null 2>&1; r14=$?
 if [ "$r13" -eq 1 ] && [ "$r14" -eq 1 ] && cmp -s "$P12/AGENTS.md" "$P12/AGENTS.before" && [ ! -e "$P13/AGENTS.md" ] \
   && ! echo "$E12" | grep -q swapped && echo "$E12" | grep -q 'template missing'; then
   ok "missing pointer template: exit 1, AGENTS.md untouched, nothing reported swapped"
@@ -824,10 +826,132 @@ AO10="$(ao_repo)"; printf 'REPO RULES\n' > "$AO10/AGENTS.md"; chmod 640 "$AO10/A
 bash lib/adopt.sh "$AO10" >/dev/null 2>&1; m1="$(stat -c %a "$AO10/AGENTS.md" 2>/dev/null || stat -f %Lp "$AO10/AGENTS.md")"
 printf '<!-- kit:adopt -->\nstale\n<!-- /kit:adopt -->\n' >> "$AO10/AGENTS.md"
 bash lib/adopt.sh --refresh "$AO10" >/dev/null 2>&1; m2="$(stat -c %a "$AO10/AGENTS.md" 2>/dev/null || stat -f %Lp "$AO10/AGENTS.md")"
-if [ "$m1" = 640 ]; then ok "agents_only: the block append keeps the AGENTS.md mode (640)"; else no "agents_only mode after append ($m1)"; fi
+if [ "$m1" = 640 ] && [ "$m2" = 640 ]; then ok "agents_only: the block append keeps the AGENTS.md mode (640)"; else no "agents_only mode after append/refresh ($m1/$m2)"; fi
 
 rm -rf "$AO1" "$AO2" "$AO3" "$AO4" "$AO5" "$AO5N" "$AO6" "$AO7" "$AO8" "$AO9" "$AO9B" "$AO10" "$OPAO"
 rm -rf "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T13" "$T14" "$T15" "$T16" "$T17" "$T18" "$T19"
+
+# ------------------------------------------------------------------------------------------
+# Out-of-place install.sh + installed adopt.sh settings.json wiring, loud missing-source
+# warning, and in-place (symlink checkout + plugin) preservation.
+# ------------------------------------------------------------------------------------------
+if command -v jq >/dev/null 2>&1; then
+  KIT_REPO="$(pwd)"
+
+  # 1. Out-of-place install.sh into a throwaway HOME, then installed adopt.sh on a throwaway repo.
+  H_OOP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+  ( cd "$H_OOP" && HOME="$H_OOP" CLAUDE_DIR="$H_OOP/.claude" KIT_CONFIG_OPERATOR="$NO_OPERATOR" bash "$KIT_REPO/install.sh" >/dev/null 2>&1 )
+  if [ -f "$H_OOP/.claude/dwarves-kit/settings.json" ] && [ ! -L "$H_OOP/.claude/dwarves-kit/settings.json" ]; then
+    ok "out-of-place install.sh copies root settings.json into the install"
+  else
+    no "out-of-place install.sh did not copy settings.json into $H_OOP/.claude/dwarves-kit/settings.json"
+  fi
+
+  R_OOP="$(newrepo)"
+  HOME="$H_OOP" CLAUDE_DIR="$H_OOP/.claude" CLAUDE_PLUGIN_ROOT="" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+    bash "$H_OOP/.claude/dwarves-kit/lib/adopt.sh" "$R_OOP" >/dev/null 2>&1
+  EXPECT_CORE="$(bash -c "source '$KIT_REPO/lib/config/modules.sh'; for m in \$(kit_modules_core); do kit_module_hooks \"\$m\"; done" | tr ' ' '\n' | sed '/^$/d' | sort -u)"
+  W_OOP="$(wired_hooks "$R_OOP/.claude/settings.json" | grep -v '^anchor-root\.sh$')"
+  if [ -f "$R_OOP/.claude/settings.json" ] && [ -n "$EXPECT_CORE" ] && [ "$W_OOP" = "$EXPECT_CORE" ]; then
+    ok "installed adopt.sh after out-of-place install.sh writes .claude/settings.json with enabled core modules' hooks"
+  else
+    no "installed adopt.sh after out-of-place install.sh did not wire .claude/settings.json (exists=$([ -f "$R_OOP/.claude/settings.json" ] && echo yes || echo no), got=[$W_OOP], want=[$EXPECT_CORE])"
+  fi
+
+  R_OOP2="$(newrepo)"
+  HOME="$H_OOP" CLAUDE_DIR="$H_OOP/.claude" CLAUDE_PLUGIN_ROOT="" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+    bash "$H_OOP/.claude/dwarves-kit/lib/adopt.sh" --with cosmetic "$R_OOP2" >/dev/null 2>&1
+  W_OOP2="$(wired_hooks "$R_OOP2/.claude/settings.json")"
+  if [ -f "$R_OOP2/.claude/settings.json" ] \
+    && printf '%s\n' "$W_OOP2" | grep -qx auto-format.sh \
+    && ! printf '%s\n' "$W_OOP2" | grep -qx backlog-stage.sh; then
+    ok "installed adopt.sh --with cosmetic wires the opted-in module's hooks into .claude/settings.json"
+  else
+    no "installed adopt.sh --with cosmetic did not wire cosmetic hooks (hooks=[$W_OOP2])"
+  fi
+
+  # 2. Truly missing settings.json: adopt.sh must warn loudly on stderr instead of skipping silently.
+  rm -f "$H_OOP/.claude/dwarves-kit/settings.json"
+  R_MISS="$(newrepo)"
+  OUT_MISS="$(HOME="$H_OOP" CLAUDE_DIR="$H_OOP/.claude" CLAUDE_PLUGIN_ROOT="" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+    bash "$H_OOP/.claude/dwarves-kit/lib/adopt.sh" "$R_MISS" 2>&1)"; RC_MISS=$?
+  if [ "$RC_MISS" -eq 0 ] && [ ! -f "$R_MISS/.claude/settings.json" ] \
+    && printf '%s\n' "$OUT_MISS" | grep -qi 'warning:.*settings\.json.*not found' \
+    && printf '%s\n' "$OUT_MISS" | grep -qi 'skipping'; then
+    ok "missing kit settings.json: adopt.sh warns loudly instead of skipping silently"
+  else
+    no "missing kit settings.json: adopt.sh stayed silent or failed (rc=$RC_MISS, out=[$OUT_MISS])"
+  fi
+
+  # Uninstall removes the copied settings.json template cleanly.
+  cp "$KIT_REPO/settings.json" "$H_OOP/.claude/dwarves-kit/settings.json"
+  ( cd "$H_OOP" && HOME="$H_OOP" CLAUDE_DIR="$H_OOP/.claude" bash "$KIT_REPO/install.sh" --uninstall >/dev/null 2>&1 )
+  if [ ! -e "$H_OOP/.claude/dwarves-kit/settings.json" ]; then
+    ok "install.sh --uninstall removes the copied settings.json template"
+  else
+    no "install.sh --uninstall left settings.json behind in $H_OOP/.claude/dwarves-kit/"
+  fi
+
+  # 3. In-place symlink checkout install (~/.claude/dwarves-kit -> checkout) keeps working.
+  S_KIT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+  mkdir -p "$S_KIT/docs" "$S_KIT/.agents"
+  cp "$KIT_REPO/install.sh" "$KIT_REPO/kit.toml" "$KIT_REPO/settings.json" "$KIT_REPO/AGENTS.md" "$KIT_REPO/WORKFLOW.md" "$KIT_REPO/VERSION" "$S_KIT/"
+  cp "$KIT_REPO/docs/WORKFLOW.md" "$S_KIT/docs/"
+  cp -R "$KIT_REPO/docs/impl-playbook" "$S_KIT/docs/"
+  cp -R "$KIT_REPO/hooks" "$KIT_REPO/bin" "$KIT_REPO/commands" "$KIT_REPO/agents" "$S_KIT/"
+  cp -R "$KIT_REPO/.agents/skills" "$S_KIT/.agents/"
+  ( cd "$KIT_REPO" && tar -cf - --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' --exclude='lib/*/rust/target' --exclude='lib/*/bin/*-rs' lib ) | tar -xpf - -C "$S_KIT"
+  H_SYM="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+  mkdir -p "$H_SYM/.claude"
+  ln -s "$S_KIT" "$H_SYM/.claude/dwarves-kit"
+  ( cd "$H_SYM" && HOME="$H_SYM" CLAUDE_DIR="$H_SYM/.claude" KIT_CONFIG_OPERATOR="$NO_OPERATOR" bash "$S_KIT/install.sh" --no-mods >/dev/null 2>&1 )
+  R_SYM="$(newrepo)"
+  HOME="$H_SYM" CLAUDE_DIR="$H_SYM/.claude" CLAUDE_PLUGIN_ROOT="" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+    bash "$H_SYM/.claude/dwarves-kit/lib/adopt.sh" "$R_SYM" >/dev/null 2>&1
+  W_SYM="$(wired_hooks "$R_SYM/.claude/settings.json")"
+  if [ -L "$H_SYM/.claude/dwarves-kit" ] && [ -f "$S_KIT/settings.json" ] && [ ! -L "$S_KIT/settings.json" ] \
+    && [ -f "$R_SYM/.claude/settings.json" ] \
+    && printf '%s\n' "$W_SYM" | grep -qx backlog-stage.sh \
+    && printf '%s\n' "$W_SYM" | grep -qx board-row-gate.sh; then
+    ok "in-place symlink checkout install keeps settings.json intact and wires project .claude/settings.json"
+  else
+    no "in-place symlink checkout install failed (hooks=[$W_SYM])"
+  fi
+
+  # 4a. Plugin install + compat-only install.sh symlinks settings.json and leaves project settings.json alone without warning.
+  H_PLUG="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+  mkdir -p "$H_PLUG/.claude/plugins/cache/dwarves-marketplace/kit/1.0.0/lib"
+  ( cd "$H_PLUG" && HOME="$H_PLUG" CLAUDE_DIR="$H_PLUG/.claude" KIT_CONFIG_OPERATOR="$NO_OPERATOR" bash "$KIT_REPO/install.sh" --no-mods >/dev/null 2>&1 )
+  R_PLUG="$(newrepo)"
+  OUT_PLUG="$(HOME="$H_PLUG" CLAUDE_DIR="$H_PLUG/.claude" CLAUDE_PLUGIN_ROOT="" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+    bash "$H_PLUG/.claude/dwarves-kit/lib/adopt.sh" "$R_PLUG" 2>&1)"
+  if [ -L "$H_PLUG/.claude/dwarves-kit/settings.json" ] && [ -f "$H_PLUG/.claude/dwarves-kit/settings.json" ] \
+    && [ ! -f "$R_PLUG/.claude/settings.json" ] && [ -f "$R_PLUG/.kit.toml" ] \
+    && printf '%s\n' "$OUT_PLUG" | grep -q 'the kit plugin already registers' \
+    && ! printf '%s\n' "$OUT_PLUG" | grep -qi 'settings\.json.*not found'; then
+    ok "plugin compat install symlinks settings.json and leaves project settings.json alone without warning"
+  else
+    no "plugin compat install misbehaved (link=$([ -L "$H_PLUG/.claude/dwarves-kit/settings.json" ] && echo yes || echo no), out=[$OUT_PLUG])"
+  fi
+
+  # 4b. In-place plugin cache install (direct CLAUDE_PLUGIN_ROOT) leaves project settings.json alone without warning.
+  H_PLUG2="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+  mkdir -p "$H_PLUG2/.claude/plugins/cache/dwarves-marketplace/kit"
+  ln -s "$S_KIT" "$H_PLUG2/.claude/plugins/cache/dwarves-marketplace/kit/1.0.0"
+  R_PLUG2="$(newrepo)"
+  OUT_PLUG2="$(HOME="$H_PLUG2" CLAUDE_DIR="$H_PLUG2/.claude" CLAUDE_PLUGIN_ROOT="$H_PLUG2/.claude/plugins/cache/dwarves-marketplace/kit/1.0.0" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
+    bash "$H_PLUG2/.claude/plugins/cache/dwarves-marketplace/kit/1.0.0/lib/adopt.sh" "$R_PLUG2" 2>&1)"
+  if [ ! -f "$R_PLUG2/.claude/settings.json" ] && [ -f "$R_PLUG2/.kit.toml" ] \
+    && printf '%s\n' "$OUT_PLUG2" | grep -q 'the kit plugin already registers' \
+    && ! printf '%s\n' "$OUT_PLUG2" | grep -qi 'settings\.json.*not found'; then
+    ok "in-place plugin cache install leaves project settings.json alone without warning"
+  else
+    no "in-place plugin cache install misbehaved (out=[$OUT_PLUG2])"
+  fi
+
+  rm -rf "$H_OOP" "$R_OOP" "$R_OOP2" "$R_MISS" "$S_KIT" "$H_SYM" "$R_SYM" "$H_PLUG" "$R_PLUG" "$H_PLUG2" "$R_PLUG2"
+fi
+
 echo "---"
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

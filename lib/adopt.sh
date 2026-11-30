@@ -70,6 +70,7 @@ KIT_ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}"
 # resolves for every install mode because install.sh keeps ~/.claude/dwarves-kit pointing at
 # the install (in place, or via the per-dir compat symlinks). settings.json already writes its
 # hook commands as $HOME/.claude/dwarves-kit/hooks/*.sh for the same reason.
+# shellcheck disable=SC2088 # intentional literal tilde rendered into committed consumer files
 KIT_REF="~/.claude/dwarves-kit"
 CLAUDE_DIR="${CLAUDE_DIR:-$HOME/.claude}"   # overridable for fixtures, like install.sh
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -438,8 +439,7 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
           if [ -n "$with_norm" ]; then
             case "$with_norm" in *" $m "*) v=true ;; *) v=false ;; esac
           else
-            KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-              v="$(kit_config_get "modules.$m" "false")"
+            v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "modules.$m" "false")"
           fi
           echo "$m = $v"
         done
@@ -465,8 +465,7 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
             proof_of_done|lane_gates)
               v="$(KIT_CONFIG_ROOT=/nonexistent KIT_PROJECT_ROOT=/nonexistent kit_config_get "gate.$g" "true")" ;;
             *)
-              KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-                v="$(kit_config_get "gate.$g" "false")" ;;
+              v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "gate.$g" "false")" ;;
           esac
           echo "$g = $v"
         done
@@ -487,108 +486,112 @@ fi
 # (dwarves-kit/hooks/*) are added/removed; every other entry in the file is preserved untouched.
 # Modules with no hook in the table never touch settings.json regardless of their .kit.toml value.
 if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/null 2>&1; then
+  enabled_list="" wired_hook_names=""
+  for m in $KIT_KNOWN_MODULES; do
+    v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "modules.$m" "false")"
+    if [ "$v" = "true" ]; then
+      enabled_list="$enabled_list $m"
+      wired_hook_names="$wired_hook_names $(kit_module_hooks "$m")"
+    fi
+  done
+  wired_hook_names="$(echo "$wired_hook_names" | xargs)"
+
+  # The plugin registers every hook itself. The project settings.json is committed and shared, so
+  # on a plugin machine adopt neither adds hooks to it nor strips any: it leaves the file alone.
+  shared_note="" plugin_machine=0
+  install_mode="$(CLAUDE_DIR="$CLAUDE_DIR" bash "$SELF_DIR/onboard-detect.sh" mode 2>/dev/null || echo none)"
+  case "$install_mode" in
+    plugin|both)
+      plugin_machine=1
+      shared_note=" (project settings.json left alone, the kit plugin already registers every hook)"
+      ;;
+  esac
+
   settings_src=""
   for c in "$SRC_ROOT/settings.json" "$KIT_ROOT/settings.json"; do
     [ -f "$c" ] && { settings_src="$c"; break; }
   done
-  if [ -n "$settings_src" ]; then
-    enabled_list="" wired_hook_names=""
-    for m in $KIT_KNOWN_MODULES; do
-      KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-        v="$(kit_config_get "modules.$m" "false")"
-      if [ "$v" = "true" ]; then
-        enabled_list="$enabled_list $m"
-        wired_hook_names="$wired_hook_names $(kit_module_hooks "$m")"
-      fi
-    done
-    wired_hook_names="$(echo "$wired_hook_names" | xargs)"
 
-    # The plugin registers every hook itself. The project settings.json is committed and shared, so
-    # on a plugin machine adopt neither adds hooks to it nor strips any: it leaves the file alone.
-    shared_note="" plugin_machine=0
-    install_mode="$(CLAUDE_DIR="$CLAUDE_DIR" bash "$SELF_DIR/onboard-detect.sh" mode 2>/dev/null || echo none)"
-    case "$install_mode" in
-      plugin|both)
-        plugin_machine=1
-        shared_note=" (project settings.json left alone, the kit plugin already registers every hook)"
-        ;;
-    esac
-
+  if [ "$plugin_machine" -eq 1 ]; then
+    if [ "$DRY" -eq 1 ]; then note "leave $project_settings alone$shared_note"
+    else echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}$shared_note"; fi
+  elif [ -z "$settings_src" ]; then
+    if [ "$SRC_ROOT" = "$KIT_ROOT" ]; then
+      echo "adopt: warning: kit settings.json not found in $SRC_ROOT; skipping $project_settings hook wiring (re-run install.sh)" >&2
+    else
+      echo "adopt: warning: kit settings.json not found in $SRC_ROOT or $KIT_ROOT; skipping $project_settings hook wiring (re-run install.sh)" >&2
+    fi
+  elif [ "$DRY" -eq 1 ]; then
+    note "wire $project_settings for modules:${enabled_list:-<none>} (hooks:${wired_hook_names:-none})"
+  elif [ -z "$wired_hook_names" ] && [ ! -f "$project_settings" ]; then
+    # Nothing to add and no file to clean: do not create an empty settings.json.
+    echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}"
+  else
     hook_re=""
     for h in $wired_hook_names; do
       esc="$(printf '%s' "$h" | sed 's/\./\\./g')"
       if [ -z "$hook_re" ]; then hook_re="$esc"; else hook_re="$hook_re|$esc"; fi
     done
 
-    if [ "$plugin_machine" -eq 1 ]; then
-      if [ "$DRY" -eq 1 ]; then note "leave $project_settings alone$shared_note"
-      else echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}$shared_note"; fi
-    elif [ "$DRY" -eq 1 ]; then
-      note "wire $project_settings for modules:${enabled_list:-<none>} (hooks:${wired_hook_names:-none})"
-    elif [ -z "$wired_hook_names" ] && [ ! -f "$project_settings" ]; then
-      # Nothing to add and no file to clean: do not create an empty settings.json.
-      echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}"
+    # Whole kit command strings, not hook basenames: a rewrite that keeps the same hooks but
+    # changes how they are invoked (the anchor-root.sh prefix) is still a change to report.
+    before_wired=""
+    [ -f "$project_settings" ] && before_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -F 'dwarves-kit/hooks/' | sort -u)"
+
+    filtered="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+    if [ -n "$hook_re" ]; then
+      jq --arg re "$hook_re" '
+        .hooks |= (
+          to_entries | map(
+            .value |= (
+              map(.hooks |= map(select(.command | test($re)))) | map(select(.hooks | length > 0))
+            )
+          ) | from_entries
+        )
+      ' "$settings_src" > "$filtered" 2>/dev/null || echo '{"hooks":{}}' > "$filtered"
     else
-      # Whole kit command strings, not hook basenames: a rewrite that keeps the same hooks but
-      # changes how they are invoked (the anchor-root.sh prefix) is still a change to report.
-      before_wired=""
-      [ -f "$project_settings" ] && before_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -F 'dwarves-kit/hooks/' | sort -u)"
-
-      filtered="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
-      if [ -n "$hook_re" ]; then
-        jq --arg re "$hook_re" '
-          .hooks |= (
-            to_entries | map(
-              .value |= (
-                map(.hooks |= map(select(.command | test($re)))) | map(select(.hooks | length > 0))
-              )
-            ) | from_entries
-          )
-        ' "$settings_src" > "$filtered" 2>/dev/null || echo '{"hooks":{}}' > "$filtered"
-      else
-        echo '{"hooks":{}}' > "$filtered"
-      fi
-
-      mkdir -p "$(dirname "$project_settings")"
-      # One code path for both "no project settings.json yet" and "re-wiring an existing
-      # one" (a missing file reads as {}): strip any prior kit-module hook (dwarves-kit/
-      # hooks/*, added by an earlier adopt run), then union in the currently-enabled set.
-      # Canonicalized (jq -S, arrays sorted by their own JSON text) so a re-run over an
-      # UNCHANGED .kit.toml reproduces byte-identical output -- adopt's own idempotency
-      # invariant (test-adopt.sh), not just "the same hook names, any order".
-      existing_json='{}'
-      [ -f "$project_settings" ] && existing_json="$(cat "$project_settings")"
-      merged="$(jq -n --argjson existing "$existing_json" --slurpfile kit "$filtered" '
-        $existing as $ex | ($kit[0].hooks // {}) as $kh
-        | $ex
-        | .hooks = (
-            ((($ex.hooks // {}) | to_entries
-              | map(.value |= (
-                  map(.hooks |= map(select(.command | tostring | contains("dwarves-kit/hooks/") | not)))
-                  | map(select(.hooks | length > 0))
-                ))
-             ) + ($kh | to_entries))
-            | group_by(.key)
-            | map({
-                key: .[0].key,
-                value: ([.[].value[]] | unique_by(tostring) | sort_by(tostring))
-              })
-            | sort_by(.key)
-            | from_entries
-          )
-      ' 2>/dev/null)"
-      if [ -n "$merged" ] && echo "$merged" | jq -S '.' >/dev/null 2>&1; then
-        echo "$merged" | jq -S '.' > "$project_settings"
-      else
-        echo "adopt: warning: jq merge of $project_settings failed; left untouched" >&2
-      fi
-      rm -f "$filtered"
-
-      after_wired=""
-      [ -f "$project_settings" ] && after_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -F 'dwarves-kit/hooks/' | sort -u)"
-      [ "$before_wired" != "$after_wired" ] && did=1
-      echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}"
+      echo '{"hooks":{}}' > "$filtered"
     fi
+
+    mkdir -p "$(dirname "$project_settings")"
+    # One code path for both "no project settings.json yet" and "re-wiring an existing
+    # one" (a missing file reads as {}): strip any prior kit-module hook (dwarves-kit/
+    # hooks/*, added by an earlier adopt run), then union in the currently-enabled set.
+    # Canonicalized (jq -S, arrays sorted by their own JSON text) so a re-run over an
+    # UNCHANGED .kit.toml reproduces byte-identical output -- adopt's own idempotency
+    # invariant (test-adopt.sh), not just "the same hook names, any order".
+    existing_json='{}'
+    [ -f "$project_settings" ] && existing_json="$(cat "$project_settings")"
+    merged="$(jq -n --argjson existing "$existing_json" --slurpfile kit "$filtered" '
+      $existing as $ex | ($kit[0].hooks // {}) as $kh
+      | $ex
+      | .hooks = (
+          ((($ex.hooks // {}) | to_entries
+            | map(.value |= (
+                map(.hooks |= map(select(.command | tostring | contains("dwarves-kit/hooks/") | not)))
+                | map(select(.hooks | length > 0))
+              ))
+           ) + ($kh | to_entries))
+          | group_by(.key)
+          | map({
+              key: .[0].key,
+              value: ([.[].value[]] | unique_by(tostring) | sort_by(tostring))
+            })
+          | sort_by(.key)
+          | from_entries
+        )
+    ' 2>/dev/null)"
+    if [ -n "$merged" ] && echo "$merged" | jq -S '.' >/dev/null 2>&1; then
+      echo "$merged" | jq -S '.' > "$project_settings"
+    else
+      echo "adopt: warning: jq merge of $project_settings failed; left untouched" >&2
+    fi
+    rm -f "$filtered"
+
+    after_wired=""
+    [ -f "$project_settings" ] && after_wired="$(jq -r '[.hooks // {} | to_entries[]? | .value[]? | .hooks[]? | .command] | .[]' "$project_settings" 2>/dev/null | grep -F 'dwarves-kit/hooks/' | sort -u)"
+    [ "$before_wired" != "$after_wired" ] && did=1
+    echo "adopt: project hook-module wiring for $TARGET -> modules:${enabled_list:-<none>}"
   fi
 fi
 
@@ -598,8 +601,7 @@ fi
 # person's pick still wins on their machine. An empty value never touches settings.json
 # and never removes a style file: handing control back is the operator's edit, not ours.
 if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/null 2>&1; then
-  KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-    style_name="$(kit_config_get "output.style" "")"
+  style_name="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "output.style" "")"
   case "$style_name" in
     */*|*..*) echo "adopt: warning: output.style '$style_name' is not a bare name; ignored" >&2; style_name="" ;;
   esac
