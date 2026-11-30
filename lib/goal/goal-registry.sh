@@ -41,6 +41,7 @@ LIB_ROOT="$(cd "$REG_SELF_DIR/.." && pwd)"  # the lib/ dir; cross-subsystem sibl
 # Reuse the gate's normalize + overlap functions (single source for disjointness).
 # shellcheck source=lib/gate/dispatch-gate.sh
 . "$LIB_ROOT/gate/dispatch-gate.sh"
+. "$REG_SELF_DIR/goal-lock.sh"
 
 # Empty globs expand to nothing instead of staying literal (safe iteration under set -e).
 shopt -s nullglob
@@ -85,8 +86,10 @@ _reg_check_slug() {
 # (kept exit-0 so it is safe inside command substitution under set -e).
 reg_get() {
   local file="$1" key="$2"
-  [ -f "$file" ] || return 0
-  awk -F= -v k="$key" '$1==k {sub(/^[^=]*=/,""); print; exit}' "$file"
+  local line; [ -e "$file" ] || [ -L "$file" ] || return 0
+  if [ -f "$file" ] && [ -r "$file" ] && { while IFS= read -r line || [ -n "$line" ]; do case "$line" in "$key="*) printf '%s\n' "${line#*=}"; return 0;; esac; done < "$file"; } 2>/dev/null; then return 0; fi
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  echo "REFUSED: goal-registry: cannot read record '$file'" >&2; return 1
 }
 
 # --- disjointness against active goals --------------------------------------
@@ -104,7 +107,7 @@ _reg_overlap() {
     [ -n "$a" ] || continue
     na="$(gate_normalize_glob "$a")"
     case "$na" in '?'*) return 0;; esac
-    for b in "${blist[@]}"; do
+    for b in "${blist[@]+"${blist[@]}"}"; do
       [ -n "$b" ] || continue
       nb="$(gate_normalize_glob "$b")"
       case "$nb" in '?'*) return 0;; esac
@@ -122,9 +125,9 @@ _reg_first_collision() {
   local self="$1" raw="$2" dir f other ot
   dir="$(registry_dir)" || return $?
   for f in "$dir"/*.goal; do
-    other="$(reg_get "$f" slug)"
+    other="$(reg_get "$f" slug)" || return $?
     [ "$other" = "$self" ] && continue
-    ot="$(reg_get "$f" touches)"
+    ot="$(reg_get "$f" touches)" || return $?
     if _reg_overlap "$raw" "$ot"; then
       printf '%s\n' "$other"
       return 0
@@ -145,18 +148,18 @@ reg_claim() {
   fi
   _reg_check_slug "$slug" || return $?
   local dir; dir="$(registry_dir)" || return $?
-  mkdir -p "$dir"
+  goal_lock "$dir/.claim.lock" || return $?
 
   # Gate this goal's declared globs against every active registered goal.
   local collision
-  collision="$(_reg_first_collision "$slug" "${globs[*]}")"
+  collision="$(_reg_first_collision "$slug" "${globs[*]}")" || return $?
   if [ -n "$collision" ]; then
     echo "REFUSED: goal '$slug' overlaps running goal '$collision' (declared globs not disjoint). Serialize or repick." >&2
     return 1
   fi
 
   # Write my record. Single-writer: only this session writes <slug>.goal.
-  local now branch worktree
+  local now branch worktree tmp="$dir/.$slug.tmp.$$"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
   worktree="$(git rev-parse --show-toplevel 2>/dev/null || echo '?')"
@@ -168,11 +171,11 @@ reg_claim() {
     printf 'touches=%s\n' "${globs[*]}"
     printf 'started=%s\n' "$now"
     printf 'updated=%s\n' "$now"
-  } > "$dir/$slug.goal"
+  } > "$tmp" && mv -f "$tmp" "$dir/$slug.goal" || { rm -f "$tmp"; return 1; }
 
   # Last-writer-loud re-read (edge case 1): if a conflicting active goal
   # appeared between the gate and the write, back out and fail loud.
-  collision="$(_reg_first_collision "$slug" "${globs[*]}")"
+  collision="$(_reg_first_collision "$slug" "${globs[*]}")" || { rm -f "$dir/$slug.goal"; return 1; }
   if [ -n "$collision" ]; then
     rm -f "$dir/$slug.goal"
     echo "REFUSED (race): goal '$slug' overlaps '$collision' on re-read; re-run." >&2
