@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # always: scans lib, hooks and bin for a hand-copied board vocabulary, so any diff can break it
 # The board row machine is declared once, in lib/board/states.tsv, and every reader derives
-# from it (docs/briefs/DECISION-BRIEF-declared-state-machines.md).
+# from it (de38da2f:docs/briefs/DECISION-BRIEF-declared-state-machines.md).
 #
 # Why this suite exists: the vocabulary used to be hand-copied into six files across bash and
 # Python with nothing checking they agreed. This suite pins the table's shape, proves every

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319  # chk reads the status of the [ ] test on the line before
 # test-doc-figures.sh -- lib/system-design/doc-figures keeps docs/figures honest: check passes on the
 # committed state, and fails on an edited sheet with no re-render, a missing PNG, a manifest entry
 # with no sheet, and a doc reference to an unknown figure id. Every mutation runs on a temp copy.

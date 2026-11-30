@@ -23,7 +23,7 @@ The cockpit board: a kanban over each repo's `_meta/BACKLOG.md`. The markdown fi
 
 **State check**
 
-`board state-check` is a generic engine: the kit holds no registry, a consumer repo keeps its own TOML file and calls the engine. It never touches the board's own `states.tsv` (the board stays permissive by design, see `docs/specs/SPEC-417-declared-board-states.md` and `history/2026-12-01:docs/briefs/DECISION-BRIEF-declared-state-machines.md`); a repo opts in by writing a registry and wiring the call.
+`board state-check` is a generic engine: the kit holds no registry, a consumer repo keeps its own TOML file and calls the engine. It never touches the board's own `states.tsv` (the board stays permissive by design, see `docs/specs/SPEC-417-declared-board-states.md` and `de38da2f:docs/briefs/DECISION-BRIEF-declared-state-machines.md`); a repo opts in by writing a registry and wiring the call.
 
 ```bash
 bin/board state-check --all [--strict]    # report every checked machine; --strict exits 1 on undeclared values or drift

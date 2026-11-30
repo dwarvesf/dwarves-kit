@@ -5,7 +5,7 @@ Tool-agnostic front door (Claude Code, Codex, Gemini, human): four-zone operate-
 ## Enforcement boundary
 
 **Contract, not a guardrail.** Hooks share one entry (`hooks/anchor-root.sh`); coverage varies by runtime:
-- **Claude Code** enforces everything (full lifecycle hooks in `hooks/hooks.json` / `settings.json`).
+- **Claude Code** enforces everything (all hooks in `hooks/hooks.json` / `settings.json`).
 - **Codex, Antigravity (`agy`), and Devin** enforce the 12 PreToolUse/Stop guards via `hooks/anchor-root.sh --runtime <codex|agy|devin>` (`hooks/codex-hooks.json` trusted in `/hooks`; `hooks/agy-hooks.json` and `hooks/devin-hooks.json` owner-registered with `DEVKIT_ROOT`; `docs/reference/agent-runtimes.md`).
 - **Other runtimes** (or unregistered manifests) are **advisory only**.
 
@@ -33,7 +33,7 @@ Stuck -> zone 4; never churn.
 - **One rid:** `<rid>` = `bash "$K/lib/gate/gate-ledger.sh" rid` (branch slug, `type/` stripped; refuses master/main/detached).
 - **Show the road, then your position on it:** `bash "$K/lib/gate/gate-ledger.sh" plan <lane>`, `bash "$K/lib/gate/gate-ledger.sh" progress <rid> <lane>` per phase, `bash "$K/lib/telemetry/lane-telemetry.sh" trace <rid>`.
 - **Review & battery:** `lib/` or `hooks/` uses `/kit:review-team`; `/kit:battery` skips small diffs (`bash "$K/lib/gate/battery-gate.sh"`).
-- **Gates:** `bash "$K/lib/gate/gate-ledger.sh" record <rid> <Phase> ran|skipped "<why>"` (`ship-gate` blocks missing required gates without `ran`/`override`; `bash "$K/lib/gate/gate-ledger.sh" descent <rid> <lane>` checks order). `bash "$K/lib/gate/gate-ledger.sh" outcome`, `bash "$K/lib/spec/spec-next.sh" reserve`, `bash "$K/lib/gate/proof-table-gen.sh" <rid>`: `docs/WORKFLOW.md`, `docs/verification/README.md`.
+- **Gates:** `bash "$K/lib/gate/gate-ledger.sh" record <rid> <Phase> ran|skipped "<why>"` (`ship-gate` blocks missing gates without `ran`/`override`; `bash "$K/lib/gate/gate-ledger.sh" descent <rid> <lane>` checks order). `bash "$K/lib/gate/gate-ledger.sh" outcome` (`HOOK-ENFORCED` at ship), `bash "$K/lib/spec/spec-next.sh" reserve`, `bash "$K/lib/gate/proof-table-gen.sh" <rid>`: `docs/WORKFLOW.md`, `docs/verification/README.md`.
 
 ## 3. Done means
 

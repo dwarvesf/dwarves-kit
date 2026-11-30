@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lib/loop/ql-verdict.sh is the one parser for QL-VERDICT round markers, and `resume` derives a
-# bounded loop's position from its own record (docs/briefs/DECISION-BRIEF-loop-resume.md).
+# bounded loop's position from its own record (de38da2f:docs/briefs/DECISION-BRIEF-loop-resume.md).
 #
 # Run: bash tests/test-ql-verdict.sh   (exit 0 = all green)
 set -uo pipefail

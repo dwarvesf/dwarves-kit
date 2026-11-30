@@ -149,6 +149,7 @@ assert_eq "architecture.md inventory table rows == live file count ($ARCH_TABLE_
 # every addition and cost more to maintain than they informed; the operator retired them).
 # Completeness is still pinned below by the ROW checks, live tree vs table rows, both sides
 # computed, no hand-maintained number anywhere.
+# shellcheck disable=SC2034  # retained hook-count helper in meta suite
 HOOK_COUNT=$(ls "$KIT_DIR/hooks/"*.sh 2>/dev/null | wc -l | tr -d ' ')
 
 # SG-10 (harness-loop): the roster inventories stay pinned to live counts , the agents table sat

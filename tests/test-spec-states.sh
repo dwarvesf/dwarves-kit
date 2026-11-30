@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The spec `Status:` header is declared once, in lib/spec/states.tsv, and read once, by
-# lib/spec/spec-status.sh (docs/briefs/DECISION-BRIEF-declared-state-machines.md).
+# lib/spec/spec-status.sh (de38da2f:docs/briefs/DECISION-BRIEF-declared-state-machines.md).
 #
 # Why this suite exists: six readers (context-readiness, spec-drift-guard, pre-compact-backup,
 # post-compact-reinject, spec-index, goal-drafts) each parsed the header with their own regex and
@@ -331,7 +331,7 @@ set_rc "$f" SHIPPED
 f="$(wf w-mode $'# T\nStatus: VALIDATED')"; chmod 640 "$f"
 set_rc "$f" SHIPPED
 mode="$(ls -l "$f" | cut -c1-10)"
-leftover="$(ls "$TMP" | grep -c 'w-mode.md\.' || true)"
+leftover="$(find "$TMP" -maxdepth 1 -name 'w-mode.md.*' | wc -l | tr -d ' ')"
 [ "$mode" = "-rw-r-----" ] && [ "$leftover" = 0 ] && pass "set: mode kept, no temp file left" || fail "set: mode=$mode leftover=$leftover"
 
 [ "$FAILED" -eq 0 ] && { echo "All spec-states tests passed."; exit 0; }

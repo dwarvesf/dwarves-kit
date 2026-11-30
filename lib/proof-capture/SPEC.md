@@ -1,6 +1,6 @@
 # proof-capture: interface and invariants
 
-One page. The build story, the options that were rejected and the validation record are in `docs/specs/SPEC-427-visual-proof-module.md` (archived brief: `history/2026-12-01:docs/briefs/DECISION-BRIEF-visual-proof-module.md`). The full contract with the exact messages is in `README.md`.
+One page. The build story, the options that were rejected and the validation record are in `docs/specs/SPEC-427-visual-proof-module.md` (archived brief: `de38da2f:docs/briefs/DECISION-BRIEF-visual-proof-module.md`). The full contract with the exact messages is in `README.md`.
 
 ## Interface
 

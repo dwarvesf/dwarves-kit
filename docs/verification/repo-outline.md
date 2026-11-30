@@ -17,7 +17,8 @@ Before/after proof for the repository outline cleanup on `chore/repo-outline` re
 | `tests/test-kit-contract.sh` | `33 / 33` (`EXIT=0`; 12 allowlist rows) | `33 / 33` (`EXIT=0`; 9 allowlist rows) |
 | `tests/test-no-personal-paths.sh` | `3 / 3` (`EXIT=0`) | `3 / 3` (`EXIT=0`) |
 | `tests/test-no-scattered-ids.sh` | `9 / 9` (`EXIT=0`) | `9 / 9` (`EXIT=0`) |
-| `AGENTS.md` size and `$K` paths | `6948` bytes | `6987` bytes (< 7 KB); all 12 `$K` paths exist and are executable |
+| `tests/test-kri-wiring.sh` | `31 / 31` (`EXIT=0`) | `31 / 31` (`EXIT=0`) |
+| `AGENTS.md` size and `$K` paths | `6948` bytes | `6993` bytes (< 7 KB); all 12 `$K` paths exist and are executable |
 | `tests/test-adopt.sh` | `88 / 88` (`de38da2f`) | `88 / 88` (`EXIT=0`, after recording new `AGENTS.md` sha256 in `lib/adopt/agents-known.sha256`) |
 | Throwaway `HOME` install + adopt + uninstall | `install=0`, `8752 KB`, `adopt=0`, `check=0`, `uninstall=0`, `dangling=0` | `install=0`, `8728 KB`, `has_settings_json=yes`, `repo_has_settings=yes`, `adopt=0`, `check=0`, `idempotent=0`, `uninstall=0`, `dangling=0` |
 
@@ -210,6 +211,7 @@ git show origin/master:docs/reference/FEATURES.md > "$TMP/FEATURES.before.md" &&
 bash lib/registry/feature-registry.sh check "$TMP/FEATURES.before.md"
 ```
 Exit: `1`
+Verdict: RED
 Output:
 ```text
 feature-registry: .../FEATURES.before.md has DRIFTED; regenerate with 'feature-registry.sh check --fix'
@@ -227,6 +229,7 @@ git -C "$TMP" add README.md docs/README.md && \
 bash lib/docdrift/refcheck.sh scan --repo "$TMP"
 ```
 Exit: `0` (scanner reports dead refs on stdout)
+Verdict: RED
 Output:
 ```text
 README.md	2	tick	docs/HISTORY.md
