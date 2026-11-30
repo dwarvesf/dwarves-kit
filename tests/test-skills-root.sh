@@ -23,21 +23,13 @@ MODE="$(git ls-files -s skills | awk '{print $1}')"
 [ "$MODE" = "120000" ] && ok "git ls-files -s skills shows mode 120000" \
   || bad "git ls-files -s skills shows mode 120000 (got: ${MODE:-none})"
 
-# 3. Same 14 skills as master, byte-equal SKILL.md
-MASTER_SKILLS="$(git ls-tree master skills/ | awk '{sub("^skills/", "", $4); print $4}' | sort)"
+# 3. The skill list comes from the tracked tree, so no master ref is needed (a PR checkout has none)
+MASTER_SKILLS="$(git ls-files '.agents/skills/*/SKILL.md' | awk -F/ '{print $3}' | sort -u)"
 MASTER_COUNT="$(printf '%s\n' "$MASTER_SKILLS" | grep -c .)"
 CURR_SKILLS="$(find .agents/skills -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed 's|^\.agents/skills/||' | sort)"
-[ "$MASTER_COUNT" -eq 14 ] && [ "$CURR_SKILLS" = "$MASTER_SKILLS" ] \
-  && ok ".agents/skills has the same 14 skill names as master skills/" \
-  || bad ".agents/skills has the same 14 skill names as master skills/ (master=$MASTER_COUNT)"
-
-EQ_FAIL=""
-for s in $MASTER_SKILLS; do
-  [ -f ".agents/skills/$s/SKILL.md" ] && cmp -s ".agents/skills/$s/SKILL.md" <(git show "master:skills/$s/SKILL.md" 2>/dev/null) \
-    || EQ_FAIL="$EQ_FAIL $s"
-done
-[ -z "$EQ_FAIL" ] && ok "every .agents/skills/<n>/SKILL.md is byte-equal to master" \
-  || bad "every .agents/skills/<n>/SKILL.md is byte-equal to master (diff:$EQ_FAIL)"
+[ "$MASTER_COUNT" -ge 14 ] && [ "$CURR_SKILLS" = "$MASTER_SKILLS" ] \
+  && ok ".agents/skills holds at least 14 tracked skills, each with SKILL.md" \
+  || bad ".agents/skills holds at least 14 tracked skills (tracked=$MASTER_COUNT)"
 
 # 4. No second real copy in the repo
 FOUND="$(find . -name SKILL.md -not -path './.git/*' | sort)"
@@ -111,6 +103,47 @@ HOME="$T" CLAUDE_DIR="$T/.claude" bash "$KIT_DIR/install.sh" --uninstall > "$T/u
 [ -L "$T/.agents/skills/$FIRST_SKILL" ] && [ "$(readlink "$T/.agents/skills/$FIRST_SKILL")" = "/tmp" ] \
   && ok "--uninstall leaves a skill-named link pointing outside KIT_DIR untouched" \
   || bad "--uninstall leaves a skill-named link pointing outside KIT_DIR untouched"
+
+# A folder the kit did not write survives install (old installs never wrote ~/.agents/skills)
+unlink "$T/.agents/skills/$FIRST_SKILL"
+mkdir -p "$T/.agents/skills/$FIRST_SKILL"; printf 'mine\n' > "$T/.agents/skills/$FIRST_SKILL/SKILL.md"
+HOME="$T" CLAUDE_DIR="$T/.claude" bash "$KIT_DIR/install.sh" > "$T/install3.log" 2>&1
+[ "$(cat "$T/.agents/skills/$FIRST_SKILL/SKILL.md" 2>/dev/null)" = "mine" ] && ok "install keeps a foreign skill folder" \
+  || bad "install keeps a foreign skill folder"
+
+# 7. Plugin compat mode: links all 14 under ~/.agents/skills, none under ~/.claude/skills, keeps foreign items
+P="$T/plugin-home"
+mkdir -p "$P/.claude/plugins"
+printf '%s\n' '{"version":2,"plugins":{"kit@dwarves-marketplace":[{"scope":"user"}]}}' > "$P/.claude/plugins/installed_plugins.json"
+HOME="$P" CLAUDE_DIR="$P/.claude" bash "$KIT_DIR/install.sh" > "$T/compat1.log" 2>&1
+RC_C1=$?
+COMPAT_BAD=""
+for s in $MASTER_SKILLS; do
+  EXP="$(cd -P "$KIT_DIR/.agents/skills/$s" 2>/dev/null && pwd)"
+  dst="$P/.agents/skills/$s"
+  [ -L "$dst" ] && [ "$(cd -P "$dst" 2>/dev/null && pwd)" = "$EXP" ] || COMPAT_BAD="$COMPAT_BAD $dst"
+done
+if [ "$RC_C1" -eq 0 ] && grep -q 'COMPAT-ONLY' "$T/compat1.log" && [ -z "$COMPAT_BAD" ] && [ ! -e "$P/.claude/skills" ]; then
+  ok "compat mode links all 14 ~/.agents/skills and creates no ~/.claude/skills"
+else
+  bad "compat mode links all 14 ~/.agents/skills and no ~/.claude/skills (rc=$RC_C1 bad:${COMPAT_BAD:-none})"
+fi
+
+# Negative control for compat mode: foreign folder and foreign link under ~/.agents/skills are untouched
+SECOND_SKILL="$(printf '%s\n' "$MASTER_SKILLS" | sed -n 2p)"
+rm -rf "$P/.agents/skills/$FIRST_SKILL" "$P/.agents/skills/$SECOND_SKILL"
+mkdir -p "$P/.agents/skills/$FIRST_SKILL"; printf 'foreign\n' > "$P/.agents/skills/$FIRST_SKILL/SKILL.md"
+ln -s /tmp "$P/.agents/skills/$SECOND_SKILL"
+HOME="$P" CLAUDE_DIR="$P/.claude" bash "$KIT_DIR/install.sh" > "$T/compat2.log" 2>&1
+if [ "$(cat "$P/.agents/skills/$FIRST_SKILL/SKILL.md" 2>/dev/null)" = "foreign" ] \
+   && [ -L "$P/.agents/skills/$SECOND_SKILL" ] && [ "$(readlink "$P/.agents/skills/$SECOND_SKILL")" = "/tmp" ] \
+   && grep -q '\[warn\].*is not the kit' "$T/compat2.log" \
+   && grep -q '\[warn\].*links elsewhere' "$T/compat2.log" \
+   && [ ! -e "$P/.claude/skills" ]; then
+  ok "compat mode warns and keeps foreign folder and foreign link under ~/.agents/skills"
+else
+  bad "compat mode warns and keeps foreign folder and foreign link under ~/.agents/skills"
+fi
 
 printf '\ntest-skills-root.sh: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

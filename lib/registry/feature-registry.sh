@@ -425,7 +425,7 @@ check() {
 # hooks (+ hooks.json and settings.json for events), specs, tests/*.sh, and every lib script
 # (lib/**/tests/** are test refs; any lib script may carry a `# kit-verb:` marker).
 input_pattern() {
-  printf '%s\n' '^(commands/[^/]+\.md|agents/[^/]+\.md|skills/[^/]+/SKILL\.md|hooks/[^/]+\.sh|hooks/hooks\.json|settings\.json|tests/[^/]+\.sh|docs/specs/SPEC-[^/]+\.md|lib/.+\.(sh|py))$'
+  printf '%s\n' '^(commands/[^/]+\.md|agents/[^/]+\.md|(\.agents/)?skills/[^/]+/SKILL\.md|hooks/[^/]+\.sh|hooks/hooks\.json|settings\.json|tests/[^/]+\.sh|docs/specs/SPEC-[^/]+\.md|lib/.+\.(sh|py))$'
 }
 
 case "${1:-}" in
