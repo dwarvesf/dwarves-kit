@@ -1,37 +1,44 @@
 # Verification: consolelabs-devkit-urls
 
-Update live repository URLs, plugin manifests, badges, security contact target, adopt pointer template, webcheck User-Agent, and test defaults from `dwarvesf/dwarves-kit` to `consolelabs/devkit` (merge after repository transfer).
+Update live repository URLs, plugin manifests, badges, security contact target, runtime and contributor-harness docs, repokit metadata and Cursor rule mirror, adopt pointer template (`agents-known.sha256` preserved), webcheck User-Agent, and test defaults from `dwarvesf/dwarves-kit` to `consolelabs/devkit` (merge after repository transfer; marketplace `dwarves-marketplace` and private `dwarvesf/dwarves-kit-internal` retained).
 
 ## Green run
 ```
-Command: bash tests/test-adopt.sh && bash tests/test-meta.sh && bash tests/test-webcheck.sh && bash tests/test-pitch.sh && bash tests/test-gauntlet-proof-audit.sh
+Command: bash tests/test-adopt.sh && bash tests/test-meta.sh && bash tests/test-webcheck.sh && bash tests/test-pitch.sh && bash lib/registry/feature-registry.sh check
 Exit: 0
 Output:
-PASS=80 FAIL=0
-Passed: 943 / 943
+PASS=88 FAIL=0
+Passed: 945 / 945
 All meta tests passed.
-93 passed in 0.25s
+93 passed in 0.20s
 TOTAL: 30   PASS: 30   FAIL: 0
-=== 17/17 passed ===
+feature-registry: docs/reference/FEATURES.md is fresh
 Verdict: PASS
 ```
 
 ## Negative control
 ```
-Command: bash lib/gate/negctl.sh . "bash tests/test-meta-contract.sh" "git checkout origin/master -- examples/hello-spec/AGENTS.md"
-Exit: 0
+Command: bash tests/test-meta-contract.sh
+Exit: 1
 Output:
-Mutation: git checkout origin/master -- examples/hello-spec/AGENTS.md
-Changed: examples/hello-spec/AGENTS.md
-Exit: 1 (under mutation, RED expected)
-  === Results ===
-  Passed: 43 / 44
-  Failed: 1
-Restore: git checkout HEAD -- examples/hello-spec/AGENTS.md
-Exit: 0 (green after restore)
-Verdict: PASS
+  PASS WORKFLOW carries the descent contract
+  PASS gate-ledger dispatches the descent verb
+  PASS ship-gate carries the descent advisory
+  PASS stack-merge next_link self-reconciles every link
+  PASS gate-ledger documents the amend path
+
+=== Self-intro convention (SPEC-222) ===
+  PASS AGENTS.md carries the Self-intro convention section + banner format (SPEC-222)
+  PASS commands/start.md wires the self-intro banner (SPEC-222)
+  PASS commands/assign.md wires the self-intro banner (SPEC-222)
+  PASS commands/execute.md wires the self-intro banner (SPEC-222)
+
+=== Results ===
+Passed: 43 / 44
+Failed: 1
+Verdict: RED, as expected
 ```
-Reverted `examples/hello-spec/AGENTS.md` to the `origin/master` pointer (`dwarvesf/dwarves-kit`), causing `test-meta-contract.sh` to fail on pointer drift against `lib/adopt/AGENTS.pointer.md`, then restored to green.
+Broke via `bash scripts/negctl.sh "bash tests/test-meta-contract.sh" "git checkout origin/master -- examples/hello-spec/AGENTS.md"` (changed `examples/hello-spec/AGENTS.md` back to `dwarvesf/dwarves-kit`, causing `test-meta-contract.sh` to fail on pointer drift against `lib/adopt/AGENTS.pointer.md`). Restored with `git checkout`; the tree is clean and the test is green again (exit 0).
 
 ## Not proven
 - Live resolution of `https://github.com/consolelabs/devkit` (verified only after the owner executes the GitHub repository transfer and rename).
