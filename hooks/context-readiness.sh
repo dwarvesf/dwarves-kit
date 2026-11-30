@@ -144,7 +144,10 @@ OUTPUT=""
 [ -n "$WARNINGS" ] && OUTPUT+="| warn: ${WARNINGS}"
 
 if [ -n "$OUTPUT" ]; then
-  echo "{\"additionalContext\": \"[dwarves-kit] ${OUTPUT}\"}"
+  JSON=$(command -v jq >/dev/null 2>&1 && jq -cn --arg ctx "[dwarves-kit] ${OUTPUT}" \
+    '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:(if ($ctx|length)>400 then ($ctx[0:397]+"...") else $ctx end)}}' \
+    2>/dev/null) || JSON=""
+  if [ -n "$JSON" ]; then printf '%s\n' "$JSON"; else echo "{}"; fi
 else
   echo "{}"
 fi
