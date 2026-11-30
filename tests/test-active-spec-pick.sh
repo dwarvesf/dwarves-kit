@@ -59,7 +59,7 @@ mkheaderless() {
 
 compact_pre()  { ( cd "$1" && rm -rf .claude/backups && echo '{}' | bash "$KIT_DIR/hooks/pre-compact-backup.sh" >/dev/null 2>&1; sed -n '/^### Active spec/,/^### Recent/p' .claude/backups/*.md | sed -n '2p' ); }
 compact_post() { ( cd "$1" && bash "$KIT_DIR/hooks/post-compact-reinject.sh" </dev/null 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext' | grep '^SPEC: ' ); }
-readiness()    { ( cd "$1" && bash "$KIT_DIR/hooks/context-readiness.sh" </dev/null 2>/dev/null | jq -r '.additionalContext' | tr ' ' '\n' | grep '^spec:' ); }
+readiness()    { ( cd "$1" && bash "$KIT_DIR/hooks/context-readiness.sh" </dev/null 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext' | tr ' ' '\n' | grep '^spec:' ); }
 drift()        { ( cd "$1" && printf '{"tool_input":{"file_path":"%s"}}' "$2" | bash "$KIT_DIR/hooks/spec-drift-guard.sh" 2>/dev/null | grep -c 'is not in any active spec' ); }
 index_ns()     { ( cd "$1" && bash "$KIT_DIR/lib/spec/spec-index.sh" list 2>/dev/null | grep -v '^ ' | grep -v '^$' ); }
 
@@ -107,7 +107,7 @@ spec "$G/docs/specs/SPEC-001-gate.md" DRAFT; spec "$G/docs/specs/SPEC-002-gate-e
 git -C "$G" add -A; git -C "$G" commit -qm init; git -C "$G" checkout -q -b feat/gate
 eq "readiness: an open spec named by the branch beats a token match on a sibling" "$(readiness "$G")" "spec:DRAFT"
 # a kit whose lib lacks spec-active.sh: no spec resolved, the hook still answers
-STALE_RD="$( cd "$F" && bash "$STALE/hooks/context-readiness.sh" </dev/null 2>/dev/null | jq -r '.additionalContext' | tr ' ' '\n' | grep -c '^spec:' || true)"
+STALE_RD="$( cd "$F" && bash "$STALE/hooks/context-readiness.sh" </dev/null 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext' | tr ' ' '\n' | grep -c '^spec:' || true)"
 eq "readiness on a partial install: no spec token, no crash" "$STALE_RD" "0"
 
 echo "== drift guard: the union of open specs =="
