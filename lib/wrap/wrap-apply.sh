@@ -340,6 +340,21 @@ _emit_sweep_row() {
     }' >> "$_SWEEP_ROWS_FILE"
 }
 
+# _wt_ignored_guard <wt> <main> -- 0 when removal would lose an ignored path or status is unknown;
+# sets WT_IGN_MSG to the skip reason.
+WT_IGN_MSG=""
+_wt_ignored_guard() {
+  local wt="$1" main="$2" blockers nb first
+  WT_IGN_MSG=""
+  if ! _wt_status "$wt"; then WT_IGN_MSG="git status failed"; return 0; fi
+  if [ "$WT_ST_ODD" = 1 ]; then WT_IGN_MSG="a path holds a newline or tab"; return 0; fi
+  blockers="$(_wt_ignored_blockers "$wt" "$main")"
+  [ -n "$blockers" ] || return 1
+  nb="$(printf '%s\n' "$blockers" | grep -c .)"; first="${blockers%%$'\n'*}"
+  WT_IGN_MSG="${nb} ignored paths would be lost, first $(_san "$first")"
+  return 0
+}
+
 # A worktree path may carry a newline, so the record stream is NUL-delimited: `--porcelain -z`
 # terminates every attribute with NUL, which keeps the path whole.
 _apply_worktrees() {
@@ -511,6 +526,15 @@ _apply_worktrees() {
       fi
       continue
     fi
+    if _wt_ignored_guard "$wt" "$main_wt"; then
+      echo "     SKIP $(_san "$wt"): ${WT_IGN_MSG}"
+      if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
+        IFS=$'\t' read -r pr_n pr_st <<< "$(_sweep_row_pr_info "$repo" "$def" "$ghs" "$wtb" "$tip")"
+        own_c="$(_branch_own_commits "$repo" "$def" "$wtb")"
+        _emit_sweep_row worktree "$wt" "$wtb" keep "$WT_IGN_MSG" "$pr_n" "$pr_st" false null "$own_c" null
+      fi
+      continue
+    fi
     verdict="remove worktree ${wt} [${wtb}, ${lock}] and delete ${wtb} (${proof})"
     if [ "$APPLY" != 1 ]; then
       echo "     WOULD ${verdict}"
@@ -545,6 +569,13 @@ _apply_worktrees() {
       echo "     ${BUSY_MSG}"
       if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
         _emit_sweep_row worktree "$wt" "$wtb" keep "${BUSY_MSG#SKIP ${wt}: }" "$pr_n" "$pr_st" false "${BUSY_PID:-null}" "$own_c" null
+      fi
+      continue
+    fi
+    if _wt_ignored_guard "$wt" "$main_wt"; then
+      echo "     SKIP $(_san "$wt"): ${WT_IGN_MSG}"
+      if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
+        _emit_sweep_row worktree "$wt" "$wtb" keep "$WT_IGN_MSG" "$pr_n" "$pr_st" false null "$own_c" null
       fi
       continue
     fi
