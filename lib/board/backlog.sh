@@ -423,7 +423,7 @@ if os.environ.get("BACKLOG_LOCK_HELD"):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
     except (ValueError, OSError): sys.exit(f"backlog.sh {sys.argv[5]}: board lock not held")
 with board_lock(sys.argv[1]) as fh:
-    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN: signal.signal(signal.SIGINT, lambda *_: None)
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN: signal.signal(signal.SIGINT, lambda *_: signal.signal(signal.SIGINT, signal.SIG_DFL))
     rc = subprocess.Popen(sys.argv[3:], pass_fds=(fh.fileno(),), env=dict(os.environ, BACKLOG_LOCK_HELD=str(fh.fileno()))).wait()
     if rc == -signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGINT)
     sys.exit(128 - rc if rc < 0 else rc)
