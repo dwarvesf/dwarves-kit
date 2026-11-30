@@ -11,6 +11,7 @@ BASH_BIN="${BASH:-bash}"
 
 PASS=0
 FAIL=0
+SKIP=0
 TOTAL=0
 
 chk() {
@@ -22,6 +23,11 @@ chk() {
     printf '  FAIL %s%s\n' "$1" "${3:+ ($3)}"
     FAIL=$((FAIL + 1))
   fi
+}
+
+skip() {
+  printf '  SKIP %s\n' "$1"
+  SKIP=$((SKIP + 1))
 }
 
 SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/dk-board-lock-req.XXXXXX")" || exit 1
@@ -350,12 +356,12 @@ with board_lock(board) as fh:
         sys.exit("board_lock did not yield open handle")
     fh.write("lock-sentinel")
     fh.flush()
-    fd = fh.fileno()
-    env = dict(os.environ, BACKLOG_FILE=board, BACKLOG_LOCK_HELD=str(fd))
+    lock_fd = fh.fileno()
+    env = dict(os.environ, BACKLOG_FILE=board, BACKLOG_LOCK_HELD=str(lock_fd))
     os.chmod(lp, 0o000)
     try:
-        r1 = subprocess.call([sh, bl, "set", "WK-001", "claimed"], env=env, pass_fds=(fd,))
-        r2 = subprocess.call([sh, bl, "dedupe", "WK-002"], env=env, pass_fds=(fd,))
+        r1 = subprocess.call([sh, bl, "set", "WK-001", "claimed"], env=env, pass_fds=(lock_fd,))
+        r2 = subprocess.call([sh, bl, "dedupe", "WK-002"], env=env, pass_fds=(lock_fd,))
     finally:
         os.chmod(lp, 0o600)
     p1 = subprocess.call([sys.executable, "-c", probe, lp])
@@ -378,39 +384,60 @@ with open(sys.argv[1], "r") as fh:
 PY
 chk "lock is free after holder exits" "$?"
 
-# True holder starting the verb through time, a staying shell, env, nice, and gtimeout passes.
+# True holder starting the verb through time, a staying shell, env, nice, and timeout/gtimeout passes.
 B_WRAP="$REPO/handover-wrappers.md"
 new_board "$B_WRAP"
-TIME_BIN="$(command -v time 2>/dev/null || echo /usr/bin/time)"
-[ -x /usr/bin/time ] && TIME_BIN="/usr/bin/time"
+TIME_BIN=""
+if [ -x /usr/bin/time ]; then
+  TIME_BIN="/usr/bin/time"
+else
+  TIME_BIN="$(type -P time 2>/dev/null || true)"
+fi
 TIMEOUT_BIN="$(command -v gtimeout 2>/dev/null || command -v timeout 2>/dev/null || true)"
-chk "timeout binary available for wrapper test" "$([ -n "$TIMEOUT_BIN" ]; echo $?)"
+WRAPPERS_RAN="staying shell, env, nice"
+[ -n "$TIME_BIN" ] && WRAPPERS_RAN="time, $WRAPPERS_RAN"
+if [ -n "$TIMEOUT_BIN" ]; then
+  WRAPPERS_RAN="$WRAPPERS_RAN, $(basename "$TIMEOUT_BIN")"
+  EXPECTED_FINAL="shipped"
+else
+  EXPECTED_FINAL="executing"
+fi
 BOARD_SYNC_LIB="$SYNC_LIB" python3 - "$B_WRAP" "$BASH_BIN" "$BL" "$TIME_BIN" "$TIMEOUT_BIN" <<'PY' >"$SANDBOX/wrap.out" 2>"$SANDBOX/wrap.err" &
-import os, subprocess, sys
+import os, re, subprocess, sys
 sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
 from sync_core import board_lock
 board, sh, bl, time_bin, timeout_bin = sys.argv[1:6]
 with board_lock(board) as fh:
     if fh is None:
         sys.exit("board_lock did not yield open handle")
-    fd = fh.fileno()
-    env = dict(os.environ, BACKLOG_FILE=board, BACKLOG_LOCK_HELD=str(fd))
-    cmds = [
-        ("time", [time_bin, sh, bl, "set", "WK-001", "claimed"]),
-        ("shell-stays", [sh, "-c", '"$1" "$2" set WK-001 speccing; rc=$?; exit "$rc"', "_", sh, bl]),
-        ("env", ["env", sh, bl, "set", "WK-001", "validated"]),
-        ("nice", ["nice", "-n", "1", sh, bl, "set", "WK-001", "executing"]),
-        ("gtimeout", [timeout_bin, "30", sh, bl, "set", "WK-001", "shipped"]),
-    ]
-    for name, cmd in cmds:
-        rc = subprocess.call(cmd, env=env, pass_fds=(fd,))
-        if rc != 0:
-            sys.exit(f"wrapper {name} failed with rc={rc}")
+    lock_fd = fh.fileno()
+    env = dict(os.environ, BACKLOG_FILE=board, BACKLOG_LOCK_HELD=str(lock_fd))
+    cmds = []
+    if time_bin:
+        cmds.append(("time", [time_bin, sh, bl, "set", "WK-001", "claimed"], "claimed"))
+    cmds.extend([
+        ("shell-stays", [sh, "-c", '"$1" "$2" set WK-001 speccing; rc=$?; exit "$rc"', "_", sh, bl], "speccing"),
+        ("env", ["env", sh, bl, "set", "WK-001", "validated"], "validated"),
+        ("nice", ["nice", "-n", "1", sh, bl, "set", "WK-001", "executing"], "executing"),
+    ])
+    if timeout_bin:
+        cmds.append((os.path.basename(timeout_bin), [timeout_bin, "30", sh, bl, "set", "WK-001", "shipped"], "shipped"))
+    for name, cmd, want in cmds:
+        res = subprocess.run(cmd, env=env, pass_fds=(lock_fd,), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0:
+            detail = " ".join((res.stderr or res.stdout).split())
+            sys.exit(f"wrapper {name} failed with rc={res.returncode}: {detail}")
+        with open(board, "r") as bfh:
+            content = bfh.read()
+        if not re.search(r"^\| WK-001 \|.*\|[ \t]*" + re.escape(want) + r"[ \t]*\|$", content, re.M):
+            sys.exit(f"wrapper {name} did not apply state {want}")
 PY
 wait_bounded "$!" 150
 rc=$?
-chk "holder hand-over succeeds through time, staying shell, env, nice, and gtimeout" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc err=$(cat "$SANDBOX/wrap.err")"
-chk "wrapper hand-overs applied final state to WK-001" "$(grep -qE '^\| WK-001 \|.*shipped' "$B_WRAP"; echo $?)"
+chk "holder hand-over succeeds through $WRAPPERS_RAN" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc err=$(cat "$SANDBOX/wrap.err")"
+chk "wrapper hand-overs applied final state ($EXPECTED_FINAL) to WK-001" "$(grep -qE "^\| WK-001 \|.*${EXPECTED_FINAL}" "$B_WRAP"; echo $?)"
+[ -n "$TIME_BIN" ] || skip "holder hand-over through time (missing tool: /usr/bin/time)"
+[ -n "$TIMEOUT_BIN" ] || skip "holder hand-over through timeout/gtimeout (missing tool: gtimeout/timeout)"
 
 # dedupe-all <file> locks the explicit file argument, not the default BACKLOG_FILE.
 B_DEF="$REPO/default-board.md"
@@ -426,9 +453,9 @@ b_def, b_tgt, sh, bl = sys.argv[1:5]
 with board_lock(b_def) as fh:
     if fh is None:
         sys.exit(0)
-    fd = fh.fileno()
-    env = dict(os.environ, BACKLOG_FILE=b_def, BACKLOG_LOCK_HELD=str(fd))
-    sys.exit(subprocess.call([sh, bl, "dedupe-all", b_tgt], env=env, pass_fds=(fd,)))
+    lock_fd = fh.fileno()
+    env = dict(os.environ, BACKLOG_FILE=b_def, BACKLOG_LOCK_HELD=str(lock_fd))
+    sys.exit(subprocess.call([sh, bl, "dedupe-all", b_tgt], env=env, pass_fds=(lock_fd,)))
 PY
 wait_bounded "$!" 150
 rc=$?
@@ -443,9 +470,9 @@ b_def, b_tgt, sh, bl = sys.argv[1:5]
 with board_lock(b_tgt) as fh:
     if fh is None:
         sys.exit("board_lock did not yield open handle")
-    fd = fh.fileno()
-    env = dict(os.environ, BACKLOG_FILE=b_def, BACKLOG_LOCK_HELD=str(fd))
-    sys.exit(subprocess.call([sh, bl, "dedupe-all", b_tgt], env=env, pass_fds=(fd,)))
+    lock_fd = fh.fileno()
+    env = dict(os.environ, BACKLOG_FILE=b_def, BACKLOG_LOCK_HELD=str(lock_fd))
+    sys.exit(subprocess.call([sh, bl, "dedupe-all", b_tgt], env=env, pass_fds=(lock_fd,)))
 PY
 wait_bounded "$!" 150
 rc=$?
@@ -788,5 +815,9 @@ chk "child set fails when python3 exits 0 without running" "$([ "$rc" -ne 0 ]; e
 chk "board unchanged after no-op python3 attempts" "$(cmp -s "$SANDBOX/noop.orig" "$B_NOOP"; echo $?)"
 
 echo
-echo "test-board-lock-required: $PASS/$TOTAL passed, $FAIL failed"
+if [ "$SKIP" -gt 0 ]; then
+  echo "test-board-lock-required: $PASS/$TOTAL passed, $FAIL failed, $SKIP skipped"
+else
+  echo "test-board-lock-required: $PASS/$TOTAL passed, $FAIL failed"
+fi
 [ "$FAIL" -eq 0 ]
