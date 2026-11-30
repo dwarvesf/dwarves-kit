@@ -1,6 +1,6 @@
 # Verification: Repokit multi-contributor harness
 
-Adopted the Repokit harness into `dwarvesf/dwarves-kit` on branch `chore/repokit-harness`: added `repokit.toml` (with 7 documented waivers for `team-private` controls that do not fit a public open-source bash/CLI repo), `docs/team/TEAM-WORKFLOW.md`, `docs/team/OWNERS.md`, `docs/team/release.md`, `docs/product/DIRECTION.md`, `docs/product/design/guideline.md`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/task.yml`, `.github/workflows/repokit.yml`, `.githooks/{pre-commit,pre-push}`, `.claude/settings.json`, `.cursor/rules/repokit.mdc`, harness scripts under `scripts/`, a contributor dev-flow section in `CONTRIBUTING.md`, and a compact `## Contributor harness` section plus door table in `AGENTS.md` (6,948 bytes, under 7 KB). Left `.github/workflows/test.yml`, `hooks/`, and `lib/gate/` untouched.
+Adopted the Repokit harness into `dwarvesf/dwarves-kit` on branch `chore/repokit-harness`: added `repokit.toml` (with 8 documented waivers for `team-private` controls that do not fit a public open-source bash/CLI repo), `docs/team/TEAM-WORKFLOW.md`, `docs/team/OWNERS.md`, `docs/team/release.md`, `docs/product/DIRECTION.md`, `docs/product/design/guideline.md`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/task.yml`, `.github/workflows/repokit.yml`, `.githooks/{pre-commit,pre-push}`, `.claude/settings.json`, `.cursor/rules/repokit.mdc`, harness scripts under `scripts/`, a contributor dev-flow section in `CONTRIBUTING.md`, and a compact `## Contributor harness` section plus door table in `AGENTS.md` (6,948 bytes, under 7 KB). Left `.github/workflows/test.yml`, `hooks/`, and `lib/gate/` untouched.
 
 ## Green runs
 
@@ -92,7 +92,7 @@ Also verified `scripts/pr-shape.sh` before adding this proof file: exited 1 with
 Applied all 6 review blockers plus C6 secret-scan narrowing on `chore/repokit-harness`:
 - B1/B2 (`scripts/check.sh`): skip `pr-shape.sh` when no PR is open yet (and no `CHECK_PR_TITLE`/`CHECK_PR_BODY` is set) or when `BASE_SHA = HEAD_SHA`.
 - B3 (`scripts/doctor.sh`): set repo-local `core.hooksPath=.githooks` only when `core.hooksPath` is unset; when another `core.hooksPath` (such as a global secret-scan dispatcher) is already configured, preserve it and install chaining shims in `.git/hooks/{pre-commit,pre-push}`.
-- B4 (`scripts/pr-merge.sh`, `CONTRIBUTING.md`, `docs/team/TEAM-WORKFLOW.md`): reject `--allow-harness-change` (exit 2) and require a recorded latest `APPROVED` review on the exact PR head commit from a non-author maintainer via GitHub PR reviews API.
+- B4 (`scripts/pr-merge.sh`, `repokit.toml`, `CONTRIBUTING.md`, `docs/team/TEAM-WORKFLOW.md`): removed `--allow-harness-change` completely (no decoy string), required a recorded latest `APPROVED` review on the exact PR head commit from a non-author maintainer via GitHub PR reviews API, and recorded `MRG-06` as an explicit waiver in `repokit.toml`.
 - B5 (`scripts/agent-guard.sh`, `docs/verification/repokit-harness.md`): removed bypass-teaching text.
 - B6 (`scripts/pr-merge.sh`): without `--wait`, refuse when `statusCheckRollup` length is `0` (`no check has registered yet`).
 - C6 (`scripts/secret-scan.sh`, `tests/test-codex-hooks.sh`, `tests/gauntlet/cleanroom/persist-check.sh`, `tests/test-gauntlet-consumer.sh`): split the 5 synthetic fixture literals by shell concatenation and narrowed `EXCLUDE_FIXTURES` to `tests/fixtures/harvest-sweep/credential-evidence.txt` only.
@@ -144,6 +144,47 @@ Output:
 secret-scan: 2527 tracked files, no secret found
 test-codex-hooks                               ok
 run-all: all 1 suites passed, 0 skipped for missing tooling
+Verdict: PASS
+
+### Rebase onto `origin/master` (`c2ed1f49`) and honest `MRG-06` waiver
+
+Removed the decoy `--allow-harness-change` arm from `scripts/pr-merge.sh`, added an explicit `MRG-06` waiver in `repokit.toml`, and rebased `chore/repokit-harness` onto `origin/master` (`c2ed1f49`).
+
+Command: `repokit check .`
+Exit: 0
+Output:
+Level: M2 enforced
+Controls: 27 of 35 pass, 8 waived (profile team-private)
+... (stage table: S0 1/2, S1 2/3, S2 2/3, S3 7/8, S4 5/5, S5 4/5, S6 3/5, S7 3/3, S8 0/1; 8 waivers: IDEA-02, DSN-05, PLAN-03, BLD-05, MRG-06, CI-02, CI-03, OPS-01 until 2027-06-01)
+Next: nothing to do
+Verdict: PASS
+
+Command: `bash tests/test-repokit-harness.sh`
+Exit: 0
+Output:
+... (11 ok lines omitted, including B4a unknown-option rejection and real ~/.gitconfig checksum unchanged)
+Passed: 11 / 11
+All repokit-harness tests passed.
+Verdict: PASS
+
+Command: `bash tests/test-gauntlet-consumer.sh`
+Exit: 0
+Output:
+... (59 PASS lines omitted)
+== 59 passed, 0 failed ==
+Verdict: PASS
+
+Command: `bash tests/test-codex-manifest.sh`
+Exit: 0
+Output:
+... (8 PASS lines omitted)
+Results: 8 passed, 0 failed
+Verdict: PASS
+
+Command: `bash lib/registry/feature-registry.sh check && bash lib/gate/proof-ledger.sh check . origin/master`
+Exit: 0
+Output:
+feature-registry: docs/reference/FEATURES.md is fresh
 Verdict: PASS
 
 ## Not proven

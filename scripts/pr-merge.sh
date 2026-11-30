@@ -38,10 +38,6 @@ while [ $# -gt 0 ]; do
         ;;
     --dry-run) dry=1 ;;
     --wait) wait=1 ;;
-    --allow-harness-change | --allow-harness-change=*)
-        echo "pr-merge: --allow-harness-change is not accepted; MRG-06 requires a recorded approving review on the head commit from a second maintainer" >&2
-        exit 2
-        ;;
     --timeout | --timeout=*)
         if [ "$arg" = "--timeout" ]; then
             [ $# -gt 0 ] || {

@@ -47,6 +47,11 @@ reason = "lib/stats/pyproject.toml is tested by bash suites via tests/run-all.sh
 expires = "2027-06-01"
 
 [[waiver]]
+id = "MRG-06"
+reason = "Harness changes require a recorded non-author approving review on the head commit instead of a self-attested CLI flag."
+expires = "2027-06-01"
+
+[[waiver]]
 id = "OPS-01"
 reason = "Public open-source repo has no private daily stand-up digest or tracked _meta/BACKLOG.md."
 expires = "2027-06-01"
