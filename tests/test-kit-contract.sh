@@ -145,6 +145,14 @@ echo "== C2 wiring: every module executable is reachable from an operator surfac
 # only the session family (dispatched by lib/session/session.sh, asserted below) and
 # add-backlog (called by board.sh).
 WIRING_EXEMPT='session-observe|session-report|session-semantic|session-intel|session-recall|session-audit|add-backlog'
+c2_wired() {  # c2_wired <name> <paths...>: whole-token code match outside comments
+  local name="${1:-}" pat; [ $# -ge 2 ] && [ -n "$name" ] || return 1; shift
+  pat="$(printf '%s\n' "$name" | LC_ALL=C sed 's/[][\\^$.*+?(){}|]/\\&/g')"
+  { LC_ALL=C grep -rhIF -- "$name" "$@" 2>/dev/null || :; } \
+    | LC_ALL=C sed -e '/^[[:space:]]*#/d' -e 's/[[:blank:]]#.*//' \
+    | LC_ALL=C grep -E "(^|[^A-Za-z0-9_.-])${pat}(\$|[^A-Za-z0-9_./-])" >/dev/null
+}
+c2_unwired() { ( cd "$1" || exit 1
 unwired=""
 while IFS= read -r exe; do
   base="$(basename "$exe")"
@@ -155,9 +163,10 @@ while IFS= read -r exe; do
   # it exists so an old call-site keeps working. Requiring a bin/ shim for the shim is silly.
   grep -q 'is deprecated, use' "$exe" 2>/dev/null && continue
   # reachable if a bin/ entry mentions it, a lib/*/*.sh dispatcher execs it, or a hook calls it
-  if ! grep -rqF "$base" bin lib/*/*.sh hooks 2>/dev/null; then unwired="$unwired$exe\n"; fi
+  if ! c2_wired "$base" bin lib/*/*.sh hooks; then unwired="$unwired$exe\n"; fi
 done < <(find lib -path '*/bin/*' -type f -perm -u+x -not -path '*/.venv/*' -not -path '*/target/*' 2>/dev/null | sort)
-chk "no module executable is unreachable from bin/ or a dispatcher" "$(printf "%b" "$unwired")"
+printf "%b" "$unwired"; ); }
+chk "no module executable is unreachable from bin/ or a dispatcher" "$(c2_unwired .)"
 
 # C2b: the exempt list is not a free pass. Every exempt name must be provably reached by a
 # dispatcher case or a wrapper, or it is unwired and merely hiding behind the exemption.
@@ -377,7 +386,13 @@ rm -f "$TMP/nc/plant.py" "$TMP/nc/plant.sh" "$TMP/nc/plant2.sh"
 
 # C2: an unwired executable in a module bin/ (the session-audit / skill-improve shape)
 printf '#!/usr/bin/env bash\necho hi\n' > "$TMP/nc/bin/totally-unwired"; chmod +x "$TMP/nc/bin/totally-unwired"
-if ! grep -rqF "totally-unwired" bin lib/*/*.sh hooks 2>/dev/null; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
+if ! c2_wired "totally-unwired" bin lib/*/*.sh hooks; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
+mkdir -p "$TMP/nc/c2/lib/m/bin" "$TMP/nc/c2/bin" "$TMP/nc/c2/hooks"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/nc/c2/lib/m/bin/c2-whole"; chmod +x "$TMP/nc/c2/lib/m/bin/c2-whole"
+printf '# c2-whole\necho ok # c2-trail\nexec bar-c2-pre\nexec c2-post-bar\nexec "$DIR/c2-dir/sub"\nexec c2Xdot # c2.dot\necho "\303\251c2-real"\nexec "$DIR/c2-real" "$@"\n' > "$TMP/nc/c2/bin/disp"
+[ "$(c2_unwired "$TMP/nc/c2")" = "lib/m/bin/c2-whole" ] && ok "C2 loop catches comment-only exe" || bad "C2 loop missed comment-only exe"
+for n in c2-whole c2-trail c2-pre c2-post c2-dir c2.dot; do ! c2_wired "$n" "$TMP/nc/c2/bin" && ok "C2 rejects $n" || bad "C2 accepted $n"; done
+LC_ALL= LC_CTYPE= LANG=en_US.UTF-8 c2_wired "c2-real" "$TMP/nc/c2/bin" && LC_ALL= LC_CTYPE= LANG=C c2_wired "c2-real" "$TMP/nc/c2/bin" && ok "C2 accepts real call under UTF-8 and C" || bad "C2 rejected real call"
 
 # C5: a bespoke writer that name-drops the renderer IN A COMMENT (the evasion that passed)
 printf '# uses staging-format.py conventions\nprint("## [staged] forged")\n' > "$TMP/nc/lib/bespoke.py"
