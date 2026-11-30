@@ -1,0 +1,17 @@
+{
+  "conversationId": "{{SESSION}}",
+  "workspacePaths": [
+    "{{REPO}}"
+  ],
+  "transcriptPath": "{{HOME}}/transcript.jsonl",
+  "artifactDirectoryPath": "{{HOME}}/artifacts",
+  "modelName": "model",
+  "lastUserInput": "{{PROMPT}}",
+  "hookEventName": "Stop",
+  "cwd": "{{REPO}}",
+  "executionNum": 1,
+  "terminationReason": "NO_TOOL_CALL",
+  "error": "",
+  "fullyIdle": true,
+  "continuationActive": false
+}

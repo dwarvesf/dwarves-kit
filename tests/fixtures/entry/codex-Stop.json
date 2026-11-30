@@ -1,0 +1,11 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{HOME}}/transcript.jsonl",
+  "cwd": "{{REPO}}",
+  "hook_event_name": "Stop",
+  "model": "model",
+  "permission_mode": "default",
+  "turn_id": "{{TURN}}",
+  "stop_hook_active": false,
+  "last_assistant_message": "{{TEXT}}"
+}

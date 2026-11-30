@@ -8,7 +8,9 @@ KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 export KIT_CONFIG_OPERATOR="$KIT_DIR/tests/fixtures/gates-on"   # quality gates are opt-in; this suite exercises them ON
 CODEX_MANIFEST="${CODEX_MANIFEST:-$KIT_DIR/.codex-plugin/plugin.json}"
 CODEX_HOOKS_FILE="${CODEX_HOOKS_FILE:-$KIT_DIR/hooks/codex-hooks.json}"
-ADAPTER="$KIT_DIR/hooks/codex-hook-adapter.sh"
+ENTRY="$KIT_DIR/hooks/anchor-root.sh"
+NORMALIZER="$KIT_DIR/hooks/entry-normalize.jq"
+POLICIES=(safety-gate.sh secrets-guard.sh ship-gate.sh commit-format.sh board-row-gate.sh batch-debt-warn.sh spec-drift-guard.sh money-gate.sh tool-policy-guard.sh anti-rationalization.sh slop-cleaner.sh citation-guard.sh)
 TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/dwarves-kit-codex-hooks.XXXXXX")" || exit 1
 export DWARVES_KIT_LOG_DIR="$TEST_DIR/logs"
 export PLUGIN_ROOT="$KIT_DIR"
@@ -40,14 +42,14 @@ assert_equal() {
 run_adapter() {
   local event="$1" policy="$2" payload="$3"
   local stdout_file="$TEST_DIR/stdout" stderr_file="$TEST_DIR/stderr" rc=0
-  printf '%s' "$payload" | bash "$ADAPTER" "$event" "$policy" >"$stdout_file" 2>"$stderr_file" || rc=$?
+  printf '%s' "$payload" | bash "$ENTRY" --runtime codex --event "$event" "$KIT_DIR/hooks/$policy" >"$stdout_file" 2>"$stderr_file" || rc=$?
   printf '%s' "$rc"
 }
 
 run_adapter_in() {
   local cwd="$1" event="$2" policy="$3" payload="$4"
   local stdout_file="$TEST_DIR/stdout" stderr_file="$TEST_DIR/stderr" rc=0
-  printf '%s' "$payload" | (cd "$cwd" && bash "$ADAPTER" "$event" "$policy") >"$stdout_file" 2>"$stderr_file" || rc=$?
+  printf '%s' "$payload" | (cd "$cwd" && bash "$ENTRY" --runtime codex --event "$event" "$KIT_DIR/hooks/$policy") >"$stdout_file" 2>"$stderr_file" || rc=$?
   printf '%s' "$rc"
 }
 
@@ -71,8 +73,19 @@ if [ -f "$CODEX_MANIFEST" ] && [ -f "$CODEX_HOOKS_FILE" ]; then
 
   UNSUPPORTED=$(jq -r '.hooks | keys[]' "$CODEX_HOOKS_FILE" | grep -Ev '^(PreToolUse|Stop)$' || true)
   assert_equal "only supported phase-one events ship" "" "$UNSUPPORTED"
+  LEGACY_ADAPTER="codex-hook""-adapter"
+  if [ ! -e "$KIT_DIR/hooks/${LEGACY_ADAPTER}.sh" ] && ! grep -q "$LEGACY_ADAPTER" "$CODEX_HOOKS_FILE"; then
+    pass "no adapter file ships"
+  else
+    fail "no adapter file ships"
+  fi
+  pairs_of() {
+    jq -r '.hooks | to_entries[] | select(.key == "PreToolUse" or .key == "Stop") | .key as $e | .value[]?.hooks[]?.command | [scan("hooks/[A-Za-z0-9._-]+\\.sh")][-1] | "\($e):\(. // "")"' "$1" | sort
+  }
+  assert_equal "Codex PreToolUse and Stop pairs match hooks/hooks.json" "$(pairs_of "$KIT_DIR/hooks/hooks.json")" "$(pairs_of "$CODEX_HOOKS_FILE")"
 
-  for policy in safety-gate.sh secrets-guard.sh ship-gate.sh commit-format.sh anti-rationalization.sh; do
+  TOTAL_HOOKS="${#POLICIES[@]}"
+  for policy in "${POLICIES[@]}"; do
     COUNT=$(jq --arg policy "$policy" '[.hooks[][]?.hooks[]? | select(.command | contains($policy))] | length' "$CODEX_HOOKS_FILE")
     assert_equal "$policy appears exactly once" "1" "$COUNT"
     POLICY_HASH=$(shasum -a 256 "$KIT_DIR/hooks/$policy" | awk '{print $1}')
@@ -80,21 +93,25 @@ if [ -f "$CODEX_MANIFEST" ] && [ -f "$CODEX_HOOKS_FILE" ]; then
     assert_equal "$policy trust command pins its content hash" "1" "$HASH_COUNT"
   done
 
-  ADAPTER_HASH=$(shasum -a 256 "$ADAPTER" | awk '{print $1}')
-  HASHED_ADAPTER_COUNT=$(jq --arg hash "$ADAPTER_HASH" '[.hooks[][]?.hooks[]? | select(.command | contains($hash))] | length' "$CODEX_HOOKS_FILE")
-  assert_equal "every trust command pins the adapter content hash" "5" "$HASHED_ADAPTER_COUNT"
+  ENTRY_HASH=$(shasum -a 256 "$ENTRY" | awk '{print $1}')
+  HASHED_ENTRY_COUNT=$(jq --arg hash "$ENTRY_HASH" '[.hooks[][]?.hooks[]? | select(.command | contains($hash))] | length' "$CODEX_HOOKS_FILE")
+  assert_equal "every trust command pins the entry content hash" "$TOTAL_HOOKS" "$HASHED_ENTRY_COUNT"
+  NORM_HASH=$(shasum -a 256 "$NORMALIZER" | awk '{print $1}')
+  HASHED_NORM_COUNT=$(jq --arg hash "$NORM_HASH" '[.hooks[][]?.hooks[]? | select(.command | contains($hash))] | length' "$CODEX_HOOKS_FILE")
+  assert_equal "every trust command pins the normalizer content hash" "$TOTAL_HOOKS" "$HASHED_NORM_COUNT"
   PORTABLE_HASH_COUNT=$(jq '[.hooks[][]?.hooks[]? | select(.command | contains("sha256sum"))] | length' "$CODEX_HOOKS_FILE")
-  assert_equal "every trust command has a Linux checksum fallback" "5" "$PORTABLE_HASH_COUNT"
+  assert_equal "every trust command has a Linux checksum fallback" "$TOTAL_HOOKS" "$PORTABLE_HASH_COUNT"
   FIXED_SHASUM_COUNT=$(jq '[.hooks[][]?.hooks[]? | select(.command | contains("/usr/bin/shasum"))] | length' "$CODEX_HOOKS_FILE")
   assert_equal "trust commands do not require a fixed shasum path" "0" "$FIXED_SHASUM_COUNT"
+  TIMEOUT_30_COUNT=$(jq '[.hooks[][]?.hooks[]? | select(.timeout == 30)] | length' "$CODEX_HOOKS_FILE")
+  assert_equal "every hook keeps the 30s timeout" "$TOTAL_HOOKS" "$TIMEOUT_30_COUNT"
 
   MISSING=0
-  while IFS= read -r command; do
-    target=$(printf '%s\n' "$command" | awk '{print $NF}')
-    [ -n "$target" ] && [ -x "$KIT_DIR/hooks/$target" ] || MISSING=$((MISSING + 1))
-  done < <(jq -r '.hooks[][]?.hooks[]?.command' "$CODEX_HOOKS_FILE")
+  while IFS= read -r target; do
+    [ -n "$target" ] && [ -x "$KIT_DIR/$target" ] || MISSING=$((MISSING + 1))
+  done < <(jq -r '.hooks[][]?.hooks[]?.command | [scan("hooks/[A-Za-z0-9._-]+\\.sh")][-1] // ""' "$CODEX_HOOKS_FILE")
   assert_equal "every policy target exists and is executable" "0" "$MISSING"
-  if [ -x "$ADAPTER" ]; then pass "adapter command target is executable"; else fail "adapter command target is executable"; fi
+  if [ -x "$ENTRY" ] && [ -r "$NORMALIZER" ]; then pass "entry command target is executable"; else fail "entry command target is executable"; fi
 
   # A codex binary that never returns must not eat the runner ceiling. Bound a cheap liveness
   # probe first; a hang or a failure counts as "codex unavailable", like a missing binary.
@@ -119,13 +136,13 @@ if [ -f "$CODEX_MANIFEST" ] && [ -f "$CODEX_HOOKS_FILE" ]; then
   fi
 fi
 
-echo "Codex adapter behavior"
-RC=0
-printf '{}' | bash "$ADAPTER" >/dev/null 2>&1 || RC=$?
+echo "Codex entry behavior"
+RC=$(run_adapter PreToolUse safety-gate.sh '{}')
 assert_equal "standalone no-op smoke event is allowed" "0" "$RC"
 RC=0
-printf '{"hook_event_name":"PreToolUse"}' | bash "$ADAPTER" >/dev/null 2>&1 || RC=$?
+printf '{"hook_event_name":"PreToolUse"}' | bash "$ENTRY" --runtime codex >"$TEST_DIR/stdout" 2>"$TEST_DIR/stderr" || RC=$?
 assert_equal "untargeted real hook event fails closed" "2" "$RC"
+if grep -q 'failed closed' "$TEST_DIR/stderr"; then pass "untargeted real hook event reports failed closed"; else fail "untargeted real hook event reports failed closed"; fi
 RC=$(run_adapter PreToolUse safety-gate.sh '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /workspace/source"}}')
 assert_equal "destructive Bash command is blocked" "2" "$RC"
 RC=$(run_adapter PreToolUse safety-gate.sh '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status --short"}}')
@@ -135,7 +152,7 @@ assert_equal "trusted manifest command executes verified hook content" "0" "$RC"
 
 MUTATED_ROOT="$TEST_DIR/mutated-plugin"
 mkdir -p "$MUTATED_ROOT/hooks"
-cp "$ADAPTER" "$KIT_DIR/hooks/safety-gate.sh" "$MUTATED_ROOT/hooks/"
+cp "$ENTRY" "$NORMALIZER" "$KIT_DIR/hooks/safety-gate.sh" "$MUTATED_ROOT/hooks/"
 printf '\n# disposable trust mutation\n' >> "$MUTATED_ROOT/hooks/safety-gate.sh"
 RC=$(run_manifest_hook safety-gate.sh '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status --short"}}' "$MUTATED_ROOT")
 assert_equal "changed hook content is refused before execution" "2" "$RC"
@@ -145,8 +162,8 @@ echo "Codex trust repin"
 REPIN="$KIT_DIR/lib/codex/repin.sh"
 REPIN_ROOT="$TEST_DIR/repin-plugin"
 mkdir -p "$REPIN_ROOT/hooks"
-cp "$ADAPTER" "$CODEX_HOOKS_FILE" "$REPIN_ROOT/hooks/"
-for policy in safety-gate.sh secrets-guard.sh ship-gate.sh commit-format.sh anti-rationalization.sh; do
+cp "$ENTRY" "$NORMALIZER" "$CODEX_HOOKS_FILE" "$REPIN_ROOT/hooks/"
+for policy in "${POLICIES[@]}"; do
   cp "$KIT_DIR/hooks/$policy" "$REPIN_ROOT/hooks/"
 done
 
@@ -179,6 +196,16 @@ FIRST=$(shasum -a 256 "$REPIN_ROOT/hooks/codex-hooks.json" | awk '{print $1}')
 bash "$REPIN" "$REPIN_ROOT" >/dev/null 2>&1
 SECOND=$(shasum -a 256 "$REPIN_ROOT/hooks/codex-hooks.json" | awk '{print $1}')
 assert_equal "repin is idempotent" "$FIRST" "$SECOND"
+
+printf '\n# disposable jq repin mutation\n' >> "$REPIN_ROOT/hooks/entry-normalize.jq"
+RC=0
+bash "$REPIN" check "$REPIN_ROOT" >"$TEST_DIR/stdout" 2>"$TEST_DIR/stderr" || RC=$?
+assert_equal "repin check detects a stale jq pin" "1" "$RC"
+if grep -q 'entry-normalize.jq' "$TEST_DIR/stderr"; then pass "repin check names the stale jq file"; else fail "repin check names the stale jq file"; fi
+bash "$REPIN" "$REPIN_ROOT" >/dev/null 2>&1
+RC=0
+bash "$REPIN" check "$REPIN_ROOT" >/dev/null 2>&1 || RC=$?
+assert_equal "repin check passes after jq repin" "0" "$RC"
 
 RC=$(run_adapter PreToolUse commit-format.sh '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -m \"bad subject\""}}')
 assert_equal "invalid commit subject is blocked" "2" "$RC"
@@ -284,16 +311,17 @@ assert_equal "active Stop hook does not loop" "0" "$RC"
 
 RC=$(run_adapter PreToolUse safety-gate.sh '[]')
 assert_equal "non-object hook input fails closed" "2" "$RC"
-RC=$(run_adapter PreToolUse safety-gate.sh '{"hook_event_name":"Stop","tool_name":"Bash","tool_input":{"command":"git status"}}')
-assert_equal "wrong event payload fails closed" "2" "$RC"
+RC=$(run_adapter PostToolUse safety-gate.sh '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}')
+assert_equal "unsupported event fails closed" "2" "$RC"
+if grep -q 'failed closed' "$TEST_DIR/stderr"; then pass "unsupported event reports failed closed"; else fail "unsupported event reports failed closed"; fi
 
 for policy in safety-gate.sh secrets-guard.sh ship-gate.sh commit-format.sh anti-rationalization.sh; do
   event=PreToolUse
   [ "$policy" = "anti-rationalization.sh" ] && event=Stop
   RC=0
-  printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}' | PATH="$TEST_DIR" /bin/bash "$ADAPTER" "$event" "$policy" >"$TEST_DIR/stdout" 2>"$TEST_DIR/stderr" || RC=$?
+  printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}' | PATH="$TEST_DIR" /bin/bash "$ENTRY" --runtime codex --event "$event" "$KIT_DIR/hooks/$policy" >"$TEST_DIR/stdout" 2>"$TEST_DIR/stderr" || RC=$?
   assert_equal "$policy fails closed without jq" "2" "$RC"
-  if grep -q 'jq is required' "$TEST_DIR/stderr"; then pass "$policy names the missing dependency"; else fail "$policy names the missing dependency"; fi
+  if grep -q 'jq missing' "$TEST_DIR/stderr"; then pass "$policy names the missing dependency"; else fail "$policy names the missing dependency"; fi
 done
 
 SYNTHETIC_TOKEN='ghp_abcd1234abcd1234abcd1234abcd1234abcd'
