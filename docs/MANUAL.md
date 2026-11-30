@@ -82,7 +82,7 @@ Index by loop stage (formerly "leg"; [`reference/lifecycle.md`](reference/lifecy
 
 **Phase:** front door (retrofit the operate-contract onto a repo)
 **Reads:** the target dir (default: the repo root), its existing `AGENTS.md` / `CLAUDE.md` / `.kit.toml`, and `lib/config/modules.tsv` for the module list
-**Writes:** a small `AGENTS.md` pointer, a `CLAUDE.md` loader, a `WORKFLOW.md` pointer, `docs/verification/README.md` (the proof marker that makes the ship-gate engage), a fresh `.kit.toml`, and the project's `.claude/settings.json` hook entries for the enabled modules (skipped when the plugin is installed)
+**Writes:** a small `AGENTS.md` pointer, a `CLAUDE.md` loader, a `WORKFLOW.md` pointer, `docs/verification/README.md` (the proof marker that makes the ship-gate engage), a fresh `.kit.toml`, and the project's `<repo>/.claude/settings.json` hook entries for the enabled modules (skipped when the plugin is installed)
 **When to invoke:** the first time in a repo, or after editing `[modules]` in `.kit.toml` (`--refresh` re-wires). `--check` is status only. `--with a,b,c` seeds those modules in a FRESH `.kit.toml`. `--single-source` keeps one agent guide instead of a CLAUDE.md/AGENTS.md pair. Several repos at once: `bin/wrap adopt <repo>...`.
 **Common gotcha:** idempotent and non-destructive. A repo's own `AGENTS.md`, `CLAUDE.md`, or `.kit.toml` is never overwritten, and `--with` on an existing `.kit.toml` is a no-op. It installs pointers, never a copy of `lib/` or the full WORKFLOW. Detail: `commands/adopt.md`.
 
@@ -90,7 +90,7 @@ Index by loop stage (formerly "leg"; [`reference/lifecycle.md`](reference/lifecy
 
 **Phase:** intake (between type classification and the phase-0 `Done=` line)
 **Reads:** the repo's code, glossary, ADRs, and existing specs (to orient before asking); the task's key nouns and target paths for the unknown-density precheck
-**Writes:** each answer where it lives, as it resolves: the glossary (`CONTEXT.md`), `docs/QUALITY.md` for quality requirements, a sparse ADR for a hard-to-reverse trade-off, and the Q&A digest in the goal draft's or spec brief's Context. Records `grill ran` or `grill skipped` in the gate ledger.
+**Writes:** each answer where it lives, as it resolves: the glossary (`CONTEXT.md`), `<repo>/docs/QUALITY.md` for quality requirements, a sparse ADR for a hard-to-reverse trade-off, and the Q&A digest in the goal draft's or spec brief's Context. Records `grill ran` or `grill skipped` in the gate ledger.
 **When to invoke:** before work on any non-tiny task whose territory is unfamiliar. A precheck fires the interview when 2 of 3 novelty signals fire (territory, domain, declared), or on declared novelty alone; otherwise it auto-skips with `reason=home-turf`, `density-low`, or `operator-wave`.
 **Common gotcha:** one question at a time, each with a recommended answer. The tiny lane is exempt. A skip with no `reason=` token is refused by the ledger (exit 64). Altitudes: grill = what is this, `/kit:think` = should we build it, `/kit:design` = how. Detail: `commands/grill.md`.
 
@@ -158,7 +158,7 @@ Materializes a reviewed test plan into real test code, after `/kit:test-plan-rev
 
 **Phase:** shape (inventory of an existing project)
 **Reads:** the project locations you name (one repo or several, each tagged), plus any named surface with no readable source (a Discord channel, a Notion automation), documented by reference
-**Writes:** one spec per module (default `docs/specs/<module>.md`) and a top-level checklist (default `docs/CHECKLIST.md`), both source-cited with `file:line`
+**Writes:** one spec per module (default `docs/specs/<module>.md`) and a top-level checklist (default `<repo>/docs/CHECKLIST.md`), both source-cited with `file:line`
 **When to invoke:** you need to know what a codebase does, or you need a source of truth for a port or migration. It dispatches `kit:research-features` per module in parallel, then asks you to approve the scope.
 **Common gotcha:** a named port target gets a Parity contract; a plain inventory gets a Behavior contract. Re-running refreshes: unchanged rows keep their status, drifted rows become `NEEDS REVIEW`, and a signed-off spec is never silently overwritten. It audits a target project, never this kit (that is `kit:topology-drift`). Detail: `commands/feature-map.md`.
 
@@ -166,7 +166,7 @@ Materializes a reviewed test plan into real test code, after `/kit:test-plan-rev
 
 **Phase:** orchestrate (backlog item -> goal draft -> lane)
 **Reads:** `$ARGUMENTS` = either an `ID-NNN` (today's path) OR **freeform intent** (anything not matching `^ID-[0-9]+$`, e.g. "apply SDD to X"); `_meta/BACKLOG.md` Active queue, the item's Lane column, `AGENTS.md` zones (the projection source for the six-section goal) + the active spec's `## Verification` / `## After state`. Freeform delegates the crystallize interview to `/kit:think`.
-**Writes:** `.claude/goals/<slug>.md` (the SPEC-005 draft contract; never `.claude/last-goal.md`), a six-section operating directive (Context-to-read / Constraints / Operating rules / Validation loop / Done-when / Pause-if). On the **freeform path** it first writes a new sanitized `_meta/BACKLOG.md` row with a freshly allocated ID (row-before-draft, approve-before-allocate).
+**Writes:** `.claude/goals/<slug>.md` (the SPEC-005 draft contract; never `<repo>/.claude/last-goal.md`), a six-section operating directive (Context-to-read / Constraints / Operating rules / Validation loop / Done-when / Pause-if). On the **freeform path** it first writes a new sanitized `_meta/BACKLOG.md` row with a freshly allocated ID (row-before-draft, approve-before-allocate).
 **When to invoke:** you picked an `ID-NNN` from "what's left?", OR you have a freeform feature idea / vague brief with no ID yet, and want it scoped into a goal and routed into the right lane.
 **Suggestion and diff floor:** the classifier defaults to `normal` and never returns `full` from words; a trigger match prints one `LANE-SUGGEST: full (<flags>)` line (recorded in the run ledger with `--rid`). At push, `hooks/ship-gate.sh` runs `bash lib/classify/lane-classify.sh floor <root> <base>`: a diff that touches a migration, auth, secret, CI workflow, `.kit.toml`, or an added data-loss line must carry the full lane's gates whatever the spec's `Lane:` says. One exception, at the ship-gate only: a test file that loops over the canonical SQL injection literal (`for x in "x'; <drop> table t;--"`) as rejection input does not count as a data-loss line; the push prints a `data-loss skip` advisory for each one (SPEC-412). A new `.github/workflows/<name>.yml` whose whole text is a small plain check workflow (a closed line grammar: block-style `on:` over push, pull_request and workflow_dispatch, `permissions: contents: read`, `run:` steps, `actions/checkout` and `actions/setup-*` pins) is sized down by its diff when nothing else under `.github/` changes and no name collides with a workflow at the merge base, the config revision or the `origin/<default>` tip: it owes its proof and no phase ledger. Each sized path prints an `[advisory]` and logs `SIZED | floor |`. The rule sizes that and nothing else; a refusal costs one phase ledger. Lane phases are data in `kit.toml` `[lane.<name>]`; `docs/WORKFLOW.md` shows them. A `start --amend` line in the run ledger overrides the spec's `Lane:` at push (last amend wins, up or down); the diff floor above still applies.
 
@@ -484,7 +484,7 @@ The `harvest` hook stages learnings when a session compacts or ends. The harvest
 
 ## Path-scoped rules
 
-`templates/rules/backend-go.md` and `templates/rules/frontend-ts.md` are TEMPLATES. The bash installer (`install.sh`; not the plugin path, not a compat-only run) copies each into `.claude/rules/` of the directory you run it from and skips any file already there. On the plugin path, copy them into `.claude/rules/` by hand. They activate when Claude reads matching files; they do NOT fire on write or create.
+`templates/rules/backend-go.md` and `templates/rules/frontend-ts.md` are TEMPLATES. The bash installer (`install.sh`; not the plugin path, not a compat-only run) copies each into `<repo>/.claude/rules/` of the directory you run it from and skips any file already there. On the plugin path, copy them into `<repo>/.claude/rules/` by hand. They activate when Claude reads matching files; they do NOT fire on write or create.
 
 ## Operator scenarios (what you say -> what happens)
 
@@ -511,7 +511,7 @@ minting the ID on the fly so nothing ships untracked.
 **Scenario 1 -- "what's next / what's left".** Fresh session, you want orientation.
 Say "what's next", "where were we", or `/kit:start` (`--brief` for one line, `--full`
 for the checklist + commits). Claude runs `/kit:start` (a detector): it renders the
-`_meta/BACKLOG.md` Active queue + active `.claude/goals/` drafts, read-only. Nothing
+`_meta/BACKLOG.md` Active queue + active `<repo>/.claude/goals/` drafts, read-only. Nothing
 changes. Then choose `assign ID-NNN` or `next`.
 
 **Scenario 2 -- "apply SDD to feature X" (no ID yet).** Say "apply SDD to X", "let's

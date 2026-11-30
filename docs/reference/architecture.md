@@ -16,7 +16,7 @@ The kit ships five kinds of artifact. Each maps to a Claude Code primitive:
 
 The kit is intentionally flat. Component dirs sit at the top of the repo, not nested under `src/`, because the kit IS a flat set of prompts and bash scripts; there is no compilation step that justifies a `src/` boundary.
 
-**`bin/` is the stable consumer interface.** One more top-level dir holds the consumer-facing entrypoints: thin forwarders to the corresponding `lib/<subsystem>/` entry (`bin/board`, `bin/gate`, `bin/wrap` and the rest of `bin/`). A CONSUMER of the kit (an adopted repo's `_meta/board` / `board-all` shim, or the CLAUDE.md block `lib/adopt.sh` injects) references `$DWARVES_KIT/bin/<name>`, never a deep `$DWARVES_KIT/lib/<subsystem>/<file>.sh` path. This is the durable fix for the board-shim class of bug: when the kit-modularity regroup moved `lib/board.sh` -> `lib/board/board.sh`, every consumer that hard-referenced the old deep path broke silently. With `bin/` as the contract, an internal `lib/` reorg's blast radius is the ONE kit-owned wrapper line inside `bin/<name>`, not every consumer. The pick (per-subsystem shims, NOT a `kit <sub> <verb>` uber-dispatcher) is constrained by AGENTS.md's "there is no `kit` uber-dispatcher" architecture statement; `bin/` merely exposes the existing per-subsystem commands at a stable path. `install.sh` deploys `bin/` next to `lib/` (copy in the bash install, symlink in plugin-compat).
+**`bin/` is the stable consumer interface.** One more top-level dir holds the consumer-facing entrypoints: thin forwarders to the corresponding `lib/<subsystem>/` entry (`bin/board`, `bin/gate`, `bin/wrap` and the rest of `bin/`). A CONSUMER of the kit (an adopted repo's `_meta/board` / `board-all` shim, or the CLAUDE.md block `lib/adopt.sh` injects) references `$DWARVES_KIT/bin/<name>`, never a deep `$DWARVES_KIT/lib/<subsystem>/<file>.sh` path. This is the durable fix for the board-shim class of bug: when the kit-modularity regroup moved the old flat `board.sh` -> `lib/board/board.sh`, every consumer that hard-referenced the old deep path broke silently. With `bin/` as the contract, an internal `lib/` reorg's blast radius is the ONE kit-owned wrapper line inside `bin/<name>`, not every consumer. The pick (per-subsystem shims, NOT a `kit <sub> <verb>` uber-dispatcher) is constrained by AGENTS.md's "there is no `kit` uber-dispatcher" architecture statement; `bin/` merely exposes the existing per-subsystem commands at a stable path. `install.sh` deploys `bin/` next to `lib/` (copy in the bash install, symlink in plugin-compat).
 
 Two dirs hold bash that is not a CC primitive: `tests/` (the suites) and `lib/` (deterministic command-helper bash that a command invokes but that is not event-triggered, so it does not belong in `hooks/`). `lib/` is grouped into subsystem directories (`lib/gate/`, `lib/classify/`, `lib/board/`, `lib/goal/`, `lib/queue/` and more); `lib/README.md` is the map of what each holds. A helper earns a place in `lib/` only when it must be unit-testable in isolation (all are); one-off bash a command runs inline stays inline (kit-health, ship). `board.sh` is the kit's cockpit board command: it wraps `backlog.sh` for the single-repo kanban render, migrates in the `priority` quadrant awk and the cross-repo `priority matrix` pivot that used to live in a consumer's own `_meta/board`/`_meta/board-all` wrapper scripts (byte-identical output is a pinned non-regression), and adds a `queue` subcommand that reads the CONSUMER's `boards.txt` registry (via `--repo-root`/`REPO_ROOT`, never a kit-side personal default) to emit an allow-listed feed for an unattended overnight runner. `parse-board.sh` is the one structured BACKLOG.md parser both `board.sh`'s `queue` and `board-mirror.sh` (below) reuse, rather than each re-parsing the markdown independently. `board-mirror.sh` (in `lib/adapters/hermes/`) backs the `board.sh mirror`/`status` subcommands: a git<->Hermes kanban bridge, read-mirror leg only (`board-writeback.sh` owns the reverse writeback leg). It extracts opted-in (`bridge=on` in `boards.txt`) BACKLOG.md rows + active mega-goal roadmaps, diffs them against an incremental NDJSON snapshot via a bash+awk keyed comparison (no DuckDB -- dozens of rows, not analytics), and loads through `hermes kanban` CLI verbs only (ADR-0001 native-first). A load-bearing finding from this sub-goal's live dev-home E2E: two of Hermes v0.18.0's six documented kanban states (`todo`, `running`) have NO durable CLI-only creation path at all (a card lands there for an instant, then a later unrelated CLI call silently auto-promotes it back to `ready`, with no gateway/dispatcher process running); the bridge's reachable target set is therefore `{triage, ready, blocked, done}` only, and `claimed`/`speccing`/`validated`/`executing` all fall back to `ready` honestly rather than claim a distinction the CLI cannot actually hold. `board-writeback.sh` (in `lib/adapters/hermes/`) backs `board.sh writeback`: the reverse leg, consuming the mirror snapshot as its bearing surface. It sources `board-mirror.sh` (function-level reuse, not a re-fork) for the extract/hash/native-state machinery, reverse-maps a Hermes-side status move onto its nearest legal `backlog.sh` git state (a documented lossy collapse -- the forward map is many-to-one, so `ready` reverse-maps to `claimed` as the honest nearest "picked up" state, never a guess at which of claimed/speccing/validated/executing the operator meant), and enforces the row_hash CONFLICT RULE (git wins: a Hermes-side edit applies only if the row's current hash still matches the snapshot's recorded value; a missing/corrupt snapshot refuses ALL edits outright rather than degrading to "apply everything"). Every apply lands in an ISOLATED `git worktree` off the CURRENT HEAD (never the caller's own checkout, never a stale ref), as one `actor=hermes`-attributed commit on a fresh `chore/board-sync` branch, pushed and opened as a HELD `gh pr create` PR (argv-only; never auto-merged). Snapshot refresh after a successful apply updates only `hermes_status` (so writeback does not re-diff the same not-yet-merged move); `row_hash` passes through unchanged, since the git SoT itself has not changed until the PR merges -- at which point `board mirror`'s own ordinary idempotence heals the row.
 
@@ -202,31 +202,33 @@ This is the command/agent half of the ID-036 layering contract (orchestration / 
 
 ## Hook fallback layer (closing the layering contract)
 
-Claude Code and Codex package different lifecycle schemas around one policy spine:
+Claude Code, Codex, agy, and Devin package different lifecycle manifests around one shared entry and one policy spine:
 
 ```text
-Claude Code                         Codex
-.claude-plugin/plugin.json          .codex-plugin/plugin.json
-            |                                   |
-            v                                   v
-hooks/hooks.json                    hooks/codex-hooks.json
-(and root settings.json)                        |
-            |                                   v
-            v                        codex-hook-adapter.sh
-     anchor-root.sh                             |
-  (cd to the repo root,                         |
-   then exec the hook)                          |
-            |                                   |
-            +-------------------+---------------+
-                                v
-                 shared hooks/*.sh policies
+Claude Code          Codex                   agy                     Devin
+hooks/hooks.json     hooks/codex-hooks.json  hooks/agy-hooks.json    hooks/devin-hooks.json
+(and settings.json)  (sha256-pinned)         (owner-registered)      (owner-registered)
+       |                     |                       |                       |
+       |                     +-----------+-----------+-----------+-----------+
+       |                                 |
+       |                                 v
+       |                       hooks/entry-normalize.jq
+       |                     (maps fields & tool names)
+       |                                 |
+       +----------------+----------------+
+                        v
+             hooks/anchor-root.sh
+   (Claude: <guard>; others: --runtime <codex|agy|devin> --event <PreToolUse|Stop> <guard>)
+                        |
+                        v
+            shared hooks/*.sh policies
 ```
 
-On the Claude Code side every dispatch-table entry runs through `hooks/anchor-root.sh`, so a hook fired from a subdirectory reads and writes at the repo (or worktree) root. `secrets-guard.sh` is the one entry left unanchored: it resolves relative path operands against the real cwd. `tests/test-hook-anchor.sh` pins both tables.
+On the Claude Code side every dispatch-table entry runs through `hooks/anchor-root.sh`, so a hook fired from a subdirectory reads and writes at the repo (or worktree) root. `secrets-guard.sh` is the one entry left unanchored on Claude Code: it resolves relative path operands against the real cwd. `tests/test-hook-anchor.sh` pins both tables (`hooks/hooks.json` and root `settings.json`).
 
-The Codex adapter maps `last_assistant_message` into the shared Stop input and extracts Bash or `apply_patch` paths for the shared secret policy. It fails closed when `jq` or a hard policy is unavailable. Claude manifests and settings remain unchanged. The shared denylist adds Codex and Cloudflare credential files for both runtimes.
+For Codex, agy, and Devin, the manifests invoke the same entry with `--runtime <codex|agy|devin> --event <PreToolUse|Stop> <guard>`. `hooks/anchor-root.sh` runs stdin through `hooks/entry-normalize.jq` (mapping runtime tool names such as `run_command`/`exec`, `read_file`/`read`, `write_file`/`write`, `edit_file`/`apply_patch`, `cwd`, and `last_assistant_message` into Claude Code normal form), scans shell command path tokens and `apply_patch` file headers for `secrets-guard.sh`, enforces a watchdog timeout (`DEVKIT_ENTRY_TIMEOUT`, default 28s), redacts secret-shaped text, logs exit-0 notes to `${TMPDIR:-/tmp}/devkit-entry.log`, and translates verdicts to each runtime's protocol (stderr + exit 2 for Codex and Devin PreToolUse; exit-0 JSON `decision` `deny`/`ask`/`continue` for agy; exit-0 JSON `decision` `block` for Devin Stop). Blocking guards fail closed when `jq` or the guard errors; note-only guards (`batch-debt-warn`, `spec-drift-guard`, `slop-cleaner`) fail open with a log entry. The shared denylist covers Codex and Cloudflare credential files across all four runtimes.
 
-The Codex boundary is deliberately narrow. It does not inspect prompts, assistant output, hosted tools, or every specialized tool path. Non-managed Codex hooks run only after the operator trusts their exact command hash through `/hooks`. Each trusted command also verifies the adapter and policy content hashes before execution. Codex treats an engine failure or timeout as a failed hook rather than a guaranteed denial, so remote branch protection and git hooks remain backstops.
+Each non-Claude runtime requires an explicit owner step before hooks enforce. `hooks/agy-hooks.json` and `hooks/devin-hooks.json` ship ready-to-wire manifests using `$DEVKIT_ROOT`, and the owner must register them in their agy or Devin hook configuration. `hooks/codex-hooks.json` pins SHA-256 hashes of `hooks/anchor-root.sh`, `hooks/entry-normalize.jq`, and each guard (updated via `lib/codex/repin.sh`); non-managed Codex hooks run only after the owner trusts (and re-trusts after updates) their exact command definitions through `/hooks`. Codex treats an engine failure or timeout as a failed hook rather than a guaranteed denial, so remote branch protection and git hooks remain backstops.
 
 The three layers compose orchestration-first:
 
@@ -267,7 +269,7 @@ message it prints, its env knobs, and its module:
 
 | Hook | Class | Failure mode it backstops |
 |---|---|---|
-| `anchor-root` | infrastructure | none (cds to the resolved root before exec'ing the real hook; owns no allow or deny rule) |
+| `anchor-root` | infrastructure | none (single entry: cds to the resolved root and checks `[modules]` for Claude Code, and normalizes payloads via `hooks/entry-normalize.jq` + translates verdicts under `--runtime <codex\|agy\|devin> --event <PreToolUse\|Stop>`; owns no allow or deny rule of its own) |
 | `safety-gate` | hard | destructive deletes, push-to-main, force-push under deadline pressure |
 | `secrets-guard` | hard | reading secret files "just to check"; transcript is plaintext |
 | `ship-gate` | hard | shipping without proof of done / recorded gates (ADR-0024 boundary); a hard-path diff owes the full lane's gates whatever the spec's `Lane:` says (when `[gate] lane_gates` is on at the merge base) |
@@ -326,7 +328,7 @@ The kit keeps a small set of distinct state stores. Keeping them distinct preven
 | `.claude/goals/<slug>.md` | no (gitignored) | ephemeral | candidate goal **drafts** ("what's active"); filesystem-authoritative, archive-on-ship lifecycle |
 | `.claude/goals/done/<slug>.md` | no (gitignored) | ephemeral | archived drafts whose `target_spec` shipped; moved here (never deleted), skipped by the render commands |
 | `.git/kit-goals/<slug>.goal` | no (under `.git`, untracked) | run-time | the cross-session running-goal **registry** claim ("what's executing now"); the lock that keeps N same-machine sessions disjoint |
-| `.claude/last-goal.md` | no (gitignored) | ephemeral | the built-in `/goal`'s single active slot; the kit never writes it |
+| `<repo>/.claude/last-goal.md` | no (gitignored) | ephemeral | the built-in `/goal`'s single active slot; the kit never writes it |
 
 **Draft vs registry, the two "goal" stores side by side.** A goal **draft** (`.claude/goals/<slug>.md`) is design-time candidate work, "what's active." A registry **claim** (`.git/kit-goals/<slug>.goal`) is the run-time lock, "what's executing now" across concurrent same-machine sessions. They are not duplicates: the slug is the shared key tying a draft to its claim. A draft is filesystem-authoritative (no derived cache, ADR-0023) and is moved to `done/` once its `target_spec` ships (`lib/goal/goal-drafts.sh archive`, run by `/kit:ship`); a claim is created by `lib/goal/goal-registry.sh claim` and released when the goal completes.
 
@@ -567,8 +569,8 @@ The orchestrator in `/execute` defaults to `autonomous` for the builder subagent
 |---|---|---|
 | jq | Parse JSON in hook scripts; merge settings.json | `brew install jq` (macOS), `apt install jq` (Linux) |
 | git | Branch detection, diff for review, commit for ship | Pre-installed on most systems |
-| shasum or sha256sum | Verify trusted Codex adapter and policy content before execution | `shasum` ships with macOS; `sha256sum` ships in Linux coreutils |
-| Claude Code or Codex | Supported agent runtime; install at least one | Install the selected runtime from its vendor |
+| shasum or sha256sum | Verify trusted Codex entry (`anchor-root.sh`, `entry-normalize.jq`) and guard hashes before execution | `shasum` ships with macOS; `sha256sum` ships in Linux coreutils |
+| Claude Code, Codex, agy, or Devin | Supported agent runtime; install at least one | Install the selected runtime from its vendor |
 
 ### Recommended
 | Tool | Why | Install |
@@ -643,7 +645,7 @@ opposite directions: overlays install on the engine, every kit writes knowledge 
 the tree. The engine never calls an overlay and never branches on a kit name; a vertical
 feature that needs engine code becomes an absorption row. The cross-repo map, the
 install matrix, and the release policy live in the forge program repo
-(`docs/architecture.md`, `docs/design/kit-distribution.md`, `docs/design/kit-versioning.md`).
+(`<forge>/docs/architecture.md`, `<forge>/docs/design/kit-distribution.md`, `<forge>/docs/design/kit-versioning.md`).
 
 ## SDLC state machine
 

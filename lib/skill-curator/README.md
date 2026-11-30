@@ -6,7 +6,7 @@ adds: a background reviewer that **drafts a reusable SKILL.md** from a session, 
 and a **curator** that consolidates + archives (never deletes). Same posture throughout:
 read-only, propose-and-stage, background, non-blocking.
 
-Master spec: `docs/specs/SPEC-103-skill-curator.md` (VALIDATED, historical , written under the
+Master spec: `docs/specs/SPEC-103-cc-self-improve.md` (VALIDATED, historical, written under the
 tool's original name). Suite parity was asserted at the originating cc-elevation-r4 mega-goal.
 
 > Daily use: [MANUAL.md](./MANUAL.md). Diagrams + trust boundary: [docs/architecture.md](./docs/architecture.md).
@@ -27,7 +27,7 @@ PreCompact/SessionEnd ─▶ skill-review hook (async) ─▶ nohup reviewer-spa
      wrapper appends cost ▶ ~/.claude/skill-curator/ledger.jsonl
 
    /skill-review ─▶ writing-skills checklist ─▶ mv proposal ─▶ ~/.claude/skills/<name>/   (Phase B)
-   cc-improve curate ─▶ claude -p plan ─▶ wrapper git-mv to skills/_archive/ (never rm)     (Phase C)
+   bin/skill-improve curate ─▶ claude -p plan ─▶ wrapper git-mv to skills/_archive/ (never rm) (Phase C)
 ```
 
 The reviewer **`claude -p` process runs `--allowedTools ""`**, so the model cannot write any file.
@@ -39,14 +39,14 @@ DEC-008). Promotion into the live library is a separate, human-run step.
 ## Status
 
 - **Phase A (shipped): the skill-draft reviewer.** Transcript parser, the no-write reviewer, the
-  trusted staging writer + cost ledger, `cc-improve status`.
+  trusted staging writer + cost ledger, `bin/skill-improve status`.
 - **Phase B (shipped): the gate + visibility + install.** `/skill-review` promote gate
   (`bin/skill-review`), SessionStart surfacing, idempotent `deploy/install.sh` / `uninstall.sh`,
   and the full staging-gate / async / reentrancy test suite.
-- **Phase C (shipped): the curator.** `cc-improve curate` consolidates the library into umbrellas and
-  archives stale/superseded skills via `git mv` , **never deletes** (`cc-improve restore` brings one
+- **Phase C (shipped): the curator.** `bin/skill-improve curate` consolidates the library into umbrellas and
+  archives stale/superseded skills via `git mv`, **never deletes** (`bin/skill-improve restore` brings one
   back). Propose-only by default; wire it to a scheduler (cron/launchd/systemd) yourself for a
-  report-only cadence , see deploy/install.sh's hook wiring for the pattern.
+  report-only cadence, see `deploy/install.sh`'s hook wiring for the pattern.
 
 This completes the suite: **a memory-capture tool + skill-curator (skill draft + promote + curator)
 + unified surfacing = memory + skill self-improvement-loop parity** (automatic, background,
@@ -77,12 +77,12 @@ Or run `/skill-review` (the skill) for the guided, vet-each-draft flow.
 Periodically consolidate the library (propose-only; nothing changes without `--apply`):
 
 ```bash
-cc-improve curate                 # report: umbrella clusters + archive candidates (nothing changed)
-cc-improve curate --apply         # archive the proposed skills via git mv to _archive/ (never rm)
-cc-improve restore <name>         # bring an archived skill back
+bin/skill-improve curate          # report: umbrella clusters + archive candidates (nothing changed)
+bin/skill-improve curate --apply  # archive the proposed skills via git mv to _archive/ (never rm)
+bin/skill-improve restore <name>  # bring an archived skill back
 ```
 
-A weekly `mini.cc-curator` launchd (report-only) is available , see `deploy/macos/cc-curator-runbook.md`.
+A weekly report-only curator job can be scheduled via cron or launchd; see [deploy/macos/README.md](../../deploy/macos/README.md) for the kit's LaunchAgent pattern.
 
 ## Knobs
 
@@ -92,7 +92,7 @@ also overridable by `SKILL_CURATOR_<KEY>` (env wins; tests use this).
 - `enabled` (default on), `model` (default `haiku`), `max_turns` (2), `transcript_k` (40).
 - Paths: `SKILL_CURATOR_STATE_DIR` (`~/.claude/skill-curator`), `SKILL_CURATOR_PROPOSALS_DIR`
   (`config data path state skill-proposals`), `SKILL_CURATOR_SKILLS_DIR` (`~/.claude/skills`).
-- Cost: every reviewer run appends `total_cost_usd` to `ledger.jsonl`; `cc-improve status` shows
+- Cost: every reviewer run appends `total_cost_usd` to `ledger.jsonl`; `bin/skill-improve status` shows
   7-day loop spend and the staged-draft count. Dial back by raising `transcript_k` cost via a bigger
   `model` only if needed, or disable via `enabled = false`.
 

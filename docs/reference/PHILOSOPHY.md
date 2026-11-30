@@ -363,7 +363,7 @@ This kit's own extension applies the same "search variants, keep the best" idea 
 - **Hook patterns**: run anti-rationalization patterns against a corpus of Claude outputs and measure false positive and false negative rates.
 - **Verifier accuracy**: optimize task-verifier's prompt once a corpus of verified tasks exists. Score equals the percent of real bugs caught (false negative rate) against the percent of correct code wrongly flagged (false positive rate). Target: under 5% false positive, under 20% false negative. Needs 30+ real verified tasks to build the corpus.
 
-The bar for this: run it only when manual iteration has plateaued AND 10+ real session transcripts exist to evaluate against. Before that, manual iteration is faster. For the task-verifier specifically: collect 30+ real verification transcripts first. As of 2026-07-31, `docs/runs/` holds none, so this bar is not yet met.
+The bar for this: run it only when manual iteration has plateaued AND 10+ real session transcripts exist to evaluate against. Before that, manual iteration is faster. For the task-verifier specifically: collect 30+ real verification transcripts first. As of 2026-07-31, no verification-transcript corpus exists in the repo, so this bar is not yet met.
 
 ### Version strategy
 

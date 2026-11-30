@@ -10,7 +10,7 @@ structure-preserving substring search over the raw `~/.claude/projects/<slug>/*.
 files, so a live session can retrieve a prior decision or fact straight from the source
 transcript , even across compactions , without re-reading whole files or repeating work.
 
-Ports pi-vcc's `vsession_recall`. Companion to [`cc-deterministic-compaction`](../../experiments/cc-deterministic-compaction/)
+Ports pi-vcc's `vsession_recall`. Companion to `cc-deterministic-compaction`
 (the compactor that drops volatile detail; recall gets it back) and to `prose-rag`
 (semantic search over prose, which this deliberately does **not** duplicate , this is
 exact structure-preserving grep over transcript JSONL).

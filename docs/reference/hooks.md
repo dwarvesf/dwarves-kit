@@ -9,7 +9,7 @@ rg -L "Context ceiling" ~/.claude/dwarves-kit
 rg "Context ceiling" ~/.claude/dwarves-kit/hooks
 ```
 
-The plugin `hooks.json` runs every hook except secrets-guard through `hooks/anchor-root.sh`, which changes to the repo root first.
+The plugin `hooks/hooks.json` runs every Claude Code hook except `secrets-guard` through `hooks/anchor-root.sh`, which changes to the repo root first. Codex, agy, and Devin share the same entry via `hooks/anchor-root.sh --runtime <codex|agy|devin> --event <PreToolUse|Stop> <guard>` and `hooks/entry-normalize.jq`, wired by `hooks/codex-hooks.json`, `hooks/agy-hooks.json`, and `hooks/devin-hooks.json`.
 
 Two env vars apply to groups of hooks, not all of them:
 
@@ -37,7 +37,7 @@ Module is the `install.sh --with` group that enables the hook. Spine hooks alway
 | post-compact-reinject | SessionStart (compact) | `[dwarves-kit post-compaction] Context was compacted. Critical rules re-injected:` | none | session | `hooks/post-compact-reinject.sh` |
 | codebase-index | SessionStart | Silent. Debug trace `[dwarves-kit:index]`. Starts a background index when `codebase-memory-mcp` is on PATH. | none | cosmetic | `hooks/codebase-index.sh` |
 | output-offload | PostToolUse (all tools) | `[dwarves-kit] <tool> output was large (~N tokens, over the N-token offload threshold). Full payload saved to <file>.` | `OFFLOAD_MAX_TOKENS` (default 2000), `XDG_CACHE_HOME` | session | `hooks/output-offload.sh` |
-| pre-compact-backup | PreCompact | `Backup saved: <file>` on stderr. Writes `.claude/backups/`. | none | session | `hooks/pre-compact-backup.sh` |
+| pre-compact-backup | PreCompact | `Backup saved: <file>` on stderr. Writes `<repo>/.claude/backups/`. | none | session | `hooks/pre-compact-backup.sh` |
 | harvest | PreCompact; SessionEnd (`--lab-log`) | `harvest: staged N new ...`, `harvest: staged a LAB_LOG draft ...`, `harvest: fired detached ...` on stderr. | `HARVEST_LEDGER`, `HARVEST_GLOSSARIES`, `HARVEST_EXTRACTOR`, `HARVEST_FUZZY_THRESHOLD`, `HARVEST_MAXCHARS`, `HARVEST_LABLOG_DRAFT`, `HARVEST_STOP_TRIGGER`, `HARVEST_STOP_N`, `HARVEST_STATE_DIR`, `HARVEST_MIN_INTERVAL`, `HARVEST_SYNC`, `HARVEST_SWEEP_CHILD`, `REPO_ROOT` | session | `hooks/harvest.sh` (bash plus jq), `hooks/harvest_lib.py` (the sweep ledger helpers and operator verbs) |
 | citation-guard | Stop | `citation-guard: unresolved citations:` on stderr, only in strict mode. Otherwise it logs. | `CITATION_GUARD_STRICT=1`, `CITATION_GUARD_ROOT`, `CITATION_GUARD_LOG` | session | `hooks/citation-guard.sh` |
 | context-budget | UserPromptSubmit | User line: `Context budget: this session holds Nk tokens of live context, at or past the 200k budget`, then `Context ceiling: ... at or past the 250k ceiling`. Model line: `CONTEXT BUDGET:` and `CONTEXT CEILING:`. | `KIT_CTX_WARN_TOKENS` (default 200000), `KIT_CTX_STRONG_TOKENS` (default 250000); legacy percent-of-window mode only when `KIT_CTX_WARN_PCT` or `KIT_CTX_STRONG_PCT` is set (window from `KIT_CTX_WINDOW`) | session | `hooks/context-budget.sh` |
@@ -55,8 +55,9 @@ Module is the `install.sh --with` group that enables the hook. Spine hooks alway
 
 | File | Role |
 |---|---|
-| `hooks/anchor-root.sh` | Wrapper every wired hook runs through. Changes to the repo root and exports `DWARVES_KIT_INVOCATION_CWD`. Prints nothing. |
+| `hooks/anchor-root.sh` | Single hook entry for all four runtimes. For Claude Code (`anchor-root.sh <hook>`), changes to the repo root, exports `DWARVES_KIT_INVOCATION_CWD`, checks `[modules]`, and execs the hook. For Codex, agy, and Devin (`anchor-root.sh --runtime <codex\|agy\|devin> --event <PreToolUse\|Stop> <hook>`), normalizes stdin with `hooks/entry-normalize.jq`, runs the guard under a watchdog (`DEVKIT_ENTRY_TIMEOUT`, default 28s), fails closed on blocking guards (and fails open to `${TMPDIR:-/tmp}/devkit-entry.log` on note-only guards), scans shell and `apply_patch` path tokens for `secrets-guard.sh`, and translates blocks/asks to each runtime's protocol. |
+| `hooks/entry-normalize.jq` | Translates Codex, agy, and Devin stdin payloads and tool names (`run_command`/`exec` -> `Bash`, `read_file`/`read` -> `Read`, `write_file`/`write` -> `Write`, `edit_file`/`apply_patch` -> `Edit`, etc.) into Claude Code normal form for `hooks/anchor-root.sh --runtime`. |
 | `hooks/statusline.sh` | The `statusLine` command, not a hook. Prints `[<model>] <branch> \| ctx:N% \| $<cost> \| think:<on or off>`. Ships with the cosmetic module. |
-| `hooks/codex-hook-adapter.sh`, `hooks/codex-hooks.json` | Codex runtime adapter. It supports five hooks: safety-gate, ship-gate, commit-format, secrets-guard, anti-rationalization. |
+| `hooks/codex-hooks.json`, `hooks/agy-hooks.json`, `hooks/devin-hooks.json` | Non-Claude runtime manifests wiring the 12 shared PreToolUse and Stop guards (`safety-gate`, `ship-gate`, `commit-format`, `board-row-gate`, `batch-debt-warn`, `secrets-guard`, `spec-drift-guard`, `money-gate`, `tool-policy-guard`, `anti-rationalization`, `slop-cleaner`, `citation-guard`) through `hooks/anchor-root.sh --runtime <rt> --event <ev>`. `hooks/codex-hooks.json` pins SHA-256 hashes of `anchor-root.sh`, `entry-normalize.jq`, and each guard (`lib/codex/repin.sh`); Codex requires the owner to re-trust definitions in `/hooks` after updates. `hooks/agy-hooks.json` and `hooks/devin-hooks.json` use `$DEVKIT_ROOT` and require the owner to register them in their agy or Devin hook configuration before they enforce. |
 | `hooks/intake-sweep.sh` | Run by `backlog-stage.sh --surface`, which is wired on SessionStart. Not wired as its own event. |
 | `hooks/harvest_sweep.py` | Run by `harvest.sh` for its sweep and operator verbs. Not wired as an event. |

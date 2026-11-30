@@ -2,7 +2,7 @@
 
 Product-side source of truth for what ships in which tier. Consumed by: the pricing page, the
 entitlement sets (the signed-key row, ID-426, is dropped), and the FG-01 business brief (forge
-`docs/briefs/DECISION-BRIEF-kit-monetization.md`, which owns pricing/model decisions; this file
+`<forge>/docs/briefs/DECISION-BRIEF-kit-monetization.md`, which owns pricing/model decisions; this file
 owns the FEATURE->TIER->MODULE mapping). Status column: shipped (exists today) / queued (board
 row) / planned (catalog, parked) / dropped (board row dropped, not being built). Statuses follow
 the maintainers' private board.

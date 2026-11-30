@@ -112,9 +112,9 @@ normal path in. The `auto_promote` knob is a deliberate, default-off, references
         ├── default        propose-only. Nothing in skills/ changes.
         └── --apply        for each archive item: git mv skills/<name> → skills/_archive/<name>
                            (non-git host: mv + _archive/manifest.tsv + WARN); record absorbed_into
-   cc-improve restore <name>  ─▶ git mv (or mv) _archive/<name> back
+   bin/skill-improve restore <name>  ─▶ git mv (or mv) _archive/<name> back
 
-   weekly launchd mini.cc-curator ─▶ runs `cc-improve curate` (NO --apply). Report only.
+   weekly scheduler (cron/launchd) ─▶ runs `bin/skill-improve curate` (NO --apply). Report only.
 ```
 
 **Reader takeaway:** the maximum destructive action is `git mv` to `_archive/`, reversible by
@@ -153,12 +153,12 @@ out in the RUNBOOK.
 | `lib/promote.sh` | TRUSTED promote core: list / promote / reject / auto; the only `skills/` writer; secret-refuse, force-backup |
 | `lib/surface.sh` | Build the SessionStart status line (read-only counts) |
 | `lib/curate.sh` | Curator: inventory to `claude -p` plan (no write), report; `--apply` git-mv archive; restore; pinned guard |
-| `bin/cc-improve` | CLI: `status` / `curate [--apply]` / `restore` (BTM-friendly entry point) |
+| `bin/skill-improve` | CLI: `status` / `curate [--apply]` / `restore` (canonical kit forwarder; legacy `lib/skill-curator/bin/cc-improve` deprecated) |
 | `bin/skill-review` | CLI: `list` / `promote` / `reject` / `auto` (the human gate) |
 | `prompts/review-skill.md` | No-write reviewer prompt (signals, preference order, naming, do-not-capture, secret ban, JSON contract) |
 | `prompts/curator.md` | No-write curator prompt (umbrella-building, never-delete, propose-only banner, JSON plan contract) |
 | `deploy/install.sh` / `uninstall.sh` | Idempotent jq read-merge-write of 3 hook entries into settings.json, backup-first, atomic |
-| `deploy/macos/mini.cc-curator.plist` | Weekly propose-only launchd (no `--apply`) |
+| `deploy/macos/README.md` | Kit weekly LaunchAgent pattern (user-configured schedule, propose-only without `--apply`) |
 
 ## 8. Runtime state (NOT in the repo; `.gitignore` enforces)
 

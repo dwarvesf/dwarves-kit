@@ -50,6 +50,8 @@ Every `lib/` directory has one row.
 | [`sync/`](sync/README.md) | Board sync: the engine, planner and sweep for two-way sync between `BACKLOG.md` and its spokes. The spokes are adapters in `adapters/`. |
 | [`system-design/`](system-design/README.md) | The UML drawing-set engine behind `skills/system-design`: renders `docs/SYSTEM-DESIGN.md` as HTML with the delta marked (bash + git to build, node optional). |
 | [`telemetry/`](telemetry/README.md) | Lane telemetry, the durable log-dir resolver (`kit-log-dir.sh`), hook-log dir, ledger migration, egress-fail. |
+| [`ui-verify/`](ui-verify/README.md) | Headless Playwright scenario runner (`run.mjs`) behind `kit:ui-acceptance-verifier`: runs a lead-written scenario against a PR preview and judges each criterion. |
+| [`update-check/`](update-check/README.md) | The `update_check` core module's docs: a SessionStart notice (`hooks/kit-update-notice.sh`) when a newer release exists. |
 | [`webcheck/`](webcheck/README.md) | Audits a live public website for agent readiness (stdlib Python, read-only HTTP). |
 | [`worktree-provision/`](worktree-provision/README.md) | Provisions a fresh git worktree: links the gitignored env and runs the project install. Entry: `bin/worktree-provision`. |
 | [`wrap/`](wrap/README.md) | The landing step after ship: scan, apply, merge, land, start, rebase, log, adopt and more; verb table in `docs/reference/wrap.md`. Entry: `bin/wrap`. |

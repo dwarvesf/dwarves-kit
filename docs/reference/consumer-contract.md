@@ -16,8 +16,8 @@ idempotently. The step numbers match the `# N.` comments in `lib/adopt.sh`.
 | 3 | `CLAUDE.md` (managed block) | `@AGENTS.md` import + the classify/gate one-liners, inside `<!-- kit:adopt --> ... <!-- /kit:adopt -->` markers | Yes, on `--refresh` (block replaced; rest of the file untouched) |
 | 4 | `docs/verification/README.md` | The proof-of-done marker; its presence opts the repo into the ship-gate | Never |
 | 5 | `.kit.toml` | Opt-in per-project starter, seeded once (see below) | Never; an existing file is not touched |
-| 6 | `.claude/settings.json` | Hook wiring for the enabled modules, a targeted `jq` merge | Every run, from the current `.kit.toml` |
-| 6b | `.claude/settings.json`, `.claude/output-styles/` | The `[output] style` pick, when set | Every run, when a style is set |
+| 6 | `<repo>/.claude/settings.json` | Hook wiring for the enabled modules, a targeted `jq` merge | Every run, from the current `.kit.toml` |
+| 6b | `<repo>/.claude/settings.json`, `<repo>/.claude/output-styles/` | The `[output] style` pick, when set | Every run, when a style is set |
 
 Only `AGENTS.md` (bar the opt-in old-copy swap), the proof marker and an existing `.kit.toml` are never overwritten. The
 `WORKFLOW.md` pointer and the `CLAUDE.md` block are replaced on `--refresh`. Step 6 leaves
@@ -66,7 +66,7 @@ the operator's machine and never rides inside a pull request, so `kit_config_get
 it and still skips the project `.kit.toml`.
 
 Re-run `/kit:adopt` (or `lib/adopt.sh --refresh`) after hand-editing `[modules]` to re-wire
-`.claude/settings.json` -- adopt reads `.kit.toml` at adopt time; no hook reads it at
+`<repo>/.claude/settings.json` -- adopt reads `.kit.toml` at adopt time; no hook reads it at
 hook-fire time. A module's hooks are added to or removed from the project's `settings.json` via
 a targeted `jq` merge (every other entry in that file is preserved). Which modules carry hooks,
 and which only expose commands or skills, is the `hooks` column of `lib/config/modules.tsv`, the

@@ -494,7 +494,7 @@ edges:
 
 ## Hooks runtime
 
-Every wired hook runs through `anchor-root.sh` (secrets-guard is the one exception), which also skips a hook whose module is off. The gate hooks live in the gates cluster and the capture hooks in session; this sheet holds the wiring, config, consumer install and the context hooks.
+Every wired hook runs through one entry, `hooks/anchor-root.sh` (`secrets-guard` is unanchored on Claude Code), which skips any hook whose module is off. Codex, agy, and Devin invoke the same entry with `--runtime <codex|agy|devin> --event <PreToolUse|Stop> <guard>` and normalize stdin payloads through `hooks/entry-normalize.jq` from `hooks/codex-hooks.json`, `hooks/agy-hooks.json`, and `hooks/devin-hooks.json`. Owner setup is required per non-Claude runtime: agy and Devin manifests must be registered by the owner in their runtime config, and Codex requires a re-trust in `/hooks` after updates. The gate hooks live in the gates cluster and the capture hooks in session; this sheet holds the wiring, config, consumer install and the context hooks.
 
 ```uml
 id: c-hooks
@@ -505,12 +505,12 @@ review:
   - "`hooks.json` registers every hook and `anchor-root.sh` skips the ones whose module is off. Generate `hooks.json` per module, or accept one bash start per skipped hook?"
   - Migration of old logs runs at install and adopt only, so a plugin-only machine that never runs either keeps its old logs and sees a stderr note. Is the note enough, or should `/kit:start` offer the migration?
 nodes:
-  - {id: runtime, name: Claude Code runtime, note: event JSON on stdin, kind: ext, at: [0, 0]}
-  - {id: anchor, name: anchor-root.sh, note: cd to repo root then exec, tone: gray, at: [1, 0]}
+  - {id: runtime, name: Agent runtimes, note: "Claude, Codex, agy, Devin JSON on stdin", kind: ext, at: [0, 0]}
+  - {id: anchor, name: anchor-root.sh, note: "one entry (--runtime, --event), cd root, exec", tone: gray, at: [1, 0]}
   - {id: pretool, name: PreToolUse guards, note: "secrets, tool-policy, spec-drift", tone: gray, at: [2, 0]}
-  - {id: manifests, name: hook manifests, note: "hooks.json, settings.json", kind: store, at: [0, 1]}
+  - {id: manifests, name: hook manifests, note: "hooks.json, settings.json, codex/agy/devin-hooks.json", kind: store, at: [0, 1]}
   - {id: context, name: context hooks, note: "readiness, reinject, hints, budget", tone: gray, at: [2, 1]}
-  - {id: codex, name: codex adapter, note: 5 hooks for Codex, tone: gray, at: [0, 2]}
+  - {id: normalizer, name: entry-normalize.jq, note: "maps codex/agy/devin payloads", tone: gray, at: [0, 2]}
   - {id: conv, name: convenience hooks, note: "format, offload, notify, approve", tone: gray, at: [2, 2]}
   - {id: snapshots, name: snapshot hooks, note: pre-compact backup, tone: gray, at: [2, 3]}
   - {id: statedirs, name: session state, note: ".claude/session-state, backups", kind: store, at: [3, 3]}
@@ -526,6 +526,7 @@ nodes:
 edges:
   - {from: runtime, to: anchor, label: fires}
   - {from: runtime, to: manifests, label: reads wiring}
+  - {from: anchor, to: normalizer, label: "--runtime stdin"}
   - {from: anchor, to: hookmodule, label: module on?}
   - {from: anchor, to: pretool, label: exec each family}
   - {from: anchor, to: context}
@@ -533,7 +534,6 @@ edges:
   - {from: anchor, to: snapshots}
   - {from: anchor, to: gatehooks}
   - {from: anchor, to: capture}
-  - {from: codex, to: gatehooks, label: dispatches 5}
   - {from: snapshots, to: statedirs, label: writes}
   - {from: context, to: statedirs, label: reads backup}
   - {from: configcli, to: kitconfig, label: get}
@@ -1263,9 +1263,9 @@ transitions:
 
 - Layered config. One TOML reader, `lib/config/kit-config.sh`, resolves a key from the project `.kit.toml`, then the operator `~/.config/dwarves-kit/kit.toml`, then the kit-root `kit.toml`. The project layer counts only when it is tracked and clean, or when read at a revision with `--at`. Two readers sit on top: `gate-policy.sh` for `[gate]` keys (any reader error means ON) and `lane-data.sh` for `[lane.*]` phases. Vendor enablement, `runner_host`, `probe_key_ref` and `[decide]` are root-only on purpose. `[modules]` decides which hooks run: `lib/config/modules.tsv` maps each hook to its module, and `anchor-root.sh` skips a hook whose module is off (the spine never is).
 - The ledger root resolver. `kit-log-dir.sh` picks `$KIT_LEDGER_DIR`, else `$DWARVES_KIT_LOG_DIR`, else `[ledger].location`, else `${XDG_STATE_HOME:-~/.local/state}/dwarves-kit/logs`. A set-but-empty `KIT_LEDGER_DIR` is fatal. Every append goes through `lib/ledger/ledger.sh`, which collapses newlines so one event is one physical line. Hook audit logs use the same root through `hook-log-dir.sh`, in a `hooks/` subdirectory.
-- Fail-open versus fail-closed, per gate. safety-gate: always on, documented accepted holes. ship-gate: closed on an unloadable ship-rules, an unparsable push in an adopted repo, a missing Lane; open when no kit `lib/` exists. proof-ledger `check`: open on no base, a bad ref or a missing lib. gate-policy: an unreadable reader means ON. Advisory measures (coverage-delta, mutation-smoke, check-edit, load-warn, money-gate without STRICT): always exit 0. Codex adapter: closed, but Codex treats a hook failure as non-blocking.
+- Fail-open versus fail-closed, per gate. safety-gate: always on, documented accepted holes. ship-gate: closed on an unloadable ship-rules, an unparsable push in an adopted repo, a missing Lane; open when no kit `lib/` exists. proof-ledger `check`: open on no base, a bad ref or a missing lib. gate-policy: an unreadable reader means ON. Advisory measures (coverage-delta, mutation-smoke, check-edit, load-warn, money-gate without STRICT): always exit 0. Shared multi-runtime entry (`hooks/anchor-root.sh --runtime`): closed on blocking guards, open with a log entry on note-only guards; Codex still treats an engine failure or timeout as non-blocking.
 - Egress points. `claude -p --model haiku` from harvest and backlog-stage (transcript tails); `claude -p` sonnet from reflect propose, session-audit and the skill-curator reviewer; `claude -p` workers from the orchestrator and the queue; Jev or Clef HTTPS from flick (candidate slugs, gated by `decide.points`, `deny_words`, `word_gate`); webcheck HTTP to consumer-declared sites (http(s) only, same-host redirects); `hermes kanban` from the mirror and the sync spoke; `gh` from mega-merge, writeback, wrap and ci-drift; `bin/activate` to the forge API (`FORGE_API`, default `forge-api.infras.workers.dev`) through curl; `lib/bench/dashboard.py --push` to the URL passed or `[observe] push_url`, with `FORGE_ADMIN_TOKEN` as the bearer. Every LLM egress fails open and exits 0.
-- Worktree isolation and merge at the lead. Wave sessions, dispatch workers and `wrap start` each get a worktree under `.claude/worktrees/`. Workers never merge: the orchestrator converges one PR at a time under `flip.lock`, `/kit:dispatch` hands READY branches to the lead's `/kit:ship`, and tier-4 close HOLDs for a human. The serial orchestrator path and the queue still run in the real checkout.
+- Worktree isolation and merge at the lead. Wave sessions, dispatch workers and `wrap start` each get a worktree under `<repo>/.claude/worktrees/`. Workers never merge: the orchestrator converges one PR at a time under `flip.lock`, `/kit:dispatch` hands READY branches to the lead's `/kit:ship`, and tier-4 close HOLDs for a human. The serial orchestrator path and the queue still run in the real checkout.
 - Staging as the human gate. Proposers (stats anomalies, reflect propose, session-audit triage, session-intel, the stage hooks, `wrap stage`) append `[staged]` blocks through one grammar (`staging-format.py`, with a `.jq` twin for bash). `board promote` is the gate that mints a row, and every row write goes through `backlog.sh add`, under the board lock. Staging writes go through one lock, `staging_lock`.
 - One rid per run. The rid is the branch slug with `type/` stripped, derived after the branch exists. The same key joins assign-time records, ship-gate's push check, mega-merge and telemetry.
 

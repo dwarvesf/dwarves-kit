@@ -70,31 +70,41 @@ See `## Solution` above, same analysis, no design-specific tradeoff beyond it.
 
 ### Diagram (ER, the shape each store's records take)
 
-```mermaid
-erDiagram
-    KIT_MARKER {
-        string timestamp "ISO8601 UTC, trailing Z"
-        string verb "START START-AMEND GATE ACTION TOKENS DEBT"
-        string payload "verb-specific grammar, see table"
-    }
-    LEARNED_LEDGER_ROW {
-        string date "YYYY-MM-DD"
-        string item "concept name"
-        string kind "concept insight decision"
-        string home "glossary:track til research drop"
-        string status "queued flushed:ref"
-    }
-    TIDE_ROW {
-        int id PK
-        string ts "ISO8601"
-        string table_name "moves meta tier_b_calls review_queue learned_verdicts"
-    }
-    TG_CLEANUP_DIALOG {
-        int id PK
-        string title
-        string kind "basic_group supergroup channel"
-        string last_message_date "ISO8601 with offset"
-    }
+```text
++-----------------------------------------------------------------------+
+| KIT_MARKER                                                            |
++-----------------------------------------------------------------------+
+| string timestamp  ISO8601 UTC, trailing Z                             |
+| string verb       START START-AMEND GATE ACTION TOKENS DEBT           |
+| string payload    verb-specific grammar, see table                    |
++-----------------------------------------------------------------------+
+
++-----------------------------------------------------------------------+
+| LEARNED_LEDGER_ROW                                                    |
++-----------------------------------------------------------------------+
+| string date       YYYY-MM-DD                                          |
+| string item       concept name                                        |
+| string kind       concept insight decision                            |
+| string home       glossary:track til research drop                    |
+| string status     queued flushed:ref                                  |
++-----------------------------------------------------------------------+
+
++-----------------------------------------------------------------------+
+| TIDE_ROW                                                              |
++-----------------------------------------------------------------------+
+| int    id PK                                                          |
+| string ts         ISO8601                                             |
+| string table_name moves meta tier_b_calls review_queue learned_verdicts|
++-----------------------------------------------------------------------+
+
++-----------------------------------------------------------------------+
+| TG_CLEANUP_DIALOG                                                     |
++-----------------------------------------------------------------------+
+| int    id PK                                                          |
+| string title                                                          |
+| string kind              basic_group supergroup channel               |
+| string last_message_date ISO8601 with offset                          |
++-----------------------------------------------------------------------+
 ```
 
 This is intentionally shallow, an ER diagram of 4 record shapes, not a full relational

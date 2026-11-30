@@ -754,7 +754,7 @@ session start
                           queue (CHANGELOG is the canonical shipped record).
 ```
 
-**Freeform front door.** `/kit:assign` accepts freeform intent, not only an `ID-NNN`. Given freeform, it delegates the interview to `/kit:think`, pauses for approval, then allocates the ID + BACKLOG row before routing as usual; the ID-first path is unchanged. **Detector/mutator split.** `/kit:start` and `/kit:next` only read and render; `/kit:assign` is the only mutator. **Activator-agnostic.** `/kit:assign` writes only the `.claude/goals/<slug>.md` draft and surfaces its body; activation (starting the loop) is done by whatever primitive is present (the built-in `/goal`, the `ralph-loop` plugin, or the `goal-craft` skill). The kit NEVER writes `.claude/last-goal.md`; if no activator exists, the draft is a plain reusable file. **"Even the goal loop follows WORKFLOW"** is delivered honestly: the safety subset is hard-enforced by existing hooks (anti-rationalization, the verification pipeline, the push-to-main blocker); decision/doc completeness is warned + logged to `~/.claude/dwarves-kit/logs/completeness.log` and reviewed at `/kit:ship` + `/kit:retro`, not hard-blocked mid-loop (PHILOSOPHY rejects hard-gating process completeness).
+**Freeform front door.** `/kit:assign` accepts freeform intent, not only an `ID-NNN`. Given freeform, it delegates the interview to `/kit:think`, pauses for approval, then allocates the ID + BACKLOG row before routing as usual; the ID-first path is unchanged. **Detector/mutator split.** `/kit:start` and `/kit:next` only read and render; `/kit:assign` is the only mutator. **Activator-agnostic.** `/kit:assign` writes only the `.claude/goals/<slug>.md` draft and surfaces its body; activation (starting the loop) is done by whatever primitive is present (the built-in `/goal`, the `ralph-loop` plugin, or the `goal-craft` skill). The kit NEVER writes `<repo>/.claude/last-goal.md`; if no activator exists, the draft is a plain reusable file. **"Even the goal loop follows WORKFLOW"** is delivered honestly: the safety subset is hard-enforced by existing hooks (anti-rationalization, the verification pipeline, the push-to-main blocker); decision/doc completeness is warned + logged to `~/.claude/dwarves-kit/logs/completeness.log` and reviewed at `/kit:ship` + `/kit:retro`, not hard-blocked mid-loop (PHILOSOPHY rejects hard-gating process completeness).
 
 ## Mid-flight amend
 Canonical rule. You are mid-`/kit:execute` on a `VALIDATED` spec and the work
@@ -887,7 +887,7 @@ Per change-type, the companion docs that must move with it. This covers the enum
 | `examples/hello-spec/*` | `examples/hello-spec/README.md`, the downstream-template note |
 | a PHILOSOPHY principle | `docs/reference/PHILOSOPHY.md`, `commands/kit-health.md` reject-list |
 | a new `docs/decisions/` ADR | `docs/reference/architecture.md` cross-refs |
-| a new `docs/specs/SPEC-NNN` | `_meta/BACKLOG.md` status, the spec's `Status:` header |
+| a new `docs/specs/SPEC-NNN-<slug>.md` | `_meta/BACKLOG.md` status, the spec's `Status:` header |
 | **a new top-level dir under the kit root** | **this doc-impact map (WORKFLOW.md)**, `docs/reference/project-structure.md`, `docs/reference/architecture.md` |
 | **a new top-level file under the kit root** | **this doc-impact map (WORKFLOW.md)**, `docs/reference/project-structure.md`, `docs/reference/architecture.md` |
 | `AGENTS.md` (kit root) | `CLAUDE.md` + `WORKFLOW.md` pointers (must not drift), `examples/hello-spec/AGENTS.md` (downstream template), `commands/assign.md` (the six-section projection reads its zones), `tests/test-meta.sh` |
@@ -1095,7 +1095,7 @@ commands, push-to-main, premature completion, failed verification.
 ## Goal drafts (.claude/goals/)
 The kit keeps candidate goal drafts in `.claude/goals/<slug>.md` (gitignored,
 per-machine) beside the built-in `/goal`'s single active slot
-`.claude/last-goal.md`. The kit writes the drafts; the filesystem
+`<repo>/.claude/last-goal.md`. The kit writes the drafts; the filesystem
 (`ls .claude/goals/*.md`) is the sole source of truth, there is no derived cache
 . The kit NEVER writes
 `last-goal.md`. Activating a draft means handing its body to
@@ -1107,9 +1107,9 @@ render the queue + drafts read-only. There is no separate `/kit:goals`
 list/switch command (parked).
 
 **Lifecycle (drafted -> archived-on-ship).** A draft lives at the top level of
-`.claude/goals/` while its work is live; once its `target_spec` ships,
+`<repo>/.claude/goals/` while its work is live; once its `target_spec` ships,
 `lib/goal/goal-drafts.sh archive` (run by `/kit:ship`) moves it to
-`.claude/goals/done/` (moved, never deleted; `status:` flipped to `shipped`).
+`<repo>/.claude/goals/done/` (moved, never deleted; `status:` flipped to `shipped`).
 The render commands enumerate top-level `*.md` only, so an archived draft drops
 out of "what's active" with no filter code. This is the goal **draft** store
 ("what's active"); do not confuse it with the cross-session running-goal
