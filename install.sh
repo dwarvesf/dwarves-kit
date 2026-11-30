@@ -125,15 +125,17 @@ if [ "${1:-}" = "--uninstall" ]; then
     fi
   done
 
-  # Remove skills (glob over every skills/*/SKILL.md the kit ships, not a hardcoded
-  # single name, so a newly-promoted skill uninstalls too without an install.sh edit).
-  for SKILL_FILE in "$KIT_DIR/skills/"*/SKILL.md; do
+  # Remove skill links pointing into the kit; never remove links or folders pointing elsewhere.
+  for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
     [ -f "$SKILL_FILE" ] || continue
     SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
-    if [ -d "$CLAUDE_DIR/skills/$SKILL_NAME" ]; then
-      rm -rf "$CLAUDE_DIR/skills/$SKILL_NAME"
-      echo "[ok] Removed skill: $SKILL_NAME"
-    fi
+    for SKILL_LINK in "$CLAUDE_DIR/skills/$SKILL_NAME" "$HOME/.agents/skills/$SKILL_NAME"; do
+      if [ -L "$SKILL_LINK" ]; then
+        case "$(readlink "$SKILL_LINK")" in
+          "$KIT_DIR"/*) rm "$SKILL_LINK"; echo "[ok] Removed skill: $SKILL_NAME" ;;
+        esac
+      fi
+    done
   done
 
   # Remove output-style symlinks (only links that point at the kit; a real file stays)
@@ -1017,16 +1019,18 @@ else
   done
 fi
 
-# 4. Copy skills (symlinks don't always work for skills). Loop over every
-# skills/*/SKILL.md the kit ships (glob, not a hardcoded single skill), so a newly
-# promoted top-level skill installs regardless of merge order with whatever branch
-# added it.
-for SKILL_FILE in "$KIT_DIR/skills/"*/SKILL.md; do
+# 4. Link skills from .agents/skills into Claude and user .agents roots.
+mkdir -p "$CLAUDE_DIR/skills" "$HOME/.agents/skills"
+for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
   [ -f "$SKILL_FILE" ] || continue
   SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
-  mkdir -p "$CLAUDE_DIR/skills/$SKILL_NAME"
-  cp "$SKILL_FILE" "$CLAUDE_DIR/skills/$SKILL_NAME/SKILL.md"
-  echo "[ok] Installed skill: $SKILL_NAME"
+  for SKILL_DST in "$CLAUDE_DIR/skills/$SKILL_NAME" "$HOME/.agents/skills/$SKILL_NAME"; do
+    if [ -d "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ]; then
+      rm -rf "$SKILL_DST"
+    fi
+    ln -sfn "$KIT_DIR/.agents/skills/$SKILL_NAME" "$SKILL_DST"
+  done
+  echo "[ok] Linked skill: $SKILL_NAME"
 done
 
 # 4a. Output styles (SPEC-252): symlink every output-styles/<name>.md into

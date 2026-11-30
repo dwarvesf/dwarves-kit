@@ -15,5 +15,6 @@
     "guardrails",
     "hooks"
   ],
-  "hooks": "./hooks/codex-hooks.json"
+  "hooks": "./hooks/codex-hooks.json",
+  "skills": "./skills/"
 }
