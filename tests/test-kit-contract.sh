@@ -145,19 +145,12 @@ echo "== C2 wiring: every module executable is reachable from an operator surfac
 # only the session family (dispatched by lib/session/session.sh, asserted below) and
 # add-backlog (called by board.sh).
 WIRING_EXEMPT='session-observe|session-report|session-semantic|session-intel|session-recall|session-audit|add-backlog'
-c2_wired() {  # c2_wired <name> <paths...>: true when name appears in code outside comments
-  local name="${1:-}" lines; [ -n "$name" ] || return 1; shift
-  lines="$(grep -rhIF -- "$name" "$@" 2>/dev/null || true)"
-  [ -n "$lines" ] || return 1
-  C2_NAME="$name" awk 'BEGIN{n=ENVIRON["C2_NAME"]; nl=length(n); sq=sprintf("%c",39); found=0}
-    found{next} {s=$0; q=""
-      for(i=1;i<=length(s);i++){c=substr(s,i,1)
-        if((q==""||q=="\"")&&c=="\\"&&i<length(s)){i++;continue}
-        if(q==""&&(c==sq||c=="\"")){q=c;continue}; if(q!=""&&c==q){q="";continue}
-        if(q==""&&c=="#"&&(i==1||substr(s,i-1,1)~/[[:space:];|&()]/)){s=substr(s,1,i-1);break}}
-      for(o=1;(p=index(substr(s,o),n))>0;o=k+1){k=o+p-1; b=(k>1)?substr(s,k-1,1):""; a=substr(s,k+nl,1)
-        if(b!~/[A-Za-z0-9_.-]/&&a!~/[A-Za-z0-9_.\/-]/){found=1;break}}}
-    END{exit !found}' <<< "$lines"
+c2_wired() {  # c2_wired <name> <paths...>: whole-token code match outside comments
+  local name="${1:-}" pat; [ $# -ge 2 ] && [ -n "$name" ] || return 1; shift
+  pat="$(printf '%s\n' "$name" | LC_ALL=C sed 's/[][\\^$.*+?(){}|]/\\&/g')"
+  { LC_ALL=C grep -rhIF -- "$name" "$@" 2>/dev/null || :; } \
+    | LC_ALL=C sed -e '/^[[:space:]]*#/d' -e 's/[[:blank:]]#.*//' \
+    | LC_ALL=C grep -E "(^|[^A-Za-z0-9_.-])${pat}(\$|[^A-Za-z0-9_./-])" >/dev/null
 }
 c2_unwired() { ( cd "$1" || exit 1
 unwired=""
