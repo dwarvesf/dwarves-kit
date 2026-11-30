@@ -146,3 +146,25 @@ Revert the single commit for this change (`git revert <sha>`) to restore the sin
 ## Not proven locally
 
 - Live GitHub Actions execution of the `os x shard` matrix and `test-summary` job: not dispatched from this worker; left for the lead's single CI dispatch on the branch.
+
+## Fix: bash 3.2 with no positional arguments
+
+A fresh review found that on bash 3.2 (the macOS system bash) `tests/run-all.sh --time`, or a bare run, stopped at the option loop with `_m[@]: unbound variable`, because `set -u` treats an empty array as unset there. The loop now expands the array only when it has members.
+
+Command: /bin/bash tests/run-all.sh --time (bash 3.2.57), on the parent commit and on this fix, stopped after 8 seconds
+Exit: parent stops at once; fix starts the run
+Output:
+```
+parent: tests/run-all.sh: line 141: _m[@]: unbound variable
+fix:    run-all: --changed against e72d4a3f: 1 changed files -> 19 suites (11 named, the rest always-on)
+```
+
+Command: /bin/bash tests/test-run-all-shard.sh
+Exit: 0
+Output:
+```
+  ok: all invalid --shard forms refused with exit 64 before lock
+test-run-all-shard: all 17 passed
+```
+
+Rollback: revert this commit; nothing outside the repo changes.
