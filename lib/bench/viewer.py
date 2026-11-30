@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bench viewer: self-contained web diagram player for workflow-run event streams.
 
-The web twin of tui.py, same JSONL event protocol, rendered as a flow diagram:
+The web twin of forge-tui, same JSONL event protocol (events.py), rendered as a flow diagram:
 stages are nodes, the pointer advances as the run plays, hover shows a tooltip,
 click pins a detail panel (items, fingerprints, cost). Controls: scenario
 picker, play/pause, speed, scrub.
@@ -369,7 +369,7 @@ def main():
     b.add_argument("--events", nargs="*", default=[], metavar="NAME=PATH",
                    help="embed recorded event files; default: built-in demo scenarios")
     b.add_argument("--ledger", nargs="*", default=[], metavar="NAME=RID_OR_PATH",
-                   help="embed REAL kit run ledgers (adapted via tui.ledger_to_events)")
+                   help="embed REAL kit run ledgers (adapted via events.ledger_to_events)")
     b.add_argument("--out", default="viewer.html")
     b.set_defaults(fn=lambda a: build(a.events, a.out, a.ledger))
     a = ap.parse_args()

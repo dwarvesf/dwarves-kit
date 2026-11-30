@@ -5,7 +5,6 @@ Adopts a repo into the kit's operate-contract. It injects a small `AGENTS.md` po
 **Entry points**
 - `lib/adopt.sh [--check | --dry-run | --refresh [--swap-agents]] [--single-source | --no-single-source] [--with <a,b,c>] <target-dir>`: the `/kit:adopt` driver. It sits at the lib root, outside this directory. `--check` reports status and writes nothing. `--refresh` re-syncs the kit-managed pieces.
 - `lib/adopt/known-hashes.sh`: regenerates `agents-known.sha256` from git history. Refuses in a shallow clone.
-- `lib/adopt/onboarding-cost.sh <transcript.jsonl>`: prints turns, tokens, and whether the agent read the full contract. Reads omp and Claude Code transcripts.
 
 **Layout**
 - `AGENTS.pointer.md`: the pointer template that adopt writes.

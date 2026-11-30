@@ -14,7 +14,6 @@ The kit's loops (orchestrate, gate, review) need a repeatable way to measure a c
 | `events.py` | the event stream a run emits (start, scenario, score, end) that the report and dashboard consume |
 | `report.py` | summarize one run, diff two runs, render HTML |
 | `dashboard.py` | the terminal frontend over the same events: state machine, mid-run frame, roundtrip |
-| `tui.py` | the interactive terminal view the dashboard drives |
 | `viewer.py` | the read-only run viewer, the roundtrip target of a finished run |
 | `docs/METRICS.md` | what each score means and how it is derived |
 | `docs/test-catalog.md` | the L1 / L2 / L3 coverage map |

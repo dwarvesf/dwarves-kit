@@ -5,7 +5,6 @@ Generates `docs/reference/FEATURES.md`, the feature inventory, from the live tre
 **Entry points**
 - `lib/registry/feature-registry.sh generate [outfile]`: scan commands, agents, skills, hooks and lib verbs, then write the registry (default `docs/reference/FEATURES.md`). It also syncs the count strings in `README.md` and `docs/reference/architecture.md`.
 - `lib/registry/feature-registry.sh check [--fix] [outfile]`: regenerate to a temp file and compare it with the committed registry. `--fix` rewrites a stale file.
-- `lib/registry/strip-pure-id-parentheticals.py [--apply] <file>...`: strip parentheticals that hold only ids from living docs. It reports mixed parentheticals and leaves them alone.
 
 A lib verb appears in the registry only when its script carries a `# kit-verb: <name> | <description>` header in its first 40 lines.
 

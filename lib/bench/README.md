@@ -150,7 +150,7 @@ forge-tui run <rid>               # replay a REAL recorded kit session from
 Every kit run already locks its history: gate-ledger writes `logs/runs/<rid>.log`
 (`START` = the routing decision, `GATE <phase> ran|skipped|rejected|override <reason>`,
 `OUTCOME` = ship timings). `ledger_to_events` adapts that record into the event
-protocol, so a recorded session replays in the TUI (`tui.py run <rid>`) or the
+protocol, so a recorded session replays in the TUI (`forge-tui run <rid>`) or the
 web viewer (`viewer.py build --ledger name=<rid>`). The decision tree is shown
 as the path taken: the `route` root node carries lane-chosen vs lane-classified
 (misfires flagged ⚑), skipped gates render dashed ⊘ with the skip reason (the
@@ -314,7 +314,7 @@ case is 3 calls at N=1.
 
 ```sh
 python3 tests/test_bench.py   # runner: hashing, scoring, summarize/diff, HTML render
-python3 tests/test_tui.py     # frontend: state machine, mid-run frame, reports, roundtrip
+python3 tests/test_events.py  # event protocol: state machine, ledger adapter, roundtrip
 bash ../../tests/test-lens-eval.sh   # lens-eval, stub claude on PATH
 ```
 
