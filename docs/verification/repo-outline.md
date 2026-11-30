@@ -236,6 +236,20 @@ README.md	2	tick	docs/HISTORY.md
 SUMMARY	2 docs	1 refs checked	1 dead
 ```
 
+## Final verification (post-review fix round)
+
+Command:
+```bash
+bash tests/test-kri-wiring.sh && bash lib/registry/feature-registry.sh check docs/reference/FEATURES.md
+```
+Exit: `0`
+Verdict: PASS
+Output:
+```text
+=== 31/31 passed ===
+feature-registry: docs/reference/FEATURES.md is fresh
+```
+
 ## Rollback
 
 Revert the single `chore/repo-outline` commit with `git revert <sha>` to restore all folded/deleted files and prior doc layout cleanly; no external state, hook, installer, or tag was mutated by this branch.
