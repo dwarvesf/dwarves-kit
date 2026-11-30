@@ -1,0 +1,93 @@
+{
+  "devkit": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/safety-gate.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/ship-gate.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/commit-format.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/board-row-gate.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/batch-debt-warn.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "read_file|view_file|edit_file|replace_file_content|multi_replace_file_content|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/secrets-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/spec-drift-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "edit_file|replace_file_content|multi_replace_file_content|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/money-gate.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event PreToolUse \"$DEVKIT_ROOT/hooks/tool-policy-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event Stop \"$DEVKIT_ROOT/hooks/anti-rationalization.sh\"",
+        "timeout": 30
+      },
+      {
+        "type": "command",
+        "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event Stop \"$DEVKIT_ROOT/hooks/slop-cleaner.sh\"",
+        "timeout": 30
+      },
+      {
+        "type": "command",
+        "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime agy --event Stop \"$DEVKIT_ROOT/hooks/citation-guard.sh\"",
+        "timeout": 30
+      }
+    ]
+  }
+}

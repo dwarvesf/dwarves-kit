@@ -1,0 +1,98 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/safety-gate.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/ship-gate.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/commit-format.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/board-row-gate.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/batch-debt-warn.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "read|edit|apply_patch|exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/secrets-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/spec-drift-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "edit|apply_patch|write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/money-gate.sh\"",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event PreToolUse \"$DEVKIT_ROOT/hooks/tool-policy-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event Stop \"$DEVKIT_ROOT/hooks/anti-rationalization.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event Stop \"$DEVKIT_ROOT/hooks/slop-cleaner.sh\"",
+            "timeout": 30
+          },
+          {
+            "type": "command",
+            "command": "bash \"$DEVKIT_ROOT/hooks/anchor-root.sh\" --runtime devin --event Stop \"$DEVKIT_ROOT/hooks/citation-guard.sh\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}
