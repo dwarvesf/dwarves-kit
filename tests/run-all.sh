@@ -129,7 +129,7 @@ fi
 # nightly job sets KIT_RUN_ALL=1. Checked before the lock, so a refused run never waits on it.
 # --list runs no suites and takes no lock.
 if [ "$_list" -ne 1 ]; then
-  for _a in "${_m[@]}"; do
+  for _a in ${_m[@]+"${_m[@]}"}; do
     if [ "$_a" = "--all" ] && [ -z "${CI:-}" ] && [ "${KIT_RUN_ALL:-}" != "1" ]; then
       echo "run-all: --all is for CI and the nightly job (KIT_RUN_ALL=1); locally run: bash tests/run-all.sh --changed --time" >&2
       exit 64
