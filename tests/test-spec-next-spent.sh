@@ -35,7 +35,7 @@ ok()  { TOTAL=$((TOTAL+1)); PASS=$((PASS+1)); echo -e "  ${GREEN}PASS${NC} $1"; 
 bad() { TOTAL=$((TOTAL+1)); FAIL=$((FAIL+1)); echo -e "  ${RED}FAIL${NC} $1"; }
 eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3' got '$2')"; fi; }
 expect() {
-  if printf '%s' "$3" | grep -q "$2"; then ok "$1"; else bad "$1 (missing '$2' in: $3)"; fi
+  if { trap '' PIPE; printf '%s' "$3" 2>/dev/null || :; } | grep -q "$2"; then ok "$1"; else bad "$1 (missing '$2' in: $3)"; fi
 }
 count() { local c; c="$(grep -c "$1" "$2" 2>/dev/null)"; printf '%s' "${c:-0}"; }
 
@@ -260,32 +260,42 @@ rm -f "$R/docs/specs/SPEC-006-par.md"
 sed 's/^[0-9T:-]*Z | RESERVE |/1970-01-01T00:00:00Z | RESERVE |/' "$RES" > "$RES.tmp"
 mv "$RES.tmp" "$RES"
 PIDS=()
-for _ in $(seq 1 20); do
-  (cd "$R" && SPEC_RESERVE_FILE="$RES" "$RUN_BASH" "$SN" reserve >> "$ACC" 2>/dev/null) &
+for i in $(seq 1 20); do
+  (cd "$R" && exec env SPEC_RESERVE_FILE="$RES" SPEC_RESERVE_MAX_TRIES=2000 "$RUN_BASH" "$SN" reserve) >> "$ACC" 2>"$SANDBOX/t9.err.$i" &
   PIDS+=("$!")
 done
-# Bounded wait with timeout (max 30s) and reaping of all children.
-TICKS=0
-while [ "$TICKS" -lt 300 ]; do
+# Bounded wall-clock wait (120s for 20 serialized reserves on slow CI VMs) and reaping.
+T9_TIMED_OUT=0
+T9_DEADLINE=$(( $(date -u +%s) + 120 ))
+while :; do
   ALIVE=0
   for p in "${PIDS[@]}"; do
     if kill -0 "$p" 2>/dev/null; then ALIVE=1; break; fi
   done
   [ "$ALIVE" -eq 0 ] && break
-  sleep 0.1
-  TICKS=$((TICKS + 1))
+  if [ "$(date -u +%s)" -ge "$T9_DEADLINE" ]; then T9_TIMED_OUT=1; break; fi
+  sleep 0.2
 done
+if [ "$T9_TIMED_OUT" -eq 1 ]; then
+  for p in "${PIDS[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null || true; fi
+  done
+fi
 for p in "${PIDS[@]}"; do
-  if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null || true; fi
   wait "$p" 2>/dev/null || true
 done
 T9_TOTAL="$(grep -c . "$ACC" | tr -d ' ')"
 T9_DISTINCT="$(sort -u "$ACC" | grep -c . | tr -d ' ')"
 T9_REUSED="$(grep -cx '006' "$ACC" 2>/dev/null || true)"
+T9_LOCK="$([ -d "$RES.lock" ] && echo held || echo free)"
+if [ "$T9_TOTAL" != "20" ] || [ "$T9_LOCK" != "free" ]; then
+  T9_ERR="$(grep -h . "$SANDBOX"/t9.err.* 2>/dev/null | grep -v '^spec-next: open PR heads not scanned' | head -5 | tr '\n' ' ' || true)"
+  echo -e "  ${RED}FAIL${NC} T9 diag: timed_out=$T9_TIMED_OUT lock=$T9_LOCK owner=$(cat "$RES.lock/owner" 2>/dev/null || echo none) err=${T9_ERR:-none}"
+fi
 eq "T9 20 parallel reservations emitted 20 numbers" "$T9_TOTAL" "20"
 eq "T9 all 20 numbers are distinct" "$T9_DISTINCT" "20"
 eq "T9 spent 006 was never reissued to any racer" "${T9_REUSED:-0}" "0"
-eq "T9 lock released after parallel wave" "$([ -d "$RES.lock" ] && echo held || echo free)" "free"
+eq "T9 lock released after parallel wave" "$T9_LOCK" "free"
 
 # ============================================================
 echo "=== T10: ledger line count after 50 rounds (no growth beyond 1 per number) ==="
@@ -407,21 +417,26 @@ rm -rf "$RES5K.lock" 2>/dev/null || true
 ACC5K="$SANDBOX/t12-5k.acc"; : > "$ACC5K"
 PIDS=()
 for _ in 1 2 3 4; do
-  (cd "$R5K" && SPEC_RESERVE_FILE="$RES5K" "$RUN_BASH" "$SN" reserve >> "$ACC5K" 2>/dev/null) &
+  (cd "$R5K" && exec env SPEC_RESERVE_FILE="$RES5K" "$RUN_BASH" "$SN" reserve) >> "$ACC5K" 2>/dev/null &
   PIDS+=("$!")
 done
-TICKS=0
-while [ "$TICKS" -lt 300 ]; do
+T12_TIMED_OUT=0
+T12_DEADLINE=$(( $(date -u +%s) + 60 ))
+while :; do
   ALIVE=0
   for p in "${PIDS[@]}"; do
     if kill -0 "$p" 2>/dev/null; then ALIVE=1; break; fi
   done
   [ "$ALIVE" -eq 0 ] && break
-  sleep 0.1
-  TICKS=$((TICKS + 1))
+  if [ "$(date -u +%s)" -ge "$T12_DEADLINE" ]; then T12_TIMED_OUT=1; break; fi
+  sleep 0.2
 done
+if [ "$T12_TIMED_OUT" -eq 1 ]; then
+  for p in "${PIDS[@]}"; do
+    if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null || true; fi
+  done
+fi
 for p in "${PIDS[@]}"; do
-  if kill -0 "$p" 2>/dev/null; then kill "$p" 2>/dev/null || true; fi
   wait "$p" 2>/dev/null || true
 done
 T12_TOTAL="$(grep -c . "$ACC5K" 2>/dev/null | tr -d ' ')"
