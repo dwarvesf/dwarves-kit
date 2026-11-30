@@ -666,10 +666,15 @@ cat > "$PAUSE_AWK_BIN/awk" <<EOF
 case " \$* " in
   *" -v OFS=| "*)
     if [ -n "\${PAUSE_READY_FILE:-}" ] && [ -n "\${PAUSE_GO_FILE:-}" ]; then
+      if [ "\${PAUSE_IGNORE_INT:-0}" = "1" ]; then
+        trap '' INT
+      else
+        trap '[ -z "\${PAUSE_INT_DELAY:-}" ] || sleep "\$PAUSE_INT_DELAY"; trap - INT; kill -INT \$\$' INT
+      fi
       "$REAL_AWK" "\$@"
       rc=\$?
       holder_pid="\$(ps -o ppid= -p "\$PPID" | tr -d ' ')"
-      printf '%s %s\n' "\$PPID" "\$holder_pid" > "\$PAUSE_READY_FILE"
+      printf '%s %s\n' "\$PPID" "\$holder_pid" > "\$PAUSE_READY_FILE.tmp" && mv -f "\$PAUSE_READY_FILE.tmp" "\$PAUSE_READY_FILE"
       i=0
       while [ ! -e "\$PAUSE_GO_FILE" ] && [ "\$i" -lt 200 ]; do
         sleep 0.05
@@ -743,7 +748,7 @@ for sig in TERM INT HUP; do
   rm -f "$S_READY" "$S_GO"
 
   python3 - "$sig" "$B_SIG" "$SIGDIR" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY" "$S_GO" <<'PY'
-import glob, os, signal, subprocess, sys, time
+import os, signal, subprocess, sys, time
 sig_name, board, sigdir, awk_bin, sh, bl, ready_f, go_f = sys.argv[1:9]
 sig_num = getattr(signal, f"SIG{sig_name}")
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -752,30 +757,40 @@ env = dict(os.environ, PATH=f"{awk_bin}:{os.environ.get('PATH', '')}",
            PAUSE_READY_FILE=ready_f, PAUSE_GO_FILE=go_f, BACKLOG_FILE=board)
 p = subprocess.Popen([sh, bl, "set", "WK-001", "claimed"], env=env,
                      start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-for _ in range(100):
-    if os.path.exists(ready_f) and os.path.getsize(ready_f) > 0:
-        break
-    time.sleep(0.05)
-if not os.path.exists(ready_f):
-    os.killpg(p.pid, signal.SIGKILL)
-    p.wait()
-    sys.exit("ready file never appeared")
-inner_pid = int(open(ready_f).read().split()[0])
-tmps_before = [x for x in os.listdir(sigdir) if x != "BACKLOG.md"]
-if not tmps_before:
-    os.killpg(p.pid, signal.SIGKILL)
-    p.wait()
-    sys.exit("no temp file observed before signal")
-os.killpg(p.pid, sig_num)
-rc = p.wait(timeout=10)
-for _ in range(100):
+try:
+    for _ in range(100):
+        if os.path.exists(ready_f) and os.path.getsize(ready_f) > 0:
+            break
+        time.sleep(0.05)
+    if not os.path.exists(ready_f):
+        sys.exit("ready file never appeared")
+    inner_pid = int(open(ready_f).read().split()[0])
+    tmps_before = [x for x in os.listdir(sigdir) if x != "BACKLOG.md"]
+    if not tmps_before:
+        sys.exit("no temp file observed before signal")
+    os.killpg(p.pid, sig_num)
+    rc = p.wait(timeout=10)
+    inner_exited = False
+    for _ in range(200):
+        try:
+            os.kill(inner_pid, 0)
+        except ProcessLookupError:
+            inner_exited = True
+            break
+        time.sleep(0.05)
+    if not inner_exited:
+        sys.exit("inner process still alive after signal")
+    if rc == 0:
+        sys.exit("expected non-zero exit after signal")
+finally:
     try:
-        os.kill(inner_pid, 0)
+        os.killpg(p.pid, signal.SIGKILL)
     except ProcessLookupError:
-        break
-    time.sleep(0.05)
-if rc == 0:
-    sys.exit("expected non-zero exit after signal")
+        pass
+    try:
+        p.wait(timeout=2)
+    except Exception:
+        pass
 PY
   rc=$?
   stray_sig="$(find "$SIGDIR" -maxdepth 1 ! -path "$SIGDIR" ! -name 'BACKLOG.md' | grep -c . || true)"
@@ -783,6 +798,179 @@ PY
   chk "board unchanged after SIG${sig}" "$(cmp -s "$SANDBOX/sig-${sig}.orig" "$B_SIG"; echo $?)"
   chk "temp file beside board removed on SIG${sig}" "$([ "$stray_sig" -eq 0 ]; echo $?)" "stray=$stray_sig"
 done
+
+# SIGINT with slow child wind-down: lock wrapper must wait for inner verb cleanup instead of SIGKILLing it.
+SIGDIR_SLOW="$REPO/sig-INT-slow"
+mkdir -p "$SIGDIR_SLOW"
+B_SIG_SLOW="$SIGDIR_SLOW/BACKLOG.md"
+new_board "$B_SIG_SLOW"
+cp "$B_SIG_SLOW" "$SANDBOX/sig-INT-slow.orig"
+S_READY_SLOW="$SANDBOX/sig-ready-INT-slow"
+S_GO_SLOW="$SANDBOX/sig-go-INT-slow"
+rm -f "$S_READY_SLOW" "$S_GO_SLOW"
+python3 - "$B_SIG_SLOW" "$SIGDIR_SLOW" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY_SLOW" "$S_GO_SLOW" <<'PY'
+import os, signal, subprocess, sys, time
+board, sigdir, awk_bin, sh, bl, ready_f, go_f = sys.argv[1:8]
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, signal.SIG_DFL)
+env = dict(os.environ, PATH=f"{awk_bin}:{os.environ.get('PATH', '')}",
+           PAUSE_READY_FILE=ready_f, PAUSE_GO_FILE=go_f, PAUSE_INT_DELAY="0.4", BACKLOG_FILE=board)
+p = subprocess.Popen([sh, bl, "set", "WK-001", "claimed"], env=env,
+                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    for _ in range(100):
+        if os.path.exists(ready_f) and os.path.getsize(ready_f) > 0:
+            break
+        time.sleep(0.05)
+    if not os.path.exists(ready_f):
+        sys.exit("ready file never appeared")
+    inner_pid = int(open(ready_f).read().split()[0])
+    os.killpg(p.pid, signal.SIGINT)
+    rc = p.wait(timeout=10)
+    inner_exited = False
+    for _ in range(200):
+        try:
+            os.kill(inner_pid, 0)
+        except ProcessLookupError:
+            inner_exited = True
+            break
+        time.sleep(0.05)
+    if not inner_exited:
+        sys.exit("inner process still alive after slow SIGINT")
+    if rc == 0:
+        sys.exit("expected non-zero exit after slow SIGINT")
+finally:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        p.wait(timeout=2)
+    except Exception:
+        pass
+PY
+rc=$?
+stray_slow="$(find "$SIGDIR_SLOW" -maxdepth 1 ! -path "$SIGDIR_SLOW" ! -name 'BACKLOG.md' | grep -c . || true)"
+chk "verb exits non-zero on SIGINT during slow child wind-down" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "board unchanged after SIGINT during slow child wind-down" "$(cmp -s "$SANDBOX/sig-INT-slow.orig" "$B_SIG_SLOW"; echo $?)"
+chk "temp file beside board removed on SIGINT during slow child wind-down" "$([ "$stray_slow" -eq 0 ]; echo $?)" "stray=$stray_slow"
+
+# Child ignoring SIGINT: first SIGINT still lets child clean up, second SIGINT ends the wrapper promptly.
+SIGDIR_IGN="$REPO/sig-INT-ignore"
+mkdir -p "$SIGDIR_IGN"
+B_SIG_IGN="$SIGDIR_IGN/BACKLOG.md"
+new_board "$B_SIG_IGN"
+cp "$B_SIG_IGN" "$SANDBOX/sig-INT-ignore.orig"
+S_READY_IGN="$SANDBOX/sig-ready-INT-ignore"
+S_GO_IGN="$SANDBOX/sig-go-INT-ignore"
+rm -f "$S_READY_IGN" "$S_GO_IGN"
+python3 - "$B_SIG_IGN" "$SIGDIR_IGN" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY_IGN" "$S_GO_IGN" <<'PY'
+import os, signal, subprocess, sys, time
+board, sigdir, awk_bin, sh, bl, ready_f, go_f = sys.argv[1:8]
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, signal.SIG_DFL)
+env = dict(os.environ, PATH=f"{awk_bin}:{os.environ.get('PATH', '')}",
+           PAUSE_READY_FILE=ready_f, PAUSE_GO_FILE=go_f, PAUSE_IGNORE_INT="1", BACKLOG_FILE=board)
+p = subprocess.Popen([sh, bl, "set", "WK-001", "claimed"], env=env,
+                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    for _ in range(100):
+        if os.path.exists(ready_f) and os.path.getsize(ready_f) > 0:
+            break
+        time.sleep(0.05)
+    if not os.path.exists(ready_f):
+        sys.exit("ready file never appeared")
+    inner_pid = int(open(ready_f).read().split()[0])
+    os.killpg(p.pid, signal.SIGINT)
+    time.sleep(0.5)
+    if p.poll() is not None:
+        sys.exit(f"wrapper exited on first SIGINT (rc={p.returncode})")
+    os.killpg(p.pid, signal.SIGINT)
+    try:
+        rc = p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        sys.exit("wrapper stayed blocked after second SIGINT")
+    if rc == 0:
+        sys.exit("expected non-zero exit after second SIGINT")
+    open(go_f, "w").close()
+    inner_exited = False
+    for _ in range(100):
+        try:
+            os.kill(inner_pid, 0)
+        except ProcessLookupError:
+            inner_exited = True
+            break
+        time.sleep(0.05)
+    if not inner_exited:
+        sys.exit("inner process still alive after child released")
+finally:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        p.wait(timeout=2)
+    except Exception:
+        pass
+PY
+rc=$?
+stray_ign="$(find "$SIGDIR_IGN" -maxdepth 1 ! -path "$SIGDIR_IGN" ! -name 'BACKLOG.md' | grep -c . || true)"
+chk "second SIGINT ends lock wrapper promptly when child ignores SIGINT" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "board unchanged after second SIGINT on SIGINT-ignoring child" "$(cmp -s "$SANDBOX/sig-INT-ignore.orig" "$B_SIG_IGN"; echo $?)"
+chk "temp file removed when SIGINT-ignoring child finishes" "$([ "$stray_ign" -eq 0 ]; echo $?)" "stray=$stray_ign"
+
+# SIGINT arriving right as mktemp creates the temp file: cleanup trap must already be installed.
+MKTEMP_SIGINT_BIN="$SANDBOX/mktemp-sigint-bin"
+mkdir -p "$MKTEMP_SIGINT_BIN"
+REAL_MKTEMP="$(command -v "mktemp")"
+cat > "$MKTEMP_SIGINT_BIN/mktemp" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  "\${MKTEMP_SIGINT_PREFIX:-/nonexistent}"*)
+    trap '' INT
+    out="\$("$REAL_MKTEMP" "\$@")"
+    kill -INT 0 2>/dev/null || true
+    printf '%s\n' "\$out"
+    exit 0
+    ;;
+esac
+exec "$REAL_MKTEMP" "\$@"
+EOF
+chmod +x "$MKTEMP_SIGINT_BIN/mktemp"
+
+SIGDIR_MK="$REPO/sig-INT-mktemp"
+mkdir -p "$SIGDIR_MK"
+B_SIG_MK="$SIGDIR_MK/BACKLOG.md"
+new_board "$B_SIG_MK"
+cp "$B_SIG_MK" "$SANDBOX/sig-INT-mktemp.orig"
+python3 - "$B_SIG_MK" "$MKTEMP_SIGINT_BIN" "$BASH_BIN" "$BL" <<'PY'
+import os, signal, subprocess, sys
+board, mk_bin, sh, bl = sys.argv[1:5]
+for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(s, signal.SIG_DFL)
+env = dict(os.environ, PATH=f"{mk_bin}:{os.environ.get('PATH', '')}",
+           MKTEMP_SIGINT_PREFIX=f"{board}.tmp.", BACKLOG_FILE=board)
+p = subprocess.Popen([sh, bl, "set", "WK-001", "claimed"], env=env,
+                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+try:
+    rc = p.wait(timeout=10)
+    if rc == 0:
+        sys.exit("expected non-zero exit when SIGINT hits during mktemp")
+finally:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        p.wait(timeout=2)
+    except Exception:
+        pass
+PY
+rc=$?
+stray_mk="$(find "$SIGDIR_MK" -maxdepth 1 ! -path "$SIGDIR_MK" ! -name 'BACKLOG.md' | grep -c . || true)"
+chk "verb exits non-zero when SIGINT lands during mktemp" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "board unchanged when SIGINT lands during mktemp" "$(cmp -s "$SANDBOX/sig-INT-mktemp.orig" "$B_SIG_MK"; echo $?)"
+chk "temp file removed when SIGINT lands right after mktemp creates it" "$([ "$stray_mk" -eq 0 ]; echo $?)" "stray=$stray_mk"
 
 echo "== 11. No-op python3 exiting 0 without running reports failure =="
 NOOP_PY_BIN="$SANDBOX/noop-py-bin"

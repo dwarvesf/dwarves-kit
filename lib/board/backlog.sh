@@ -211,7 +211,15 @@ _match_lines() {
 }
 
 # _mk_tmp / _replace_board: unique temp file cleaned on exit/signals, keep mode, refuse empty rewrite.
-_mk_tmp() { local s; _BOARD_TMP="$(mktemp "$1.tmp.XXXXXX")" && trap '[ -z "${_BOARD_TMP:-}" ] || rm -f "$_BOARD_TMP"' EXIT && for s in TERM INT HUP; do trap "[ -z \"\${_BOARD_TMP:-}\" ] || rm -f \"\$_BOARD_TMP\"; trap - $s; kill -$s \$\$" "$s"; done; }
+_mk_tmp() {
+  local s
+  _BOARD_TMP=""
+  trap '[ -z "${_BOARD_TMP:-}" ] || rm -f "$_BOARD_TMP"' EXIT
+  for s in TERM INT HUP; do
+    trap "[ -z \"\${_BOARD_TMP:-}\" ] || rm -f \"\$_BOARD_TMP\"; trap - $s; kill -$s \$\$" "$s"
+  done
+  _BOARD_TMP="$(mktemp "$1.tmp.XXXXXX")"
+}
 _replace_board() { [ -s "$1" ] || [ ! -s "$2" ] || { echo "backlog.sh: refusing empty rewrite of $2" >&2; return 1; }; chmod "$(stat -L -c '%a' "$2" 2>/dev/null || stat -L -f '%Lp' "$2")" "$1" && mv -f "$1" "$2" && _BOARD_TMP=""; }
 
 set_state() {
@@ -406,7 +414,7 @@ _board_locked() {
   local lock_target="$1"; shift
   local mark rc=0 sh; [ -f "${BASH:-}" ] && [ -x "$BASH" ] && [ "${BASH##*/}" = "bash" ] && sh="$BASH" || sh="$(command -v bash 2>/dev/null || echo /bin/bash)"; mark="$(mktemp "${TMPDIR:-/tmp}/backlog-lock.XXXXXX")" || return 1
   BOARD_SYNC_LIB="$BACKLOG_DIR/../sync" python3 - "$lock_target" "$mark" "$sh" "$BACKLOG_DIR/backlog.sh" "$@" <<'PY' || rc=$?
-import fcntl, os, subprocess, sys
+import fcntl, os, signal, subprocess, sys
 sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
 from sync_core import board_lock, board_lock_path; os.unlink(sys.argv[2])
 if os.environ.get("BACKLOG_LOCK_HELD"):
@@ -414,7 +422,11 @@ if os.environ.get("BACKLOG_LOCK_HELD"):
         if not os.path.samestat(os.fstat(fd := int(os.environ["BACKLOG_LOCK_HELD"])), os.stat(board_lock_path(sys.argv[1]))): raise OSError
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
     except (ValueError, OSError): sys.exit(f"backlog.sh {sys.argv[5]}: board lock not held")
-with board_lock(sys.argv[1]) as fh: sys.exit(subprocess.call(sys.argv[3:], pass_fds=(fh.fileno(),), env=dict(os.environ, BACKLOG_LOCK_HELD=str(fh.fileno()))))
+with board_lock(sys.argv[1]) as fh:
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN: signal.signal(signal.SIGINT, lambda *_: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    rc = subprocess.Popen(sys.argv[3:], pass_fds=(fh.fileno(),), env=dict(os.environ, BACKLOG_LOCK_HELD=str(fh.fileno()))).wait()
+    if rc == -signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_DFL); os.kill(os.getpid(), signal.SIGINT)
+    sys.exit(128 - rc if rc < 0 else rc)
 PY
   [ ! -e "$mark" ] || { rm -f "$mark"; [ "$rc" -ne 0 ] || { echo "backlog.sh ${1}: lock wrapper did not run" >&2; rc=1; }; }; return "$rc"
 }
