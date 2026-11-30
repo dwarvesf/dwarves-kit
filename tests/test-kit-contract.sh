@@ -159,6 +159,7 @@ c2_wired() {  # c2_wired <name> <paths...>: true when name appears in code outsi
         if(b!~/[A-Za-z0-9_.-]/&&a!~/[A-Za-z0-9_.\/-]/){found=1;break}}}
     END{exit !found}' <<< "$lines"
 }
+c2_unwired() { ( cd "$1" || exit 1
 unwired=""
 while IFS= read -r exe; do
   base="$(basename "$exe")"
@@ -171,7 +172,8 @@ while IFS= read -r exe; do
   # reachable if a bin/ entry mentions it, a lib/*/*.sh dispatcher execs it, or a hook calls it
   if ! c2_wired "$base" bin lib/*/*.sh hooks; then unwired="$unwired$exe\n"; fi
 done < <(find lib -path '*/bin/*' -type f -perm -u+x -not -path '*/.venv/*' -not -path '*/target/*' 2>/dev/null | sort)
-chk "no module executable is unreachable from bin/ or a dispatcher" "$(printf "%b" "$unwired")"
+printf "%b" "$unwired"; ); }
+chk "no module executable is unreachable from bin/ or a dispatcher" "$(c2_unwired .)"
 
 # C2b: the exempt list is not a free pass. Every exempt name must be provably reached by a
 # dispatcher case or a wrapper, or it is unwired and merely hiding behind the exemption.
@@ -392,12 +394,12 @@ rm -f "$TMP/nc/plant.py" "$TMP/nc/plant.sh" "$TMP/nc/plant2.sh"
 # C2: an unwired executable in a module bin/ (the session-audit / skill-improve shape)
 printf '#!/usr/bin/env bash\necho hi\n' > "$TMP/nc/bin/totally-unwired"; chmod +x "$TMP/nc/bin/totally-unwired"
 if ! c2_wired "totally-unwired" bin lib/*/*.sh hooks; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
-mkdir -p "$TMP/nc/c2"
-printf '# c2-whole-comment\necho ok # c2-trail-comment\nexec bar-c2-tail-only\nexec "$DIR/c2-real-call" "$@"\n' > "$TMP/nc/c2/disp.sh"
-! c2_wired "c2-whole-comment" "$TMP/nc/c2" && ok "C2 flags exe named only in a whole-line comment" || bad "C2 missed whole-line comment"
-! c2_wired "c2-trail-comment" "$TMP/nc/c2" && ok "C2 flags exe named only in a trailing comment" || bad "C2 missed trailing comment"
-! c2_wired "c2-tail-only" "$TMP/nc/c2" && ok "C2 flags exe named only as tail of longer name" || bad "C2 missed tail-of-name"
-c2_wired "c2-real-call" "$TMP/nc/c2" && ok "C2 accepts exe that is really called" || bad "C2 rejected real call"
+mkdir -p "$TMP/nc/c2/lib/m/bin" "$TMP/nc/c2/bin" "$TMP/nc/c2/hooks"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/nc/c2/lib/m/bin/c2-whole"; chmod +x "$TMP/nc/c2/lib/m/bin/c2-whole"
+printf '# c2-whole\necho ok # c2-trail\nexec bar-c2-pre\nexec c2-post-bar\nexec "$DIR/c2-dir/sub"\nexec c2Xdot # c2.dot\necho "\303\251c2-real"\nexec "$DIR/c2-real" "$@"\n' > "$TMP/nc/c2/bin/disp"
+[ "$(c2_unwired "$TMP/nc/c2")" = "lib/m/bin/c2-whole" ] && ok "C2 loop catches comment-only exe" || bad "C2 loop missed comment-only exe"
+for n in c2-whole c2-trail c2-pre c2-post c2-dir c2.dot; do ! c2_wired "$n" "$TMP/nc/c2/bin" && ok "C2 rejects $n" || bad "C2 accepted $n"; done
+LC_ALL= LC_CTYPE= LANG=en_US.UTF-8 c2_wired "c2-real" "$TMP/nc/c2/bin" && LC_ALL= LC_CTYPE= LANG=C c2_wired "c2-real" "$TMP/nc/c2/bin" && ok "C2 accepts real call under UTF-8 and C" || bad "C2 rejected real call"
 
 # C5: a bespoke writer that name-drops the renderer IN A COMMENT (the evasion that passed)
 printf '# uses staging-format.py conventions\nprint("## [staged] forged")\n' > "$TMP/nc/lib/bespoke.py"
