@@ -45,7 +45,11 @@ now_ms() {
 }
 
 inode_of() {
-  stat -f %i "$1" 2>/dev/null || stat -c %i "$1" 2>/dev/null
+  local i
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  i="$(stat -c %i "$1" 2>/dev/null || true)"
+  case "$i" in ''|*[!0-9]*) i="$(stat -f %i "$1" 2>/dev/null || true)" ;; esac
+  case "$i" in ''|*[!0-9]*) return 1 ;; *) printf '%s\n' "$i" ;; esac
 }
 
 # Run a command with a bounded wall timeout in tenths of a second.
@@ -180,7 +184,7 @@ fi
 lf="$SANDBOX/reboot.lock"
 : > "$lf"
 touch -t 202001010000 "$lf"
-ino_before="$(inode_of "$lf")"
+ino_before="$(inode_of "$lf" || echo missing)"
 t0="$(now_ms)"
 spawn_timed 50 "$SANDBOX/reb.out" "$SANDBOX/reb.err" "$BASH_BIN" -c '
   set -euo pipefail
@@ -192,7 +196,7 @@ rc=0; wait "$RUN_PID" || rc=$?
 t1="$(now_ms)"
 elapsed=$((t1 - t0))
 ino_after="$(inode_of "$lf" || echo gone)"
-if [ "$rc" -eq 0 ] && [ -f "$lf" ] && [ "$ino_before" = "$ino_after" ] && [ "$elapsed" -lt 5000 ]; then
+if [ "$rc" -eq 0 ] && [ -f "$lf" ] && [ "$ino_before" != "missing" ] && [ "$ino_before" = "$ino_after" ] && [ "$elapsed" -lt 5000 ]; then
   pass "old plain lock file taken at once (${elapsed}ms) with inode preserved"
 else
   fail "old plain lock file failed (rc=$rc elapsed=${elapsed}ms before=$ino_before after=$ino_after)"
@@ -354,7 +358,7 @@ fi
 
 # ---- 8. unwritable folder and lock file that is a folder ----
 if [ "$(id -u)" -eq 0 ]; then
-  pass "unwritable folder skipped (running as root)"
+  printf 'SKIP unwritable folder (running as root)\n'
 else
   ro_dir="$SANDBOX/ro-dir"
   mkdir -p "$ro_dir"

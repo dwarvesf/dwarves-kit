@@ -44,7 +44,13 @@ PERL_BIN="$(command -v perl || true)"
 MV_BIN="$(command -v mv)"
 
 now_ms() { "$PERL_BIN" -MTime::HiRes=time -e 'printf "%d\n", time() * 1000'; }
-inode_of() { stat -f %i "$1" 2>/dev/null || stat -c %i "$1" 2>/dev/null; }
+inode_of() {
+  local i
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  i="$(stat -c %i "$1" 2>/dev/null || true)"
+  case "$i" in ''|*[!0-9]*) i="$(stat -f %i "$1" 2>/dev/null || true)" ;; esac
+  case "$i" in ''|*[!0-9]*) return 1 ;; *) printf '%s\n' "$i" ;; esac
+}
 _has() { case "$1" in *"$2"*) return 0;; esac; return 1; }
 
 # Run a command in background with a bounded timeout in tenths of a second.
@@ -180,14 +186,14 @@ fi
 # ---- 4. old plain lock file (left from before a reboot) is taken at once, inode kept ----
 "$BASH_BIN" "$AS" dispatch t-reboot w1 a1 >/dev/null 2>&1
 touch -t 202001010000 "$ATTEMPT_REGISTRY_DIR/t-reboot.lock"
-ino_before="$(inode_of "$ATTEMPT_REGISTRY_DIR/t-reboot.lock")"
+ino_before="$(inode_of "$ATTEMPT_REGISTRY_DIR/t-reboot.lock" || echo missing)"
 t0="$(now_ms)"
 _spawn_timed 120 "$TMP/reb.out" env GOAL_LOCK_TIMEOUT=10 "$BASH_BIN" "$AS" commit-result t-reboot a1 ref-reboot
 rc=0; wait "$RUN_PID" || rc=$?
 t1="$(now_ms)"
 elapsed=$((t1 - t0))
 ino_after="$(inode_of "$ATTEMPT_REGISTRY_DIR/t-reboot.lock" || echo gone)"
-if [ "$rc" -eq 0 ] && [ "$elapsed" -lt 5000 ] && [ "$ino_before" = "$ino_after" ]; then
+if [ "$rc" -eq 0 ] && [ "$elapsed" -lt 5000 ] && [ "$ino_before" != "missing" ] && [ "$ino_before" = "$ino_after" ]; then
   pass "old plain lock file taken at once (${elapsed}ms) with inode preserved"
 else
   fail "old plain lock file failed (rc=$rc elapsed=${elapsed}ms before=$ino_before after=$ino_after)"
@@ -235,7 +241,7 @@ fi
 mv_bin="$TMP/bin-mv"
 mkdir -p "$mv_bin"
 cat > "$mv_bin/mv" <<EOF
-#!/usr/bin/env bash
+#!$BASH_BIN
 : > "$TMP/mv.started"
 sleep 0.6
 "$MV_BIN" "\$@"
@@ -340,7 +346,7 @@ rel_out="$("$BASH_BIN" "$AS" release t-seq 2>&1)" || ok=0
 [ "$rel_out" = "RELEASED t-seq" ] || ok=0
 [ ! -f "$ATTEMPT_REGISTRY_DIR/t-seq.task" ] || ok=0
 [ -f "$ATTEMPT_REGISTRY_DIR/t-seq.lock" ] || ok=0
-[ "$(inode_of "$ATTEMPT_REGISTRY_DIR/t-seq.lock")" = "$ino_seq" ] || ok=0
+[ "$ino_seq" != "none" ] && [ "$(inode_of "$ATTEMPT_REGISTRY_DIR/t-seq.lock" || echo gone)" = "$ino_seq" ] || ok=0
 if [ "$ok" -eq 1 ]; then
   pass "sequential control: single-caller output, exit codes, and persistent lock file unchanged"
 else

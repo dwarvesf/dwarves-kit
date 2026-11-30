@@ -60,7 +60,13 @@ PERL_BIN="$(command -v perl || true)"
 MV_BIN="$(command -v mv)"
 
 now_ms() { "$PERL_BIN" -MTime::HiRes=time -e 'printf "%d\n", time() * 1000'; }
-inode_of() { stat -f %i "$1" 2>/dev/null || stat -c %i "$1" 2>/dev/null; }
+inode_of() {
+  local i
+  [ -e "$1" ] || [ -L "$1" ] || return 1
+  i="$(stat -c %i "$1" 2>/dev/null || true)"
+  case "$i" in ''|*[!0-9]*) i="$(stat -f %i "$1" 2>/dev/null || true)" ;; esac
+  case "$i" in ''|*[!0-9]*) return 1 ;; *) printf '%s\n' "$i" ;; esac
+}
 
 # Run a command in a timed child; record stdout, stderr, and exit code.
 spawn_timed() {
@@ -303,7 +309,7 @@ rdir="$SANDBOX/reboot"; odir="$SANDBOX/out-reboot"
 mkdir -p "$rdir" "$odir"
 : > "$rdir/.claim.lock"
 touch -t 202001010000 "$rdir/.claim.lock"
-ino_before="$(inode_of "$rdir/.claim.lock")"
+ino_before="$(inode_of "$rdir/.claim.lock" || echo missing)"
 t0="$(now_ms)"
 spawn_timed "$odir/run" 12 env GOAL_REGISTRY_DIR="$rdir" GOAL_LOCK_TIMEOUT=10 "$BASH_BIN" "$REG" claim goal-reb normal "reb/**"
 wait "$SPAWN_PID" 2>/dev/null || true
@@ -311,7 +317,7 @@ t1="$(now_ms)"
 elapsed=$((t1 - t0))
 rc_reb="$(cat "$odir/run.rc" 2>/dev/null || echo 99)"
 ino_after="$(inode_of "$rdir/.claim.lock" || echo gone)"
-if [ "$rc_reb" -eq 0 ] && [ "$elapsed" -lt 5000 ] && [ "$ino_before" = "$ino_after" ] && [ -f "$rdir/goal-reb.goal" ]; then
+if [ "$rc_reb" -eq 0 ] && [ "$elapsed" -lt 5000 ] && [ "$ino_before" != "missing" ] && [ "$ino_before" = "$ino_after" ] && [ -f "$rdir/goal-reb.goal" ]; then
   rc=0
 else
   rc=1
@@ -332,7 +338,7 @@ chk "non-regular directory .goal record refuses claim and writes nothing" "$rc"
 rmdir "$rdir/bad-dir.goal"
 
 if [ "$(id -u)" -eq 0 ]; then
-  chk "chmod 000 .goal record skipped (running as root)" 0
+  echo "  SKIP chmod 000 .goal record (running as root)"
 else
   printf 'slug=locked\ntouches=secret/**\n' > "$rdir/locked.goal"
   chmod 000 "$rdir/locked.goal"
@@ -388,7 +394,7 @@ mkdir -p "$rdir" "$odir"
 mv_bin="$SANDBOX/bin-mv"
 mkdir -p "$mv_bin"
 cat > "$mv_bin/mv" <<EOF
-#!/usr/bin/env bash
+#!$BASH_BIN
 : > "$SANDBOX/gr-mv.started"
 sleep 0.6
 "$MV_BIN" "\$@"
@@ -485,7 +491,7 @@ if [ "$rc_log" -eq 0 ] && [ "$rc_rel" -eq 0 ] && [ "$rel_out" = "RELEASED goal-1
    && printf '%s' "$list_out" | grep -q 'goal-1' && printf '%s' "$list_out" | grep -q 'goal-2' \
    && ! printf '%s' "$list_out" | grep -q 'goal-3' \
    && [ ! -f "$rdir/goal-1.goal" ] && [ ! -f "$rdir/goal-1.attempts" ] && [ -f "$rdir/goal-2.goal" ] \
-   && [ -f "$rdir/.claim.lock" ] && [ "$(inode_of "$rdir/.claim.lock")" = "$ino_seq" ]; then
+   && [ -f "$rdir/.claim.lock" ] && [ "$ino_seq" != "none" ] && [ "$(inode_of "$rdir/.claim.lock" || echo gone)" = "$ino_seq" ]; then
   rc=0
 else
   rc=1
