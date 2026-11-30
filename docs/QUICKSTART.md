@@ -11,7 +11,7 @@ _Figure: adopt adds five small files to your repo and never overwrites one you a
 In a Claude Code session:
 
 ```
-/plugin marketplace add dwarvesf/dwarves-kit
+/plugin marketplace add consolelabs/devkit
 /plugin install kit@dwarves-marketplace
 ```
 
