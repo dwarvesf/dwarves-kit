@@ -272,6 +272,19 @@ work came through `/kit:execute` or a freeform `/goal` loop. Properties:
 - **Fails open on ambiguity** (no repo, empty diff, missing tooling) so a gate bug never
   blocks unrelated work.
 
+### Deployable-done (ADR-0028, reusing ADR-0025)
+
+DEPLOYABLE work is anything that runs somewhere: a service, a daemon, a feature behind a flag, or
+any change `lib/gate/proof-ledger.sh classify` puts in its `stateful` class (deploy / rollout /
+production / migration / schema / database / persistent-state signals in the diff or commit
+subjects). For deployable work, `done` = **a deploy-proof + a UAT/acceptance run**: the ADR-0025
+stateful proof shape (a recorded run with `Command:`/`Exit:` AND a `rollback` note or
+`[UNAVAILABLE: reason]`) PLUS a UAT/acceptance line recording that the change was exercised in the
+target environment and accepted. This is enforced at ship by the same `hooks/ship-gate.sh` ->
+`proof-ledger.sh check` wall every stateful change passes through, or needs a logged override
+(`~/.claude/dwarves-kit/bin/gate proof-ledger override <slug> "<reason>"`). Inert, library,
+refactor, and docs work (`inert`/`behavioral` classes) is unchanged and owes no deploy-proof or UAT.
+
 ## test-design.md shape (written once, stage 1+2)
 
 > **Quality bar for what goes in it:** `docs/verification/test-design-standard.md` , the

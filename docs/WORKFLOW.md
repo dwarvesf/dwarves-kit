@@ -18,15 +18,20 @@ return here. This file does not restate the list, so the two cannot drift.
 ## Subsystem modules and install layering
 The kit is composed of self-contained subsystem modules under `lib/<subsystem>/` (board,
 classify, gate, goal, queue, session, spec, stats, telemetry, plus the ledger substrate and
-single-purpose orphans). Each multi-verb subsystem is also callable as a standalone
-`<subsystem> <verb>` command (`board next`, `gate ledger ...`, `spec ...`); the internal
-`bash lib/<subsystem>/<file>.sh` form used throughout this file still works unchanged. There
-is no `tools/` tree and no `kit` uber-dispatcher. Read-side reporting is `stats`, a stateless
-projection recomputed from the append-only ledger (never a persisted second source). Adoption
-is layered: `install.sh` wires the essential spine unconditionally and optional modules opt in
-via `install.sh --with <modules>`, recording the enabled set in the consumer's
-`kit.toml [modules]` manifest. Full composition + adoption model: `AGENTS.md`
-"How the kit composes" and `docs/reference/PHILOSOPHY.md`.
+single-purpose orphans), not one appliance you switch on. "tool" vs "lib" describes a module's
+SURFACE (leaf/human vs internal-helper), not its location; there is no separate `tools/` tree
+and no `kit` uber-dispatcher, and each command's own `--help` is the discovery surface. Each
+multi-verb subsystem is also callable as a standalone `<subsystem> <verb>` command (`board next`,
+`gate ledger ...`, `classify ...`, `spec ...`, `goal ...`, `session ...`) that forwards to the
+owning script; the internal `bash lib/<subsystem>/<file>.sh` form used throughout this file still
+works unchanged. Read-side reporting is `stats`, a stateless projection recomputed on demand from
+the append-only ledger (never a persisted second source). Adoption is layered: `install.sh` wires
+the essential spine unconditionally (safety-gate, ship-gate, spec-drift-guard, secrets-guard,
+commit-format, anti-rationalization) plus the core `board` module, and optional modules opt in
+via `install.sh --with <modules>` (module table: `lib/config/modules.tsv`), recording the enabled
+set in the consumer's `kit.toml [modules]` manifest (an install artifact, never read at runtime).
+Full adoption model + rationale: `docs/reference/install.md`, `docs/reference/PHILOSOPHY.md`, and
+`README.md`.
 
 ## Where work comes from (the board)
 
@@ -41,6 +46,20 @@ survives). Work arrives two ways, and they coexist: an operator names an item
 (`/kit:assign ID-NNN`), or a session pulls the top queued item (`/kit:assign --next` =
 `backlog.sh next` -> goal-registry claim -> flip to `claimed`). No daemon, no parallel task
 database: the markdown file is the one source of truth.
+
+**Wave discipline (`board-row-gate`).** Handed a WAVE (2+ items approved in one conversation):
+work it from the conversation, one item at a time, and never mint board rows for it. A follow-up
+the session does not finish goes in its final report. A board row happens only when the operator
+asks for one or the work is blocked outside the session. Under Claude Code, `hooks/board-row-gate.sh`
+enforces this: a commit that adds a new row needs a `board-row-ok: <reason>` line in its message
+(a repo opts out with `[gate] board_row_gate = false` in its committed `.kit.toml`).
+
+**Skill routing in an adopted repo.** Idea or design intent ("design X", "brainstorm X",
+"thiết kế X", "should we build X") enters through `/kit:think`, then the opt-in `/kit:design`.
+Bug intent ("fix this", "the test fails", "bị lỗi") enters through `/kit:debug`. Third-party
+process skills that overlap them (superpowers `brainstorming`, `systematic-debugging`) serve
+repos the kit has not adopted; here they would run a parallel pipeline outside the gate ledger
+and the ship-gate, so route past them.
 
 **Too foggy to be a board item yet? Wayfind first.** When an effort's open
 questions outnumber its stateable ones (a grill keeps hitting "can't phrase that question
@@ -532,6 +551,9 @@ auditable after the fact. The `[lane.<name>]` blocks in `kit.toml` are the singl
 source for which gates a lane *requires*; `lib/gate/gate-ledger.sh` reads them through
 `lib/gate/lane-data.sh`, and the matrix above is their human view (its `measure-twice` cells).
 
+- **One rid per run, derived from the branch (SPEC-070):** `<rid>` is `$(bash "${DWARVES_KIT:-$HOME/.claude/dwarves-kit}/lib/gate/gate-ledger.sh" rid)` (the branch slug with the `type/` prefix stripped, the same key `hooks/ship-gate.sh` checks at push, so assign-time records and ship-time enforcement meet with no mirror re-records). Derive it after the work branch exists; the verb refuses master/main/detached.
+- **Run legibility and grill disposition (SPEC-063):** right after a lane is committed, print the checklist with `bash lib/gate/gate-ledger.sh plan <lane>`; at each phase entry, print position with `bash lib/gate/gate-ledger.sh progress <rid> <lane>` (`<rid> · <lane> · step k/n (<phase>)` plus the checklist); inspect the full story of a past or in-flight run with `bash lib/telemetry/lane-telemetry.sh trace <rid>`. Record `/kit:grill` either way (`gate-ledger.sh record <rid> grill ran "<N> branches resolved"` or `... record <rid> grill skipped "<why>"`) so skips stay visible to telemetry.
+- **Phase order (`descent`):** the lane plan is the V-model descent order; `bash lib/gate/gate-ledger.sh descent <rid> <lane>` names out-of-order records, surfaced at ship as an advisory.
 - **Record each gate as you run it:** `bash lib/gate/gate-ledger.sh record <rid> <Phase> ran "<note>"`, where `<Phase>` is a matrix row name (Spec, Validate, Build, Review, Docs, Ship, ...). Record a deliberate skip as `... <Phase> skipped "<why>"` so the skip is visible, not silent. Log actions with `action <rid> "<what>"`.
 - **The `advisor` emit is fail-open by explicit design; every other emit site is bare.** `commands/review-team.md` Step 2b and `commands/mega.md`'s convergence-gate step both wrap their `advisor ran "mode=P5|P6 ..."` call in `|| echo "WARNING: ..." >&2` (NC2: a ledger-write failure must never fail the surrounding review/dispatch). The ~15 other call sites (`spec.md`, `design.md`, `review.md`, `docs.md`, `explain.md`, `grill.md`, `retro.md`, `test-plan.md`, `verify.md`, `think.md`, `ui-design.md`, `ship.md`, ...) stay bare -- not an oversight, but because `record()` behaves identically at every site (it prints an error and returns nonzero on a write failure, it never crashes the calling agent's turn), and none of those OTHER phases has advisor's specific NC2 contract requiring the failure be silently absorbed with a visible operator-facing warning. A future emit site that wants the same fail-open guarantee copies advisor's `||` idiom explicitly; it is not the ledger's default behavior.
 - **One append-only, redacted file per run** under `$DWARVES_KIT_LOG_DIR/runs/<slug>.log` (the existing hook-log convention; no command bodies or secret paths). It is an audit trail, never a source of state.
