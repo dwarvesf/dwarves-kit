@@ -11,6 +11,7 @@
 #   spec-next.sh next         -> the next free number (e.g. "064")
 #   spec-next.sh check <NNN>  -> exit 0 if free, exit 1 (+ where seen) if taken
 #   spec-next.sh reserve      -> atomically claim + print the next free number
+#   Reclaim a spent number: delete its '| SPENT | spec=<NNN> repo=<REPO>' line from $SPEC_RESERVE_FILE (default: <kit-log-dir>/spec-reservations.log).
 #
 # This closes a CONCURRENCY gap the original scan-only version did not: a parallel wave that each calls
 # `next` BEFORE any branch/spec exists all scan the same surfaces and get the SAME number.
@@ -149,7 +150,7 @@ _scan_pr_numbers() {
 _reservations() {
   [ -f "$RES_FILE" ] || return 0
   local cutoff; cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in *"| RESERVE |"*) ;; *) continue;; esac
     # Anchored to end-of-line (review LOW #4): `repo=` is always the trailing field, so this
     # exact-suffix match stops repo `foo` from also matching a line for `foo-bar`.
@@ -169,13 +170,9 @@ _reservations() {
 # Permanent SPENT records for this repo (no TTL; anchored repo= match).
 _spent() {
   [ -f "$RES_FILE" ] || return 0
-  local line num
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in *"| SPENT | spec="[0-9]*" repo=$REPO") ;; *) continue ;; esac
-    num="${line#*| SPENT | spec=}"; num="${num%% *}"
-    case "$num" in *[!0-9]*) continue ;; esac
-    [ "${line#*| SPENT | }" = "spec=$num repo=$REPO" ] && printf '%03d\n' "$((10#$num))" || true
-  done < "$RES_FILE"
+  REPO="$REPO" awk 'BEGIN{s=" repo="ENVIRON["REPO"];sl=length(s)}
+    {p=index($0,"| SPENT | spec="); if(!p||length($0)<sl||substr($0,length($0)-sl+1)!=s) next
+     n=substr($0,p+15,length($0)-sl-(p+15)+1); if(n~/^[0-9]+$/) printf "%03d\n",n+0}' "$RES_FILE"
 }
 
 # The full union readers see: the real scan PLUS live reservations. `_scan_numbers` is the
@@ -194,12 +191,13 @@ next() {
 check() {
   local n="${1:-}"; [ -n "$n" ] || { echo "usage: check <NNN>" >&2; return 64; }
   n="$(printf '%03d' "$((10#$n))")"
-  if _numbers | grep -qx "$((10#$n))" || _numbers | grep -qx "$n"; then
+  local nums; nums="$(_numbers)"
+  if grep -qxE "0*$((10#$n))" <<< "$nums"; then
     # Byte-identical to the original scan-only behavior when no reservations exist (Acceptance 4): the reservation
     # clause is appended ONLY when the ledger actually contributed a live number (review LOW #5).
     local src="seen in specs/, a branch, or a recent commit subject"
     [ -n "$(_reservations)" ] && src="seen in specs/, a branch, a recent commit subject, or a live reservation"
-    case $'\n'"$(_spent)"$'\n' in *$'\n'"$n"$'\n'*) src="seen in specs/, a branch, a recent commit subject, or a spent record" ;; esac
+    case $'\n'"$(_spent)"$'\n' in *$'\n'"$n"$'\n'*) src="seen in specs/, a branch, a recent commit subject, or a spent record; to reclaim, delete '| SPENT | spec=$n repo=$REPO' from $RES_FILE" ;; esac
     echo "SPEC-$n is TAKEN ($src)" >&2
     return 1
   fi
@@ -218,31 +216,30 @@ check() {
 #     to prune when they next reserve.
 _prune_reservations() {
   [ -f "$RES_FILE" ] || return 0
-  local realized cutoff tmp seen_spent=$'\n' key
+  local realized cutoff tmp
   realized="$(_scan_numbers)"
   cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
   tmp="$RES_FILE.tmp.$$"
-  : > "$tmp"
-  local line iso num e keep is_res is_repo
+  local line iso num e keep is_res r key promoted=$'\n'
   while IFS= read -r line || [ -n "$line" ]; do
     keep=1
     is_res=0; case "$line" in *"| RESERVE |"*) is_res=1;; esac
     if [ "$is_res" = 1 ]; then
       iso="${line%% | *}"
       num="$(printf '%s' "$line" | grep -oE 'num=[0-9]+' | head -1 | cut -d= -f2)"
-      # EXPIRED, cross-repo: drop any RESERVE line older than the TTL.
-      e="$(_iso_to_epoch "$iso")"
-      if [ -n "$e" ] && [ "$e" -lt "$cutoff" ]; then keep=0; fi
-      # REALIZED, this-repo only (anchored repo match): promote to a permanent SPENT record.
-      is_repo=0; case "$line" in *" repo=$REPO") is_repo=1;; esac
-      if [ "$is_repo" = 1 ] && [ -n "$num" ] && grep -qxE "0*$((10#$num))" <<< "$realized"; then
-        line="$iso | SPENT | spec=$(printf '%03d' "$((10#$num))") repo=$REPO"; keep=1
+      r=""; case "$line" in *" repo="*) r="${line#* repo=}";; esac
+      # Own repo: check realized first (promote once to SPENT), then age; foreign expired only if dir gone.
+      if [ "$r" = "$REPO" ] && [ -n "$num" ] && grep -qxE "0*$((10#$num))" <<< "$realized"; then
+        key="spec=$(printf '%03d' "$((10#$num))") repo=$REPO"
+        if S="| SPENT | $key" awk 'BEGIN{s=ENVIRON["S"];l=length(s)} length($0)>=l&&substr($0,length($0)-l+1)==s{f=1;exit} END{exit !f}' "$RES_FILE" || [[ "$promoted" == *$'\n'"$key"$'\n'* ]]; then keep=0
+        else line="$iso | SPENT | $key"; promoted="${promoted}${key}"$'\n'; keep=1; fi
+      else
+        e="$(_iso_to_epoch "$iso")"
+        if [ -n "$e" ] && [ "$e" -lt "$cutoff" ] && { [ "$r" = "$REPO" ] || [ ! -d "$r" ]; }; then keep=0; fi
       fi
     fi
-    case "$line" in *"| SPENT | "*) key="${line#*| SPENT | }"
-      case "$seen_spent" in *$'\n'"$key"$'\n'*) keep=0;; *) seen_spent="${seen_spent}${key}"$'\n';; esac ;; esac
-    [ "$keep" = 1 ] && printf '%s\n' "$line" >> "$tmp"
-  done < "$RES_FILE"
+    if [ "$keep" = 1 ]; then printf '%s\n' "$line"; fi
+  done < "$RES_FILE" > "$tmp"
   mv -f "$tmp" "$RES_FILE" 2>/dev/null || rm -f "$tmp"
 }
 
@@ -350,6 +347,7 @@ reserve() {
       continue
     fi
     mkdir -p "$RES_DIR" 2>/dev/null || true
+    if [ -s "$RES_FILE" ] && [ -n "$(tail -c 1 "$RES_FILE")" ]; then printf '\n' >> "$RES_FILE"; fi
     printf '%s | RESERVE | num=%s repo=%s\n' \
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$REPO" >> "$RES_FILE"
     _prune_reservations
