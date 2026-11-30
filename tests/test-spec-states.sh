@@ -162,7 +162,7 @@ write "$R" '**Status:** SHIPPED' d005/f005.go SPEC-005-bold-shipped
 write "$R" 'Status: SHIPPED-PENDING (PR #125)' d006/f006.go SPEC-006-shipped-pending
 write "$R" 'Status: SUPERSEDED' d007/f007.go SPEC-007-superseded
 
-out="$(cd "$R" && bash "$KIT_DIR/hooks/context-readiness.sh" 2>/dev/null)"
+out="$(cd "$R" && bash "$KIT_DIR/hooks/context-readiness.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext')"
 case "$out" in *"spec:ambiguous(SPEC-001,SPEC-002,SPEC-003,SPEC-004)"*) pass "context-readiness: live = 001 002 003 004 (bold, decorated and alias forms read)" ;; *) fail "context-readiness live set: $(printf '%s' "$out" | grep -o 'spec:[^ ]*' | head -1)" ;; esac
 
 pick() {  # pick <repo> <hook> <regex>
@@ -197,14 +197,14 @@ col="$(printf '%s\n' "$idx" | awk -F' [|] ' '/SPEC-[0-9]+ [|]/ { print substr($1
 # A single bold live spec reaches the cycle suggestion through the canonical name.
 R1="$TMP/repo-one"; mkrepo "$R1"
 printf '**Status:** Draft (revision 2)\n' > "$R1/docs/specs/SPEC-001-x.md"
-out="$(cd "$R1" && bash "$KIT_DIR/hooks/context-readiness.sh" 2>/dev/null)"
+out="$(cd "$R1" && bash "$KIT_DIR/hooks/context-readiness.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext')"
 case "$out" in *"spec:DRAFT"*"spec is DRAFT"*) pass "context-readiness: a bold decorated Draft reads as DRAFT and suggests validation" ;; *) fail "context-readiness draft: $(printf '%s' "$out" | head -c 300)" ;; esac
 
 # ---- 7b. NONE: a spec with no header is open for every reader ----
 RN="$TMP/repo-none"; mkrepo "$RN"
 write "$RN" 'Status: SHIPPED' da01/fa01.go SPEC-001-shipped
 printf '# T\nno header, uses dfa02/fa02.go\n' > "$RN/docs/specs/SPEC-002-headerless.md"
-out="$(cd "$RN" && bash "$KIT_DIR/hooks/context-readiness.sh" 2>/dev/null)"
+out="$(cd "$RN" && bash "$KIT_DIR/hooks/context-readiness.sh" 2>/dev/null | jq -r '.hookSpecificOutput.additionalContext')"
 case "$out" in *"spec:NONE"*) pass "context-readiness: NONE is live" ;; *) fail "context-readiness treated a header-less spec as closed: $(printf '%s' "$out" | head -c 200)" ;; esac
 got="$(pick "$RN" pre-compact-backup.sh 'Spec: docs/specs/SPEC-[0-9]+')"
 [ "$got" = "Spec: docs/specs/SPEC-002" ] && pass "pre-compact-backup: NONE is live" || fail "pre-compact-backup NONE: $got"
