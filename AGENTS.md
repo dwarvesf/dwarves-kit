@@ -1,6 +1,6 @@
 # AGENTS.md: the operating layer
 
-Tool-agnostic front door (Claude Code, Codex, Gemini, human): four-zone operate-contract.
+Tool-agnostic front door (Claude Code, Codex, Gemini, human): four-zone operate-contract. `$K` below is `${DWARVES_KIT:-$HOME/.claude/dwarves-kit}`.
 
 ## Enforcement boundary
 
@@ -22,26 +22,26 @@ Layering: `docs/reference/architecture.md` ("Hook fallback layer"), `docs/refere
 
 Smallest verifiable increment, verified locally, committed. **Skill routing:** design -> `/kit:think` -> `/kit:design`; bugs -> `/kit:debug`; skip overlapping third-party skills.
 
-0. **Take work.** Use handed task. **WAVE** (2+ items): work one at a time from chat, never mint board rows; list unfinished follow-ups in final report. New rows need operator ask or blocker (`board-row-gate`: `board-row-ok: <reason>`; opt out `[gate] board_row_gate = false`). Else pull `lib/board/backlog.sh next`, claim, flip to `claimed` (`_meta` is maintainer-only).
-1. **Classify, lane, grill, Done.** Run `lib/classify/task-type-classify.sh classify "<task>"`. `spec-feature` picks `tiny`/`normal`/`full`/`bug`/`backfill` (default `normal`; classifier suggests `full`; push diff floor applies full gates on hard paths); other types run their type loop + `Lane:`. Run `/kit:grill` (tiny exempt), log `gate-ledger.sh record <rid> grill ran|skipped "<reason>"`. Phase 0: define `Done =` via `lib/gate/proof-gate.sh contract "<task>"`.
+0. **Take work.** Use handed task. **WAVE** (2+ items): work one at a time from chat, never mint board rows; list unfinished follow-ups in final report. New rows need operator ask or blocker (`board-row-gate`: `board-row-ok: <reason>`; opt out `[gate] board_row_gate = false`). Else pull `bash "$K/lib/board/backlog.sh" next`, claim, flip to `claimed` (`_meta` is maintainer-only).
+1. **Classify, lane, grill, Done.** Run `bash "$K/lib/classify/task-type-classify.sh" classify "<task>"`. `spec-feature` picks `tiny`/`normal`/`full`/`bug`/`backfill` (default `normal`; classifier suggests `full`; push diff floor applies full gates on hard paths); other types run their type loop + `Lane:`. Run `/kit:grill` (tiny exempt), log `bash "$K/lib/gate/gate-ledger.sh" record <rid> grill ran|skipped "<reason>"`. Phase 0: define `Done =` via `bash "$K/lib/gate/proof-gate.sh" contract "<task>"`.
 2. **Read spec:** task row, AC, `## Verification`, `## After state` (tiny: one edit).
 3. **Implement** smallest verifiable increment; no speculation or premature abstraction.
 4. **Verify locally:** run `## Verification` yourself (CI is a second opinion); never claim unrun checks.
 5. **Commit:** conventional commit, one logical change, no spec/ticket IDs in subject (`commit-format`; `ship-gate` + `push-to-main` guard push).
 
 Stuck -> zone 4; never churn.
-- **One rid:** `<rid>` = `lib/gate/gate-ledger.sh rid` (branch slug, `type/` stripped; refuses master/main/detached).
-- **Show the road, then your position on it:** print `plan <lane>`, `progress <rid> <lane>` per phase, `lib/telemetry/lane-telemetry.sh trace <rid>`.
-- **Review & battery:** `lib/` or `hooks/` uses `/kit:review-team`; `/kit:battery` skips small diffs (`lib/gate/battery-gate.sh`).
-- **Gates:** `gate-ledger.sh record <rid> <Phase> ran|skipped "<why>"` (`ship-gate` blocks missing required gates without `ran`/`override`; `descent` checks order). `outcome` (`HOOK-ENFORCED` at ship), `lib/spec/spec-next.sh reserve`, `lib/gate/proof-table-gen.sh`, advisory gates, flows: `docs/WORKFLOW.md`, `docs/verification/README.md`.
+- **One rid:** `<rid>` = `bash "$K/lib/gate/gate-ledger.sh" rid` (branch slug, `type/` stripped; refuses master/main/detached).
+- **Show the road, then your position on it:** print `bash "$K/lib/gate/gate-ledger.sh" plan <lane>`, `bash "$K/lib/gate/gate-ledger.sh" progress <rid> <lane>` per phase, `bash "$K/lib/telemetry/lane-telemetry.sh" trace <rid>`.
+- **Review & battery:** `lib/` or `hooks/` uses `/kit:review-team`; `/kit:battery` skips small diffs (`bash "$K/lib/gate/battery-gate.sh"`).
+- **Gates:** `bash "$K/lib/gate/gate-ledger.sh" record <rid> <Phase> ran|skipped "<why>"` (`ship-gate` blocks missing required gates without `ran`/`override`; `bash "$K/lib/gate/gate-ledger.sh" descent <rid> <lane>` checks order). `bash "$K/lib/gate/gate-ledger.sh" outcome` (`HOOK-ENFORCED` at ship), `bash "$K/lib/spec/spec-next.sh" reserve`, `bash "$K/lib/gate/proof-table-gen.sh" <rid>`, advisory gates, flows: `docs/WORKFLOW.md`, `docs/verification/README.md`.
 
 ## 3. Done means
 
-Done only when **AC are met AND the verifier ran the check** against phase-0 `Done =` (else not assignable), review recorded, report written, and final response lists what changed and what was not attempted. Self-reported "done" is not proof (anti-rationalization backstops Claude Code).
+Done only when **AC are met AND the verifier ran the check** against phase-0 `Done =` (else not assignable), review recorded, report written, and final response lists what changed and what was not attempted. If you could not run a check, say so plainly. Self-reported "done" is not proof (anti-rationalization backstops Claude Code).
 
-- **Show proof:** capture `Output:` (or screenshot/GIF); `ship-gate` refuses typed words alone. Copy to final response and PR (`wrap land`); `[proof] visual = true` UI diffs owe `bin/proof-asset put` (`docs/verification/README.md`).
+- **Show proof:** capture `Output:` (or screenshot/GIF); `ship-gate` refuses typed words alone. Copy to final response and PR (`bash "$K/bin/wrap" land`); `[proof] visual = true` UI diffs owe `bash "$K/bin/proof-asset" put` (`docs/verification/README.md`).
 - **Fast tests:** iterate on `tests/test-<name>.sh`; regressions once via `bash tests/run-all.sh --changed --time`. Never loop suites, clone master, or run `--all` (`docs/reference/operations.md`).
-- **Deployable-done:** services, daemons, flagged features, or `stateful` diffs (`proof-ledger.sh classify`) owe `deploy-proof` (`Command:`/`Exit:` + rollback or `[UNAVAILABLE: reason]`) + `UAT` (`ship-gate` -> `proof-ledger.sh check` or override). Inert/library/refactor/docs work is unchanged (`docs/verification/README.md`).
+- **Deployable-done:** services, daemons, flagged features, or `stateful` diffs (`bash "$K/lib/gate/proof-ledger.sh" classify`) owe `deploy-proof` (`Command:`/`Exit:` + rollback or `[UNAVAILABLE: reason]`) + `UAT` (`ship-gate` -> `bash "$K/lib/gate/proof-ledger.sh" check` or override). Inert/library/refactor/docs work is unchanged (`docs/verification/README.md`).
 - **Understanding axis (ADR-0031):** design records and explainer/quiz nudges are advisory; never alter "done" or block builds (`docs/WORKFLOW.md`).
 
 ## 4. Pause if (ask a human)
@@ -59,7 +59,7 @@ Every `/kit:` command and dispatched agent opens its first reply/report with `[k
 
 ## How the kit composes
 
-`lib/<subsystem>/` modules, standalone `<subsystem> <verb>` commands (no `kit` uber-dispatcher), `stats` read plane, layered `install.sh --with`: `docs/WORKFLOW.md`, `docs/reference/install.md`.
+`lib/<subsystem>/` modules, standalone `<subsystem> <verb>` commands (no `kit` uber-dispatcher), `stats` read plane, layered `bash "$K/install.sh" --with`: `docs/WORKFLOW.md`, `docs/reference/install.md`.
 
 ## The learning boundary
 
