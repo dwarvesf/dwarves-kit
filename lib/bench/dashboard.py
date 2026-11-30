@@ -213,7 +213,7 @@ def collect_sessions(tdir, max_files=25):
         per_model = {}           # model -> token Counter, for per-model costing
         side = Counter()         # main-thread vs subagent (isSidechain) message split
         branches = Counter()
-        t0 = t1 = None
+        t0 = t1 = cwd = None
         try:
             with f.open() as fh:
                 for line in fh:
@@ -226,6 +226,8 @@ def collect_sessions(tdir, max_files=25):
                     ts = d.get("timestamp")
                     if isinstance(ts, str):
                         t0, t1 = t0 or ts, ts
+                    if not cwd and isinstance(d.get("cwd"), str) and d["cwd"].strip():
+                        cwd = d["cwd"]
                     if d.get("gitBranch"):
                         branches[d["gitBranch"]] += 1
                     msg = d.get("message") or {}
@@ -264,7 +266,7 @@ def collect_sessions(tdir, max_files=25):
             pass
         cost = sum(model_cost(m, c) for m, c in per_model.items())
         sessions.append({
-            "session": f.stem[:8], "project": "-".join(f.parent.name.split("-")[-2:]),
+            "session": f.stem[:8], "project": "-".join(f.parent.name.split("-")[-2:]), "cwd": cwd,
             "models": models, "tools": tools, "mins": round(mins),
             "day": (t1 or "")[:10], "tok": tok, "per_model": per_model, "cost": cost,
             "tiers": tiers, "versions": versions, "side": side, "branches": branches,
@@ -2056,10 +2058,21 @@ def observe_config(key, cli_value=None):
     return None
 
 
+def _repo_from_cwd(cwd):
+    """Exact repo name from session cwd; linked worktrees map back to their repo."""
+    if not isinstance(cwd, str) or not cwd.strip():
+        return None
+    parts = [p for p in os.path.normpath(cwd.replace("\\", "/")).split("/") if p and p not in (".", "..")]
+    for i in range(len(parts) - 2):
+        if parts[i] == ".claude" and parts[i + 1] == "worktrees":
+            return parts[i - 1] if i > 0 else None
+    return parts[-1] if parts else None
+
+
 def scope_filter(runs, events, sessions, repos_csv):
     """TEAM scope: keep only the named repos' runs (ledger repo=) and sessions
-    (transcript project dir contains the name). Personal mode = no filter, the
-    whole host. The filter runs BEFORE any metric, so a team push can never
+    (exact repo name from cwd). Personal mode = no filter, the whole host.
+    The filter runs BEFORE any metric, so a team push can never
     leak another project's numbers, not even in an aggregate."""
     repos = [r.strip() for r in (repos_csv or "").split(",") if r.strip()]
     if not repos:
@@ -2067,7 +2080,7 @@ def scope_filter(runs, events, sessions, repos_csv):
     runs = [r for r in runs if r["meta"].get("repo") in repos]
     keep = {r["rid"] for r in runs}
     events = [e for e in events if e["rid"] in keep]
-    sessions = [s for s in sessions if any(t in s["project"] for t in repos)]
+    sessions = [s for s in sessions if _repo_from_cwd(s.get("cwd")) in repos]
     return runs, events, sessions, {"mode": "team", "repos": repos}
 
 
@@ -2938,9 +2951,14 @@ def main():
     runs, events, sessions, scope = scope_filter(
         runs, events, sessions, observe_config("repos", getattr(a, "repos", None)))
     bench_rows = collect_bench()
+    debt = collect_debt(a.log_dir)
+    if scope["mode"] == "team":
+        keep = {r["rid"] for r in runs}
+        debt = [d for d in debt if d["rid"] in keep]
+        bench_rows = [b for b in bench_rows if b.get("repo") in scope["repos"]]
     metrics = fleet_metrics(runs, events, a.window_days)
     money = money_metrics(sessions, a.window_days, getattr(a, "monthly_budget", None))
-    dm = debt_metrics(collect_debt(a.log_dir))
+    dm = debt_metrics(debt)
     rules = (json.loads(Path(a.alerts).read_text())
              if getattr(a, "alerts", None) else DEFAULT_ALERTS)
     alerts = eval_alerts({**metrics, **{f"cost_{k}": v for k, v in

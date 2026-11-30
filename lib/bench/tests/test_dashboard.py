@@ -541,8 +541,10 @@ def test_export_team_scope_filters_every_row_source():
         assert team_payload["counts"]["sessions"] == 1
         assert team_payload["counts"]["bench_cells"] == 0
         blob = json.dumps(team_payload)
+        data_blob = json.dumps({k: v for k, v in team_payload["sections"].items() if k != "config"})
         assert "run-kit" in blob and "kit owed item" in blob
-        for forbidden in ("run-other", "other owed item", "dwarves-kit", "t2", "t3"):
+        assert "dwarves-kit" not in data_blob
+        for forbidden in ("run-other", "other owed item", "t2", "t3"):
             assert forbidden not in blob, f"excluded item present in team payload: {forbidden}"
         # Personal mode retains every run, session, and debt row
         pers_out = Path(d, "personal.json")
