@@ -210,6 +210,10 @@ _match_lines() {
   grep -nE "^\| *${1} *\|" "$BACKLOG_FILE" | cut -d: -f1
 }
 
+# _mk_tmp / _replace_board: unique temp file cleaned on exit/signals, keep mode, refuse empty rewrite.
+_mk_tmp() { local s; _BOARD_TMP="$(mktemp "$1.tmp.XXXXXX")" && trap '[ -z "${_BOARD_TMP:-}" ] || rm -f "$_BOARD_TMP"' EXIT && for s in TERM INT HUP; do trap "[ -z \"\${_BOARD_TMP:-}\" ] || rm -f \"\$_BOARD_TMP\"; trap - $s; kill -$s \$\$" "$s"; done; }
+_replace_board() { [ -s "$1" ] || [ ! -s "$2" ] || { echo "backlog.sh: refusing empty rewrite of $2" >&2; return 1; }; chmod "$(stat -L -c '%a' "$2" 2>/dev/null || stat -L -f '%Lp' "$2")" "$1" && mv -f "$1" "$2" && _BOARD_TMP=""; }
+
 set_state() {
   local id="${1:-}" state="${2:-}"; shift 2 2>/dev/null || { echo "usage: backlog.sh set <ID-NNN> <state> [note]" >&2; return 64; }
   # The note is everything left in argv joined by spaces (a legitimate multi-word note is
@@ -251,6 +255,7 @@ set_state() {
   elif [ -n "$from" ] && _is_backward "$from" "$state"; then
     echo "board set: $id moves back from '$from' to '$state'" >&2
   fi
+  _mk_tmp "$BACKLOG_FILE" || return 1
   awk -F'|' -v OFS='|' -v id="$id" -v st="$state" -v note="$note" -v terminal=" $_TERMINAL_STATES " '
     $0 ~ "^\\| *" id " *\\|" {
       cell=$(NF-1); sub(/^[ \t]+/, "", cell)
@@ -265,7 +270,7 @@ set_state() {
         else rest = " [" note "]" rest
       }
       $(NF-1) = " " st rest " "
-    } { print }' "$BACKLOG_FILE" > "$BACKLOG_FILE.tmp" && mv -f "$BACKLOG_FILE.tmp" "$BACKLOG_FILE"
+    } { print }' "$BACKLOG_FILE" > "$_BOARD_TMP" && _replace_board "$_BOARD_TMP" "$BACKLOG_FILE" || { rm -f "$_BOARD_TMP"; return 1; }
   echo "$id -> $state"
   kit_warn_default_branch "$BACKLOG_FILE" "board set"
 }
@@ -300,9 +305,10 @@ dedupe() {
   [ -n "$keep" ] || keep="$(printf '%s\n' "$rows" | awk -F'\t' 'END{print $1}')"
   local dropped; dropped="$(printf '%s\n' "$rows" | awk -F'\t' -v k="$keep" '$1!=k{print $1}' | paste -sd ',' - | sed 's/,/, /g')"
   local drop_csv; drop_csv="$(printf '%s\n' "$rows" | awk -F'\t' -v k="$keep" '$1!=k{printf "%s,",$1}')"
+  _mk_tmp "$BACKLOG_FILE" || return 1
   awk -v dropset="$drop_csv" '
     BEGIN { n = split(dropset, d, ","); for (i = 1; i <= n; i++) if (d[i] != "") skip[d[i]] = 1 }
-    !(NR in skip) { print }' "$BACKLOG_FILE" > "$BACKLOG_FILE.tmp" && mv -f "$BACKLOG_FILE.tmp" "$BACKLOG_FILE"
+    !(NR in skip) { print }' "$BACKLOG_FILE" > "$_BOARD_TMP" && _replace_board "$_BOARD_TMP" "$BACKLOG_FILE" || { rm -f "$_BOARD_TMP"; return 1; }
   echo "board dedupe: ${id} kept line ${keep}, dropped lines ${dropped}"
   kit_warn_default_branch "$BACKLOG_FILE" "board dedupe"
 }
@@ -330,9 +336,10 @@ dedupe_all() {
     skip_csv="${skip_csv}$(printf '%s\n' "$rows" | awk -F'\t' -v k="$keep" '$1 != k { printf "%s,", $1 }')"
     done_ids="${done_ids}${done_ids:+ }${id}"
   done
+  _mk_tmp "$file" || return 1
   awk -v dropset="$skip_csv" '
     BEGIN { n = split(dropset, d, ","); for (i = 1; i <= n; i++) if (d[i] != "") skip[d[i]] = 1 }
-    !(NR in skip) { print }' "$file" > "$file.tmp" && mv -f "$file.tmp" "$file"
+    !(NR in skip) { print }' "$file" > "$_BOARD_TMP" && _replace_board "$_BOARD_TMP" "$file" || { rm -f "$_BOARD_TMP"; return 1; }
   kit_warn_default_branch "$file" "board dedupe-all"
   echo "$done_ids"
 }
@@ -394,25 +401,22 @@ add_row() {
   BOARD_ADD_STATES="$STATES" python3 "$BACKLOG_DIR/board_add.py" add "$BACKLOG_FILE" "$@"
 }
 
-# _board_locked <target-file> <argv...> -- re-run this invocation under the shared
-# per-board write lock (sync_core.board_lock, the same address capture/promote/sync
-# flock). flock lives on a python-held fd and python marks its fds close-on-exec, so the
-# holder cannot exec the verb itself: it runs the verb as a CHILD process instead, with
-# BACKLOG_LOCK_HELD set so the child's dispatch skips the lock it already has. Exit status
-# is the child's. Used by the stale-read -> tmp -> mv writers (set/dedupe/dedupe-all):
-# without the lock one of them racing a capture or sync write loses a whole row, the
-# clobber half of the duplicate-id incident. python3 absent -> caller falls through to
-# the unlocked path, same as a hand-edit: best-effort hardening, never a new hard dep.
+# _board_locked <target-file> <argv...>: hold sync_core.board_lock, pass its fd in BACKLOG_LOCK_HELD, and verify that fd matches the target lock path.
 _board_locked() {
   local lock_target="$1"; shift
-  BOARD_SYNC_LIB="$BACKLOG_DIR/../sync" BACKLOG_LOCK_HELD=1 \
-    python3 - "$lock_target" "$BACKLOG_DIR/backlog.sh" "$@" <<'PY'
-import os, subprocess, sys
+  local mark rc=0 sh; [ -f "${BASH:-}" ] && [ -x "$BASH" ] && [ "${BASH##*/}" = "bash" ] && sh="$BASH" || sh="$(command -v bash 2>/dev/null || echo /bin/bash)"; mark="$(mktemp "${TMPDIR:-/tmp}/backlog-lock.XXXXXX")" || return 1
+  BOARD_SYNC_LIB="$BACKLOG_DIR/../sync" python3 - "$lock_target" "$mark" "$sh" "$BACKLOG_DIR/backlog.sh" "$@" <<'PY' || rc=$?
+import fcntl, os, subprocess, sys
 sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
-from sync_core import board_lock
-with board_lock(sys.argv[1]):
-    sys.exit(subprocess.call(sys.argv[2:]))
+from sync_core import board_lock, board_lock_path; os.unlink(sys.argv[2])
+if os.environ.get("BACKLOG_LOCK_HELD"):
+    try:
+        if not os.path.samestat(os.fstat(fd := int(os.environ["BACKLOG_LOCK_HELD"])), os.stat(board_lock_path(sys.argv[1]))): raise OSError
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
+    except (ValueError, OSError): sys.exit(f"backlog.sh {sys.argv[5]}: board lock not held")
+with board_lock(sys.argv[1]) as fh: sys.exit(subprocess.call(sys.argv[3:], pass_fds=(fh.fileno(),), env=dict(os.environ, BACKLOG_LOCK_HELD=str(fh.fileno()))))
 PY
+  [ ! -e "$mark" ] || { rm -f "$mark"; [ "$rc" -ne 0 ] || { echo "backlog.sh ${1}: lock wrapper did not run" >&2; rc=1; }; }; return "$rc"
 }
 
 main() {
@@ -430,12 +434,12 @@ main() {
   fi
   case "$sub" in
     set|dedupe|dedupe-all)
-      if [ -z "${BACKLOG_LOCK_HELD:-}" ] && command -v python3 >/dev/null 2>&1; then
+      if command -v python3 >/dev/null 2>&1; then
         # dedupe-all takes an optional file argument; lock the file actually written.
         local lock_target="$BACKLOG_FILE"
         [ "$sub" = "dedupe-all" ] && [ -n "${1:-}" ] && lock_target="$1"
-        _board_locked "$lock_target" "$sub" "$@"
-        return $?
+        _board_locked "$lock_target" "$sub" "$@" || return $?; [ -n "${BACKLOG_LOCK_HELD:-}" ] || return 0
+      else echo "backlog.sh ${sub}: python3 is required (the board lock lives in sync_core)" >&2; return 1
       fi
       ;;
   esac
