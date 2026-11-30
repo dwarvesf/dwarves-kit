@@ -425,11 +425,17 @@ def test_scope_filter_matches_whole_repo_names_from_cwd():
         "/ws/kit/.claude/worktrees/team/feat-b",
         "/ws/forge",
     ]
-    # Empty list (and whitespace/commas only) stays in personal mode and keeps every session
-    for empty in ("", " , "):
-        _, _, kept_all, scope_p = dashboard.scope_filter([], [], sessions, empty)
-        assert scope_p == {"mode": "personal"}
-        assert kept_all == sessions
+    # Empty, comma-only, or wrong-type repo options raise ValueError (never personal mode)
+    for bad in ("", "   ", ",", " , ", ["kit"], 123, False):
+        try:
+            dashboard.scope_filter([], [], sessions, bad)
+            assert False, f"expected ValueError for {bad!r}"
+        except ValueError:
+            pass
+    # Unset (None) stays in personal mode and keeps every session
+    _, _, kept_all, scope_p = dashboard.scope_filter([], [], sessions, None)
+    assert scope_p == {"mode": "personal"}
+    assert kept_all == sessions
     # Repo names with regex metacharacters match literally
     _, _, kept_rx, _ = dashboard.scope_filter([], [], sessions, "kit.v2,c++")
     assert [s.get("cwd") for s in kept_rx] == ["/ws/kit.v2", "/ws/c++"]
@@ -560,6 +566,448 @@ def test_export_team_scope_filters_every_row_source():
         assert pers_payload["counts"]["sessions"] == 3
         pers_blob = json.dumps(pers_payload)
         assert "run-other" in pers_blob and "other owed item" in pers_blob
+
+
+def _sandbox_env(home):
+    import os
+    return {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "cfg"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_DATA_HOME": str(home / "data"),
+        "GIT_CONFIG_GLOBAL": str(home / "gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "CHROME": "/nonexistent",
+        "KIT_CONFIG_OPERATOR": str(home / "op"),
+    }
+
+
+def _transcript_row(ts, cwd=..., tool="Read", branch=None, in_tok=100, out_tok=50):
+    row = {
+        "timestamp": ts,
+        "message": {
+            "model": "claude-sonnet-5",
+            "content": [{"type": "tool_use", "name": tool}],
+            "usage": {"input_tokens": in_tok, "output_tokens": out_tok},
+        },
+    }
+    if cwd is not ...:
+        row["cwd"] = cwd
+    if branch is not None:
+        row["gitBranch"] = branch
+    return row
+
+
+def test_team_scope_checks_every_session_directory():
+    """Every distinct cwd in a session is checked after normalization; leaving the repo
+    or carrying any non-string cwd excludes the session."""
+    t = (NOW - dtm.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with tempfile.TemporaryDirectory() as d:
+        cases = [
+            ("s_stay", ["/ws/kit", "/ws/kit/lib", "/ws/kit//sub/"]),
+            ("s_away", ["/ws/kit", "/ws/other"]),
+            ("s_in", ["/ws/other", "/ws/kit"]),
+            ("s_below", ["/ws/kit/lib", "/ws/kit"]),
+            ("s_sub", ["/ws/kit/lib"]),
+            ("s_wtok", ["/ws/kit/.claude/worktrees/feat-a",
+                        "/ws/kit/.claude/worktrees/feat-a/lib", "/ws/kit/src"]),
+            ("s_wtout", ["/ws/kit/.claude/worktrees/feat-a", "/ws/other"]),
+            ("s_ddout", ["/ws/kit", "/ws/kit/../other"]),
+            ("s_ddok", ["/ws/kit/lib/..", "/ws/kit/a/../b"]),
+            ("s_num", ["/ws/kit", 123]),
+            ("s_num0", ["/ws/kit", 0]),
+            ("s_none", ["/ws/kit", None]),
+            ("s_2root", ["/ws1/kit", "/ws2/kit"]),
+            ("s_2repo", ["/ws/kit", "/ws/forge"]),
+        ]
+        for name, dirs in cases:
+            p = Path(d, f"-ws-{name}")
+            p.mkdir()
+            rows = [_transcript_row(t, cwd=c) for c in dirs]
+            (p / f"{name}.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        sessions = dashboard.collect_sessions(d, 50)
+        _, _, kept, scope = dashboard.scope_filter([], [], sessions, "kit")
+        assert scope == {"mode": "team", "repos": ["kit"]}
+        assert sorted(s["session"] for s in kept) == ["s_below", "s_ddok", "s_stay", "s_wtok"]
+        by_id = {s["session"]: s for s in sessions}
+        assert by_id["s_away"]["cwds"] == ["/ws/kit", "/ws/other"]
+        assert by_id["s_num"]["cwds"] == ["/ws/kit", 123]
+        # Moving between two team repos still drops the session
+        _, _, kept_two, _ = dashboard.scope_filter([], [], sessions, "kit,forge")
+        assert "s_2repo" not in {s["session"] for s in kept_two}
+        # Direct scope_filter check for a standalone numeric directory
+        _, _, kept_num, _ = dashboard.scope_filter([], [], [{"project": "p", "cwd": 123}], "kit")
+        assert kept_num == []
+
+
+def test_team_view_omits_runtimes_table():
+    """Team exports omit the host-wide runtimes table; personal exports keep it."""
+    t = (NOW - dtm.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with tempfile.TemporaryDirectory() as d:
+        log_dir = Path(d, "logs")
+        (log_dir / "runs").mkdir(parents=True)
+        tdir = Path(d, "transcripts")
+        (tdir / "-ws-kit").mkdir(parents=True)
+        (tdir / "-ws-kit" / "t1.jsonl").write_text(json.dumps(_transcript_row(t, cwd="/ws/kit")) + "\n")
+        home = Path(d, "home")
+        (home / ".claude" / "projects" / "other").mkdir(parents=True)
+        (home / ".claude" / "projects" / "other" / "host.jsonl").write_text("{}\n")
+        (home / ".codex" / "sessions" / "2026" / "07" / "25").mkdir(parents=True)
+        (home / ".codex" / "sessions" / "2026" / "07" / "25" / "rollout.jsonl").write_text("{}\n")
+        env = _sandbox_env(home)
+        dash = str(Path(__file__).resolve().parents[1] / "dashboard.py")
+        team_out = Path(d, "team.json")
+        r_team = subprocess.run(
+            [sys.executable, dash, "export", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--repos", "kit", "--out", str(team_out)],
+            cwd=d, env=env, capture_output=True, text=True, timeout=30)
+        assert r_team.returncode == 0, r_team.stderr
+        team_cfg = json.loads(team_out.read_text())["sections"]["config"]
+        assert "Agent runtimes on this host" not in team_cfg
+        assert "store files" not in team_cfg
+        pers_out = Path(d, "personal.json")
+        r_pers = subprocess.run(
+            [sys.executable, dash, "export", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--out", str(pers_out)],
+            cwd=d, env=env, capture_output=True, text=True, timeout=30)
+        assert r_pers.returncode == 0, r_pers.stderr
+        pers_cfg = json.loads(pers_out.read_text())["sections"]["config"]
+        assert "Agent runtimes on this host" in pers_cfg
+
+
+def test_team_option_errors_exit_2_without_writing_or_pushing():
+    """Every misconfigured team option exits 2 with one line for stats and export,
+    writing and pushing nothing; an unset option stays personal."""
+    import io
+    import os
+    import urllib.request
+
+    dash = str(Path(__file__).resolve().parents[1] / "dashboard.py")
+    with tempfile.TemporaryDirectory() as d:
+        log_dir = Path(d, "logs")
+        (log_dir / "runs").mkdir(parents=True)
+        tdir = Path(d, "transcripts")
+        tdir.mkdir()
+        home = Path(d, "home")
+        home.mkdir()
+        env = {**_sandbox_env(home), "FORGE_ADMIN_TOKEN": "tok-unused"}
+
+        def assert_err(res, out_path=None):
+            assert res.returncode == 2, f"rc={res.returncode} out={res.stdout!r} err={res.stderr!r}"
+            lines = [ln for ln in res.stderr.splitlines() if ln.strip()]
+            assert len(lines) == 1, f"expected 1 error line, got: {res.stderr!r}"
+            assert res.stdout == "", f"unexpected stdout: {res.stdout!r}"
+            if out_path is not None:
+                assert not out_path.exists(), f"file should not be written: {out_path}"
+
+        # 1. CLI forms: empty, whitespace, commas only
+        for flag in ("", "   ", ",", " , "):
+            out_p = Path(d, f"out-cli-{abs(hash(flag))}.json")
+            for subcmd in (
+                ["stats", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir), "--repos", flag],
+                ["export", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir),
+                 "--repos", flag, "--out", str(out_p)],
+            ):
+                res = subprocess.run([sys.executable, dash, *subcmd],
+                                     cwd=d, env=env, capture_output=True, text=True, timeout=30)
+                assert_err(res, out_p if subcmd[0] == "export" else None)
+
+        # 2. Config forms: empty, commas, wrong types, invalid [observe], parse error
+        cfg_cases = [
+            ("empty", '[observe]\nrepos = ""\n'),
+            ("spaces", '[observe]\nrepos = "   "\n'),
+            ("commas", '[observe]\nrepos = " , "\n'),
+            ("list-str", '[observe]\nrepos = ["kit"]\n'),
+            ("list-int", '[observe]\nrepos = [123]\n'),
+            ("list-empty", '[observe]\nrepos = []\n'),
+            ("int", '[observe]\nrepos = 123\n'),
+            ("bool", '[observe]\nrepos = false\n'),
+            ("bad-table", 'observe = "bad"\n'),
+            ("bad-toml", '[observe\nrepos = "kit"\n'),
+        ]
+        for idx, (label, text) in enumerate(cfg_cases):
+            wd = Path(d, f"cfg-{idx}-{label}")
+            wd.mkdir()
+            (wd / ".kit.toml").write_text(text)
+            out_p = wd / "out.json"
+            for subcmd in (
+                ["stats", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir)],
+                ["export", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir), "--out", str(out_p)],
+            ):
+                res = subprocess.run([sys.executable, dash, *subcmd],
+                                     cwd=wd, env=env, capture_output=True, text=True, timeout=30)
+                assert_err(res, out_p if subcmd[0] == "export" else None)
+
+        # 3. Unreadable .kit.toml
+        if os.geteuid() != 0:
+            wd_perm = Path(d, "cfg-unreadable")
+            wd_perm.mkdir()
+            cfg_file = wd_perm / ".kit.toml"
+            cfg_file.write_text('[observe]\nrepos = "kit"\n')
+            os.chmod(cfg_file, 0)
+            try:
+                out_p = wd_perm / "out.json"
+                for subcmd in (
+                    ["stats", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir)],
+                    ["export", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir), "--out", str(out_p)],
+                ):
+                    res = subprocess.run([sys.executable, dash, *subcmd],
+                                         cwd=wd_perm, env=env, capture_output=True, text=True, timeout=30)
+                    assert_err(res, out_p if subcmd[0] == "export" else None)
+            finally:
+                os.chmod(cfg_file, 0o600)
+
+        # 4. No TOML reader available
+        wd_notoml = Path(d, "cfg-notoml")
+        wd_notoml.mkdir()
+        (wd_notoml / ".kit.toml").write_text('[observe]\nrepos = "kit"\n')
+        out_p = wd_notoml / "out.json"
+        shim = (
+            "import sys; sys.modules['tomllib'] = None; "
+            f"sys.path.insert(0, {str(Path(dash).parent)!r}); "
+            "import dashboard; sys.argv = ['dashboard.py'] + sys.argv[1:]; dashboard.main()"
+        )
+        for subcmd in (
+            ["stats", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir)],
+            ["export", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir), "--out", str(out_p)],
+        ):
+            res = subprocess.run([sys.executable, "-c", shim, *subcmd],
+                                 cwd=wd_notoml, env=env, capture_output=True, text=True, timeout=30)
+            assert_err(res, out_p if subcmd[0] == "export" else None)
+
+        # 5. In-process push recorder confirms nothing is written or pushed on exit 2
+        pushed = []
+        out_push = Path(d, "never-written.json")
+        orig_open, orig_argv, orig_err = urllib.request.urlopen, sys.argv, sys.stderr
+        orig_tok = os.environ.get("FORGE_ADMIN_TOKEN")
+        urllib.request.urlopen = lambda req, timeout=30: pushed.append(req)
+        os.environ["FORGE_ADMIN_TOKEN"] = "tok-unused"
+        buf = io.StringIO()
+        try:
+            sys.stderr = buf
+            sys.argv = ["dashboard.py", "export", "--log-dir", str(log_dir),
+                        "--transcripts-dir", str(tdir), "--repos", " , ",
+                        "--out", str(out_push), "--push", "https://recorder.invalid"]
+            try:
+                dashboard.main()
+                assert False, "expected SystemExit(2)"
+            except SystemExit as exc:
+                assert exc.code == 2
+        finally:
+            urllib.request.urlopen, sys.argv, sys.stderr = orig_open, orig_argv, orig_err
+            if orig_tok is None:
+                os.environ.pop("FORGE_ADMIN_TOKEN", None)
+            else:
+                os.environ["FORGE_ADMIN_TOKEN"] = orig_tok
+        assert pushed == [] and not out_push.exists()
+        assert len([ln for ln in buf.getvalue().splitlines() if ln.strip()]) == 1
+
+        # 6. Unset option (no --repos, no repos key in .kit.toml) stays personal mode
+        wd_unset = Path(d, "cfg-unset")
+        wd_unset.mkdir()
+        (wd_unset / ".kit.toml").write_text("[gate]\nproof_of_done = true\n")
+        out_ok = wd_unset / "pers.json"
+        r_stats = subprocess.run(
+            [sys.executable, dash, "stats", "--log-dir", str(log_dir), "--transcripts-dir", str(tdir)],
+            cwd=wd_unset, env=env, capture_output=True, text=True, timeout=30)
+        assert r_stats.returncode == 0, r_stats.stderr
+        r_exp = subprocess.run(
+            [sys.executable, dash, "export", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--out", str(out_ok)],
+            cwd=wd_unset, env=env, capture_output=True, text=True, timeout=30)
+        assert r_exp.returncode == 0, r_exp.stderr
+        assert json.loads(out_ok.read_text())["scope"] == {"mode": "personal"}
+
+
+def test_transcript_cap_applies_after_team_filter():
+    """Newer transcripts from other repositories do not push team transcripts past the cap."""
+    import os
+    t = (NOW - dtm.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with tempfile.TemporaryDirectory() as d:
+        log_dir = Path(d, "logs")
+        (log_dir / "runs").mkdir(parents=True)
+        tdir = Path(d, "transcripts")
+        base_mtime = 1_700_000_000
+        # 5 newer transcripts from other, 3 older transcripts from kit
+        specs = [
+            ("-ws-other", "oth1.jsonl", "/ws/other", base_mtime + 500),
+            ("-ws-other", "oth2.jsonl", "/ws/other", base_mtime + 400),
+            ("-ws-other", "oth3.jsonl", "/ws/other", base_mtime + 300),
+            ("-ws-other", "oth4.jsonl", "/ws/other", base_mtime + 200),
+            ("-ws-other", "oth5.jsonl", "/ws/other", base_mtime + 100),
+            ("-ws-kit", "kit1.jsonl", "/ws/kit", base_mtime + 60),
+            ("-ws-kit", "kit2.jsonl", "/ws/kit", base_mtime + 40),
+            ("-ws-kit", "kit3.jsonl", "/ws/kit", base_mtime + 20),
+        ]
+        for folder, fname, cwd, mt in specs:
+            p = tdir / folder
+            p.mkdir(parents=True, exist_ok=True)
+            fp = p / fname
+            fp.write_text(json.dumps(_transcript_row(t, cwd=cwd)) + "\n")
+            os.utime(fp, (mt, mt))
+        # End-to-end export and stats apply cap after team filter
+        home = Path(d, "home")
+        home.mkdir()
+        env = _sandbox_env(home)
+        dash = str(Path(__file__).resolve().parents[1] / "dashboard.py")
+        out_p = Path(d, "team.json")
+        r_exp = subprocess.run(
+            [sys.executable, dash, "export", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--max-transcripts", "2",
+             "--repos", "kit", "--out", str(out_p)],
+            cwd=d, env=env, capture_output=True, text=True, timeout=30)
+        assert r_exp.returncode == 0, r_exp.stderr
+        payload = json.loads(out_p.read_text())
+        assert payload["counts"]["sessions"] == 2
+        tools_html = payload["sections"]["tools"]
+        assert "kit1" in tools_html and "kit2" in tools_html
+        assert "kit3" not in tools_html and "oth1" not in tools_html
+        r_stats = subprocess.run(
+            [sys.executable, dash, "stats", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--max-transcripts", "2", "--repos", "kit"],
+            cwd=d, env=env, capture_output=True, text=True, timeout=30)
+        assert r_stats.returncode == 0, r_stats.stderr
+        assert json.loads(r_stats.stdout)["money"]["sessions"] == 2
+        # Direct call keeps the 2 newest kit transcripts, dropping kit3 by cap
+        got = dashboard.collect_sessions(tdir, max_files=2, repos=["kit"])
+        assert [s["session"] for s in got] == ["kit1", "kit2"]
+
+
+def test_team_scope_marker_isolation_stats_and_pushed_body():
+    """Invented repositories with unique markers in path, branch, tool name, reason,
+    debt text, and bench row: neither stats nor the pushed export body contains any
+    marker from another repository or from a session that left the team repository."""
+    import io
+    import os
+    import urllib.request
+
+    t = (NOW - dtm.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with tempfile.TemporaryDirectory() as d:
+        log_dir = Path(d, "logs")
+        runs_dir = log_dir / "runs"
+        runs_dir.mkdir(parents=True)
+        (runs_dir / "rid-alder.log").write_text("\n".join([
+            f"{t} | START | lane=normal classified=normal type=spec-feature repo=alderrepo",
+            f"{t} | GATE | build | ran | alderreasonmarker",
+            f"{t} | DEBT | significance=high worthiness=high verdict=tap response=defer reason=alderdebtmarker",
+        ]) + "\n")
+        (runs_dir / "rid-birch.log").write_text("\n".join([
+            f"{t} | START | lane=normal classified=normal type=spec-feature repo=birchrepo",
+            f"{t} | GATE | build | ran | birchreasonmarker",
+            f"{t} | DEBT | significance=high worthiness=high verdict=tap response=defer reason=birchdebtmarker",
+        ]) + "\n")
+
+        tdir = Path(d, "transcripts")
+        for folder, fname, rows in [
+            ("-ws-alderpathmarker-alderrepo", "alder1.jsonl", [
+                _transcript_row(t, cwd="/ws/alderpathmarker/alderrepo",
+                                tool="mcp__aldertoolmarker__ping", branch="feat/alderbranchmarker"),
+                _transcript_row(t, cwd="/ws/alderpathmarker/alderrepo/lib",
+                                tool="mcp__aldertoolmarker__ping", branch="feat/alderbranchmarker"),
+            ]),
+            ("-ws-birchpathmarker-birchrepo", "birch1.jsonl", [
+                _transcript_row(t, cwd="/ws/birchpathmarker/birchrepo",
+                                tool="mcp__birchtoolmarker__ping", branch="feat/birchbranchmarker"),
+            ]),
+            ("-ws-alderrepo-esc", "escape1.jsonl", [
+                _transcript_row(t, cwd="/ws/alderpathmarker/alderrepo",
+                                tool="mcp__escapetoolmarker__run", branch="feat/escapebranchmarker"),
+                _transcript_row(t, cwd="/ws/birchpathmarker/birchrepo",
+                                tool="mcp__escapetoolmarker__run", branch="feat/escapebranchmarker"),
+            ]),
+        ]:
+            p = tdir / folder
+            p.mkdir(parents=True)
+            (p / fname).write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+        fake_here = Path(d, "bench_here")
+        (fake_here / "runs").mkdir(parents=True)
+        (fake_here / "runs" / "smoke.jsonl").write_text("\n".join([
+            json.dumps({"ts": t, "repo": "alderrepo", "task": "alderbenchtask", "model": "haiku",
+                        "executor": "model", "pass": False, "cost_usd": 0.1,
+                        "fail_detail": "alderbenchfail"}),
+            json.dumps({"ts": t, "repo": "birchrepo", "task": "birchbenchtask", "model": "haiku",
+                        "executor": "model", "pass": False, "cost_usd": 0.2,
+                        "fail_detail": "birchbenchfail"}),
+        ]) + "\n")
+
+        home = Path(d, "home")
+        (home / ".claude" / "projects" / "birchhost").mkdir(parents=True)
+        (home / ".claude" / "projects" / "birchhost" / "h.jsonl").write_text("{}\n")
+
+        pushed = []
+
+        class _Resp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def recorder(req, timeout=30):
+            pushed.append((req.full_url, req.get_method(), req.data))
+            return _Resp()
+
+        saved_env = {k: os.environ.get(k) for k in (
+            "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+            "XDG_DATA_HOME", "KIT_CONFIG_OPERATOR", "FORGE_ADMIN_TOKEN")}
+        saved_here, saved_open = dashboard.HERE, urllib.request.urlopen
+        saved_argv, saved_out, saved_err = sys.argv, sys.stdout, sys.stderr
+        saved_cwd = os.getcwd()
+        out_file = Path(d, "pushed.json")
+        stats_buf = io.StringIO()
+        try:
+            for k, v in _sandbox_env(home).items():
+                if k in saved_env:
+                    os.environ[k] = v
+            os.environ["FORGE_ADMIN_TOKEN"] = "recorder-token"
+            os.chdir(d)
+            dashboard.HERE = fake_here
+            urllib.request.urlopen = recorder
+
+            sys.stdout, sys.stderr = stats_buf, io.StringIO()
+            sys.argv = ["dashboard.py", "stats", "--log-dir", str(log_dir),
+                        "--transcripts-dir", str(tdir), "--repos", "alderrepo"]
+            dashboard.main()
+
+            sys.stdout, sys.stderr = io.StringIO(), io.StringIO()
+            sys.argv = ["dashboard.py", "export", "--log-dir", str(log_dir),
+                        "--transcripts-dir", str(tdir), "--repos", "alderrepo",
+                        "--out", str(out_file), "--push", "https://recorder.invalid"]
+            dashboard.main()
+        finally:
+            os.chdir(saved_cwd)
+            dashboard.HERE, urllib.request.urlopen = saved_here, saved_open
+            sys.argv, sys.stdout, sys.stderr = saved_argv, saved_out, saved_err
+            for k, v in saved_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        stats_bytes = stats_buf.getvalue().encode()
+        assert len(pushed) == 1
+        url, method, body_bytes = pushed[0]
+        assert url == "https://recorder.invalid/admin/observe" and method == "PUT"
+        assert body_bytes == out_file.read_bytes()
+
+        forbidden = [
+            b"birchrepo", b"birchpathmarker", b"birchbranchmarker",
+            b"birchtoolmarker", b"birchreasonmarker", b"birchdebtmarker",
+            b"birchbenchtask", b"birchbenchfail",
+            b"escapebranchmarker", b"escapetoolmarker",
+            b"Agent runtimes on this host",
+        ]
+        for word in forbidden:
+            assert word not in stats_bytes, f"forbidden marker in stats: {word!r}"
+            assert word not in body_bytes, f"forbidden marker in pushed body: {word!r}"
+        for expected in (b"alderrepo", b"alderdebtmarker"):
+            assert expected in stats_bytes, f"missing team marker in stats: {expected!r}"
+        for expected in (
+            b"alderrepo", b"alderbranchmarker", b"aldertoolmarker",
+            b"alderreasonmarker", b"alderdebtmarker", b"alderbenchtask", b"alderbenchfail",
+        ):
+            assert expected in body_bytes, f"missing team marker in pushed body: {expected!r}"
 
 
 def test_no_tests_defined_after_main_guard():
