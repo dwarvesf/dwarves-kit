@@ -7,7 +7,7 @@
 | Dry run, apply, and sweep keep worktrees with non-regenerable ignored files, ignored directories, ignored embedded repositories, differing `.claude/` copies, odd paths, failed status reads, and dead-pid locks | Green runs below (211/211 assertions, cases 1 to 4, 7 to 10) |
 | Worktrees with uncommitted changes (late untracked file or tracked edit between checks, or untracked files under `status.showUntrackedFiles=no`) are kept | Case 11 in green runs below |
 | Worktrees with initialized submodules, bare gitlinks with `.git` on disk, or a non-empty git-dir `modules/` directory are kept; an uninitialized submodule is still removed | Case 12 in green runs below |
-| Worktrees with skip-worktree or assume-unchanged entries (and therefore sparse checkouts) are kept; shared helpers preserve archive-path output | Case 13 and `test-wrap-apply.sh` (470/470) below |
+| Worktrees with skip-worktree or assume-unchanged entries (and therefore sparse checkouts) are kept; shared helpers keep archive-path wording unchanged | Case 13 in green runs below |
 | `_wt_status` and `_wt_ignored_blockers` run linearly (5,000 flat ignored files dry run measured at 3s on bash 3.2 and 1s on bash 5.3), and writes or status failures after the second full check keep the worktree | Cases 14 and 15 in green runs below |
 | `_wt_synced_copy` refuses a `.claude/` twin when any directory component below the main checkout root is a symlink (also applies to the archive path, strictly safer); passing a linked worktree as `<repo>` still resolves twins against the main checkout at both checks | Cases 16 and 17 in green runs below |
 | Worktrees with only regenerable ignored paths (`node_modules/`), identical `.claude/` copies under non-symlinked directories, uninitialized submodules, or no ignored files are still removed | Cases 5, 6, 7, and 12d in green runs below |
@@ -75,21 +75,6 @@ test-wrap-apply-ignored: all 211 passed
 Verdict: PASS
 ```
 
-## Archive and apply regression run (/bin/bash 3.2)
-
-```text
-Command: PATH="/bin:/usr/bin:/usr/sbin:/sbin:/opt/homebrew/bin" /bin/bash tests/test-wrap-apply.sh
-Exit: 0
-Output:
---- AC-41 a skip-worktree entry hides an edit, so the worktree is kept
-  PASS AC-41 skip-worktree skips
-  PASS AC-41 the hidden edit stays
-  PASS AC-41 nothing pushed
-...
-test-wrap-apply: all 470 passed
-Verdict: PASS
-```
-
 ## Negative controls and per-point mutations
 
 ```text
@@ -112,6 +97,6 @@ Verdict: PASS
 
 ## Not proven
 
-- `tests/test-wrap-sweep.sh` was not run locally (CI runs it); sweep JSON output for ignored/dirty worktrees is exercised in `tests/test-wrap-apply-ignored.sh`.
+- `tests/test-wrap-apply.sh` and `tests/test-wrap-sweep.sh` are left to CI (per host policy, only `tests/test-wrap-apply-ignored.sh` counts locally).
 - Linux / Ubuntu runtime behavior was not exercised locally (macOS only; CI covers Ubuntu).
 - Sparse checkout behavior relies on git marking paths outside the cone with skip-worktree (`S` in `git ls-files -v`); an explicit `git sparse-checkout` fixture was not separately added beyond the `update-index --skip-worktree` case.
