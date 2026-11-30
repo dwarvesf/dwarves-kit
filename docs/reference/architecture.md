@@ -267,7 +267,6 @@ message it prints, its env knobs, and its module:
 
 | Hook | Class | Failure mode it backstops |
 |---|---|---|
-| `codex-hook-adapter` | compatibility | normalizes Codex payloads and dispatches shared policies; owns no allow or deny rule |
 | `anchor-root` | infrastructure | none (cds to the resolved root before exec'ing the real hook; owns no allow or deny rule) |
 | `safety-gate` | hard | destructive deletes, push-to-main, force-push under deadline pressure |
 | `secrets-guard` | hard | reading secret files "just to check"; transcript is plaintext |

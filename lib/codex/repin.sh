@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # repin.sh -- recompute the sha256 trust pins in hooks/codex-hooks.json.
 #
-# Every command in codex-hooks.json pins the content of the file it execs (and
-# of codex-hook-adapter.sh) through an inline check of the shape:
+# Every command in codex-hooks.json pins the content of the files it execs
+# through an inline check of the shape:
 #
 #   hash_file "${PLUGIN_ROOT}/hooks/<name>.sh" | /usr/bin/grep -q '^<sha256> '
 #
