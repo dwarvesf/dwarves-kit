@@ -1,4 +1,4 @@
-# Spec `Status:` header: the one declaration of the machine (docs/briefs/DECISION-BRIEF-declared-state-machines.md).
+# Spec `Status:` header: the one declaration of the machine (docs/specs/SPEC-417-declared-board-states.md; archive history/2026-12-01:docs/briefs/DECISION-BRIEF-declared-state-machines.md).
 # Every reader goes through lib/spec/spec-status.sh: hooks/context-readiness.sh, hooks/spec-drift-guard.sh,
 # hooks/pre-compact-backup.sh, hooks/post-compact-reinject.sh, lib/spec/spec-index.sh, lib/goal/goal-drafts.sh.
 # tests/test-spec-states.sh fails when a script hardcodes the vocabulary again.

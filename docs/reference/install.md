@@ -96,4 +96,17 @@ The two paths no longer collide. If the plugin is already installed, `install.sh
 
 **Invocation differs by path:** installed as the plugin, commands are namespaced `/kit:<name>` (e.g. `/kit:spec`); via the bash installer they resolve bare `/<name>` (e.g. `/spec`). The manual uses the plugin form.
 
+## Product name and CLI stability
+
+Reader-facing docs refer to the product as **devkit** (one word, lowercase) alongside the existing `dwarves-kit` package name. Machine-typed names stay stable so existing shell scripts, hooks, and project configs keep working without edits:
+
+| Surface | Stable spelling |
+|---|---|
+| Slash commands | `/kit:*` (for example `/kit:start`, `/kit:spec`, `/kit:ship`) |
+| Project and kit config | `.kit.toml`, `kit.toml`, `.kit/` |
+| Install and runtime paths | `~/.claude/dwarves-kit`, `~/.config/dwarves-kit`, `~/.local/state/dwarves-kit`, `~/.cache/dwarves-kit`, `~/Library/Logs/dwarves-kit` |
+| Environment variables | `KIT_*`, `DWARVES_*`, `DEVKIT_ROOT` |
+| Hook banners and traces | `[dwarves-kit]` and `[dwarves-kit:<name>]` |
+| Historical records | Existing `CHANGELOG.md` entries, specs, ADRs, retros, research, and verification records |
+
 <!-- provenance: ADR-0024 -->

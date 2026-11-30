@@ -3,7 +3,7 @@
 #
 # The machine is declared once, in states.tsv (state, class, next, aliases). Every reader of a spec's
 # status goes through here, so `**Status:**`, `status:` and `Status: VALIDATED (round 4 ...)` mean
-# the same thing everywhere (docs/briefs/DECISION-BRIEF-declared-state-machines.md).
+# the same thing everywhere (archive history/2026-12-01:docs/briefs/DECISION-BRIEF-declared-state-machines.md).
 #
 # The one writer is `set`; every other script that changes a spec's status calls it, never sed.
 #

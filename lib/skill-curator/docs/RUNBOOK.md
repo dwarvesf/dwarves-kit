@@ -1,6 +1,6 @@
 # skill-curator RUNBOOK
 
-Operator-mid-incident guide. Symptom, diagnosis, fix. For daily use see [MANUAL.md](../MANUAL.md);
+Operator-mid-incident guide. Symptom, diagnosis, fix. For daily use see [README.md](../README.md);
 for the design see [architecture.md](./architecture.md).
 
 The standing safety net: every reviewer/curate path **logs and exits 0** on any failure (a

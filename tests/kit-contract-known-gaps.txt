@@ -37,16 +37,11 @@ lib/reflect/SPEC
 # worktree-provision: has README + SPEC; its proof lives at repo docs/verification/ (the fold PR).
 lib/worktree-provision/docs/proof-of-done.md
 
-# cosmetic: its assertions live inside the shared tests/test-hooks.sh, which C4 cannot see.
-lib/cosmetic/tests
-
-# board: SPEC-147/149 live at repo docs/specs/; the module has no front door or proof of its own.
-lib/board/README.md
+# board: SPEC-147/149 live at repo docs/specs/; has README.md now, still missing module-local SPEC and proof.
 lib/board/SPEC
 lib/board/docs/proof-of-done.md
 
-# queue: SPEC-148 lives at repo docs/specs/; its tests are repo-root tests/test-queue.sh (C4 ok).
-lib/queue/README.md
+# queue: SPEC-148 lives at repo docs/specs/; has README.md now, tests are repo-root tests/test-queue.sh (C4 ok).
 lib/queue/SPEC
 lib/queue/docs/proof-of-done.md
 

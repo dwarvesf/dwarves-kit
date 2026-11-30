@@ -45,10 +45,10 @@ echo "== committed state =="
 chk "docs/figures holds MODEL.md and MANIFEST.tsv" "$?"
 OUT=$(bash "$DF" check 2>&1); RC=$?
 chk "check passes on the committed repo" "$RC"
-[ "$(cut -f1 "$FIG/MANIFEST.tsv" | tr '\n' ' ')" = "adopt board-row debug execute gauntlet lanes loop push-gate review several-pieces v-model wrap " ]
-chk "the manifest holds exactly the twelve agreed ids, sorted" "$?"
+[ "$(cut -f1 "$FIG/MANIFEST.tsv" | tr '\n' ' ')" = "adopt debug execute gauntlet lanes loop push-gate review several-pieces v-model wrap " ]
+chk "the manifest holds exactly the eleven agreed ids, sorted" "$?"
 n=0; for id in $(cut -f1 "$FIG/MANIFEST.tsv"); do [ -s "$FIG/$id.png" ] && n=$((n+1)); done
-chk "every manifest id has a non-empty PNG" "$([ "$n" -eq 12 ]; echo $?)"
+chk "every manifest id has a non-empty PNG" "$([ "$n" -eq 11 ]; echo $?)"
 
 echo "== a clean copy passes =="
 R=$(fresh clean); run "$R"

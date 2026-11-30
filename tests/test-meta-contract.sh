@@ -51,13 +51,17 @@ else
 fi
 
 # The enforcement-boundary statement (PHILOSOPHY honesty rule: never over-claim
-# portable enforcement). Claude Code enforces everything, Codex only the five hard
-# controls, any other runtime is advisory. A drift to "enforcement is portable" would be a lie.
+# portable enforcement). Claude Code enforces everything; Codex, Antigravity (agy),
+# and Devin route the 12 shared PreToolUse and Stop guards through hooks/anchor-root.sh --runtime
+# (with explicit owner trust/registration); any other runtime is advisory. A drift to
+# "enforcement is portable" would be a lie.
 TOTAL=$((TOTAL + 1))
 if grep -qF '**Claude Code** enforces everything' "$AGENTS_MD" 2>/dev/null \
-   && grep -qF 'five hard controls' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'hooks/anchor-root.sh --runtime' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'Codex, Antigravity' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'Devin' "$AGENTS_MD" 2>/dev/null \
    && grep -qF 'advisory only' "$AGENTS_MD" 2>/dev/null; then
-  echo -e "  ${GREEN}PASS${NC} AGENTS.md states the enforcement boundary (Claude Code all, Codex five hard controls, others advisory)"
+  echo -e "  ${GREEN}PASS${NC} AGENTS.md states the enforcement boundary (Claude Code all, Codex/agy/Devin shared entry, others advisory)"
   PASS=$((PASS + 1))
 else
   echo -e "  ${RED}FAIL${NC} AGENTS.md lost the enforcement-boundary statement"

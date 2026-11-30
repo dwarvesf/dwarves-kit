@@ -56,3 +56,31 @@ the tool absent the hook no-ops and the kit greps exactly as before, nothing to
 configure and nothing breaks. Enable: put the binary on `PATH`, run
 `claude mcp add --scope user codebase-memory -- codebase-memory-mcp`, then re-run
 `install.sh`.
+
+## Archive tags
+
+The public release tree carries the kit, its design record, and its living docs. Dated working history is pruned at minor release cuts into an archive tag so the working tree stays small without losing provenance.
+
+**What a release prune removes** (dated working records nothing reads at runtime):
+
+- `docs/verification/`: one-off proof-of-done records and run logs (except the runtime files and `gauntlet/` listed below)
+- `docs/implementation-notes/`, `docs/retro/`, and `lib/*/docs/implementation-notes/`: per-spec delta logs and cycle retros
+- `docs/research/`: dated scans (`research/foundations/` stays)
+- `docs/briefs/`: shipped working briefs (`README.md` and `TEMPLATE.md` stay)
+- `docs/absorption/`: dated reports (`README.md` and `TEMPLATE.md` stay)
+
+**What always stays in the public tree:**
+
+- `docs/specs/`, `docs/decisions/`, and `CHANGELOG.md`: the design record and release history
+- `docs/verification/gauntlet/`: the corpus the `gauntlet-proof-audit` skill checks
+- Files code, tests, or commands read at runtime: `docs/verification/README.md`, `task-types.md`, `test-design-standard.md`, `rejected-findings.md`, `COUNTS.md`, `done-modes.md`, the lanes-as-data baseline, and the ceremony-lens baseline
+- Every `README.md` and `TEMPLATE.md` in the pruned folders
+
+**Read or restore an archived file:** a prune removes files in a single commit without rewriting git history. The private `dwarvesf/dwarves-kit-internal` repo keeps the pre-release history at `history/master-pre-squash` and release archive tags (starting with `history/2026-10-27`). Maintainers with access inspect or restore an archived file there:
+
+```bash
+git clone git@github.com:dwarvesf/dwarves-kit-internal.git
+git -C dwarves-kit-internal show history/2026-10-27:docs/verification/advisor.md
+```
+
+Specs, decisions, and `CHANGELOG.md` keep their historical paths as written; living docs and code comments cite archived files as `history/<date>:<path>`. Nothing changes for new work: proof of done still goes in `docs/verification/`, implementation notes in `docs/implementation-notes/`, retros in `docs/retro/`, research in `docs/research/`, and working briefs in `docs/briefs/`.

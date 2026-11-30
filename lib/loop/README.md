@@ -10,4 +10,4 @@ Position of a bounded loop, derived from the record the loop already writes. No 
 
 **Callers**: `lib/gauntlet/stats.sh` (marker grammar), and the round loops in `commands/gauntlet.md`, `commands/test-plan-review-team.md`, `commands/ui-design.md`, `commands/verify.md`.
 
-**Tests**: `bash tests/test-ql-verdict.sh`. **Design**: `docs/briefs/DECISION-BRIEF-loop-resume.md`.
+**Tests**: `bash tests/test-ql-verdict.sh`. **Design**: `history/2026-12-01:docs/briefs/DECISION-BRIEF-loop-resume.md`.

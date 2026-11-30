@@ -13,6 +13,14 @@ _Figure: work moves from think to retro in one loop; only the verification pipel
 - The classifier never picks full from the words of a task. When the words look risky it prints one `LANE-SUGGEST` line, and you decide whether to assign full.
 - At push, the ship gate looks at the files you changed. A hard path (a migration, auth or secrets file, a CI workflow, kit config, or an added data-loss line) gets the full lane's gates whatever lane the spec says. This runs only where the repo turned `[gate] lane_gates` on.
 - Most steps advise. Only the verification pipeline, the ship gate and a few hooks block (see [gates-and-proof.md](gates-and-proof.md)).
+- The kit runs as a closed loop, not an open one: you set the contract and gates up front, and agents iterate inside bounded retries until mechanical checks (bash hooks, tests, read-only verifiers) pass. Every subsystem under `bin/` also works standalone from any shell without slash commands.
+
+| Open loop | devkit (closed loop) |
+|---|---|
+| agent plans its own route | the spec is the contract, written before build |
+| agent grades its own work | hard gates are mechanical: bash hooks, tests, read-only verifiers |
+| loops until budget dies | bounded retries (fix-agent max 2), then escalate to a human |
+| one loop size fits all | risk lanes: tiny work skips the ceremony |
 
 ## What you do
 

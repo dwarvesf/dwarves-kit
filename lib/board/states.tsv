@@ -1,4 +1,4 @@
-# Board row status: the one declaration of the machine (docs/briefs/DECISION-BRIEF-declared-state-machines.md).
+# Board row status: the one declaration of the machine (docs/specs/SPEC-417-declared-board-states.md; archive history/2026-12-01:docs/briefs/DECISION-BRIEF-declared-state-machines.md).
 # Every reader derives its state set from this file: backlog.sh (`states`, `machine`), board-writeback.sh,
 # lib/sync/sync_core.py (and the sync sources through it), lib/sync/sweep/board-health.
 # tests/test-board-states.sh fails when a script hardcodes the vocabulary again.
