@@ -197,6 +197,16 @@ bash "$REPIN" "$REPIN_ROOT" >/dev/null 2>&1
 SECOND=$(shasum -a 256 "$REPIN_ROOT/hooks/codex-hooks.json" | awk '{print $1}')
 assert_equal "repin is idempotent" "$FIRST" "$SECOND"
 
+printf '\n# disposable jq repin mutation\n' >> "$REPIN_ROOT/hooks/entry-normalize.jq"
+RC=0
+bash "$REPIN" check "$REPIN_ROOT" >"$TEST_DIR/stdout" 2>"$TEST_DIR/stderr" || RC=$?
+assert_equal "repin check detects a stale jq pin" "1" "$RC"
+if grep -q 'entry-normalize.jq' "$TEST_DIR/stderr"; then pass "repin check names the stale jq file"; else fail "repin check names the stale jq file"; fi
+bash "$REPIN" "$REPIN_ROOT" >/dev/null 2>&1
+RC=0
+bash "$REPIN" check "$REPIN_ROOT" >/dev/null 2>&1 || RC=$?
+assert_equal "repin check passes after jq repin" "0" "$RC"
+
 RC=$(run_adapter PreToolUse commit-format.sh '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -m \"bad subject\""}}')
 assert_equal "invalid commit subject is blocked" "2" "$RC"
 RC=$(run_adapter PreToolUse commit-format.sh '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git commit -m \"test(hooks): verify adapter\""}}')
