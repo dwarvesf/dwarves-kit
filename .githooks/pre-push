@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# pre-push - run scripts/check.sh before a push leaves the machine (BLD-07, VER-01).
+# Git runs it when core.hooksPath is .githooks: bash scripts/doctor.sh --fix
+# sets that once per clone. A push that only deletes branches is not checked.
+# CI stays the wall for every PR.
+set -uo pipefail
+
+only_deletes=1
+while read -r _ local_sha _ _; do
+    [ -n "$local_sha" ] || continue
+    # An all-zero sha is the ref being deleted.
+    [ -n "${local_sha//0/}" ] && only_deletes=0
+done
+[ "$only_deletes" -eq 0 ] || exit 0
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
+# In a linked worktree git exports GIT_DIR and friends to a hook. check.sh and
+# the tests it runs must find the repo from the folder, as they do by hand.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+if [ ! -f "$root/scripts/check.sh" ]; then
+    printf 'pre-push: VER-01 scripts/check.sh is missing, so the push is not checked.\n' >&2
+    printf 'Fix: restore scripts/check.sh before pushing\n' >&2
+    exit 1
+fi
+if ! bash "$root/scripts/check.sh" >&2; then
+    printf 'pre-push: VER-01 scripts/check.sh failed, so the push is refused.\n' >&2
+    printf 'Fix: read the FAILED lines above, fix them, commit, then push again\n' >&2
+    exit 1
+fi

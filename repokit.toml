@@ -1,0 +1,57 @@
+# Repokit settings for dwarvesf/dwarves-kit.
+# Public open-source repository running under the team-private profile until a public profile exists.
+
+profile = "team-private"
+
+# Paths where a change is hard to undo. Keep in step with the door table in AGENTS.md (MRG-04).
+# scripts/, .github/, .githooks/ and .claude/ are guarded separately by MRG-06.
+door_paths = ["hooks/", "lib/gate/", "install.sh", "SECURITY.md", "LICENSE"]
+
+# Empty while CHANGELOG.md uses existing ### Added / ### COMPAT prose entries rather than
+# lowercase single-word tag prefixes; set to ["bin/", "hooks/", "lib/"] once tag format aligns.
+product_paths = []
+
+# Public repo uses GitHub-hosted runners (free on public repos; avoids exposing private runners to fork PRs).
+runner_labels = ["ubuntu-latest"]
+
+# Waivers for team-private rules that do not fit a public open-source bash/CLI repository.
+
+[[waiver]]
+id = "IDEA-02"
+reason = "Public open-source CLI toolkit with no private Claude.ai design canvas artifact link."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "DSN-05"
+reason = "Public open-source CLI toolkit with no private Claude.ai canvas or brainstorm/showcase groups."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "PLAN-03"
+reason = "Maintainer board lives in private dwarves-kit-internal; /_meta is intentionally gitignored for public clones."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "BLD-05"
+reason = "Kit skills live under .agents/skills/ with /kit:ship; no standalone UI app exists for .claude/skills/ui-change."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "CI-02"
+reason = "Public open-source repo uses free GitHub-hosted ubuntu-latest runners instead of exposing self-hosted runners to forks."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "CI-03"
+reason = "lib/stats/pyproject.toml is tested by bash suites via tests/run-all.sh in test.yml, not pytest/unittest/tox/nox."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "MRG-06"
+reason = "Harness changes require a recorded non-author approving review on the head commit instead of a self-attested CLI flag."
+expires = "2027-06-01"
+
+[[waiver]]
+id = "OPS-01"
+reason = "Public open-source repo has no private daily stand-up digest or tracked _meta/BACKLOG.md."
+expires = "2027-06-01"

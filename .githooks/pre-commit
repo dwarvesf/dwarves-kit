@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# pre-commit - refuse a commit on the default branch (BLD-07, rule BLD-03).
+# Git runs it when core.hooksPath is .githooks: bash scripts/doctor.sh --fix
+# sets that once per clone. It binds every agent and every person, not only
+# Claude Code. CI stays the wall for every PR.
+# The first commit of a new repo is allowed, so a fresh repo can start.
+set -uo pipefail
+
+branch="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
+[ -n "$branch" ] || exit 0
+git rev-parse --verify --quiet HEAD >/dev/null 2>&1 || exit 0
+
+default="$(git symbolic-ref --short -q refs/remotes/origin/HEAD 2>/dev/null || true)"
+default="${default#origin/}"
+case "$branch" in
+main | master) ;;
+*)
+    [ -n "$default" ] && [ "$branch" = "$default" ] || exit 0
+    ;;
+esac
+
+printf 'pre-commit: BLD-03 you are on %s, the default branch, and nothing commits there directly.\n' "$branch" >&2
+printf 'Fix: git switch -c <type>/<short-slug>   (your changes come with you), then commit again\n' >&2
+exit 1

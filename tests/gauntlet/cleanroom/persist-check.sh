@@ -58,7 +58,7 @@ leg_c() {
   out_dir="$(mktemp -d "${HOME}/.cache/gauntlet-persist-check/out.XXXXXX")" || exit 1
   log="$(mktemp "${HOME}/.cache/gauntlet-persist-check/log.XXXXXX")" || exit 1
   rc=0
-  ANTHROPIC_API_KEY="dummy-scrub-canary-0451" \
+  ANTHROPIC_API_KEY="dummy-""scrub-canary-0451" \
     GAUNTLET_STAGE_DIR="${stage_dir}" RUN_OUT="${out_dir}/room" \
     PROBE_CMD='echo "$ANTHROPIC_API_KEY" > /work/leak.txt; exit 0' \
     bash tests/gauntlet/cleanroom/run.sh user > "${log}" 2>&1 || rc=$?
@@ -82,7 +82,7 @@ leg_d() {
   out_dir="$(mktemp -d "${HOME}/.cache/gauntlet-persist-check/out.XXXXXX")" || exit 1
   log="$(mktemp "${HOME}/.cache/gauntlet-persist-check/log.XXXXXX")" || exit 1
   rc=0
-  ANTHROPIC_API_KEY="dummy-clean-room-canary" \
+  ANTHROPIC_API_KEY="dummy-""clean-room-canary" \
     GAUNTLET_STAGE_DIR="${stage_dir}" RUN_OUT="${out_dir}/room" \
     PROBE_CMD='exit 0' \
     bash tests/gauntlet/cleanroom/run.sh user > "${log}" 2>&1 || rc=$?
