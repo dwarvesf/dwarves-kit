@@ -170,9 +170,8 @@ IMPL_NOTES_SCHEMA: list[tuple[str, str]] = [
 # transcript file (`~/.claude/projects/<project-slug>/*.jsonl`). Every column here is a number,
 # a timestamp, or a short filesystem-derived slug -- by design, NO column can ever hold message
 # text, a tool input/output, or a path from inside a conversation (the privacy boundary this
-# sub-goal's whole Proof is built around; see adapters.py `_parse_session_file` docstring and
-# `_meta/megagoals/harness-observatory/DECISIONS.md` for the exact field whitelist enforced at
-# parse time, not here).
+# sub-goal's whole Proof is built around; see adapters.py `_parse_session_file` docstring for
+# the exact field whitelist enforced at parse time, not here).
 SESSIONS_SCHEMA: list[tuple[str, str]] = [
     ("session_id", "VARCHAR"),
     ("project_slug", "VARCHAR"),

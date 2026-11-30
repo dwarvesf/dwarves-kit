@@ -13,9 +13,9 @@
 # DOES exist. PRIV-nc-positive-control proves the RAW fixture file actually contains the string
 # (so the negative result isn't vacuous). The FURTHER falsifiability proof (temporarily
 # widening the schema/parser to also capture the forbidden field, observing the assertion turn
-# RED, then restoring) is a manual Build-time step recorded in
-# `docs/verification/sessions-digest.md`'s Confirmation table, per this tool's own established
-# convention for every prior sub-goal's deliberate-break NC (SPEC-131/132/133/134).
+# RED, then restoring) is a manual Build-time step recorded in `docs/proof-of-done.md`'s
+# Confirmation table, per this tool's own established convention for every prior sub-goal's
+# deliberate-break NC (SPEC-131/132/133/134).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

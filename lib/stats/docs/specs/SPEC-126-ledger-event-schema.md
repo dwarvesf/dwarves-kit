@@ -277,7 +277,7 @@ bash tools/ledger-observatory/tests/test-schema-conform.sh
 
 ## Review
 
-See `SPEC-126-validation.md` (spec-validate report, 2026-07-04): APPROVED, no
+Spec-validate report (2026-07-04, archived in git history): APPROVED, no
 critical/blocking findings, one non-blocking scope note.
 
 ## Open questions
