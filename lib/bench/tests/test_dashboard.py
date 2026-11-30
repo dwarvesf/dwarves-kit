@@ -363,24 +363,220 @@ def test_push_url_ignores_the_project_kit_toml():
                 os.environ["KIT_CONFIG_OPERATOR"] = saved[1]
 
 
+def test_scope_filter_team_mode_is_a_hard_wall():
+    runs = [{"rid": "a", "meta": {"repo": "kit"}}, {"rid": "b", "meta": {"repo": "other"}}]
+    events = [{"rid": "a"}, {"rid": "b"}, {"rid": "b"}]
+    sessions = [
+        {"project": "-ws-kit", "cwd": "/ws/kit"},
+        {"project": "-ws-other", "cwd": "/ws/other"},
+        {"project": "-ws-third", "cwd": "/ws/third"},
+    ]
+    r, e, s, scope = dashboard.scope_filter(runs, events, sessions, "kit")
+    assert [x["rid"] for x in r] == ["a"]
+    assert all(x["rid"] == "a" for x in e)
+    assert [x["cwd"] for x in s] == ["/ws/kit"]
+    assert scope == {"mode": "team", "repos": ["kit"]}
+    # personal mode: no filter, everything passes
+    r2, e2, s2, scope2 = dashboard.scope_filter(runs, events, sessions, None)
+    assert r2 == runs and e2 == events and s2 == sessions
+    assert scope2 == {"mode": "personal"}
+
+
+def test_scope_filter_matches_whole_repo_names_from_cwd():
+    """Team scope matches only the exact final path segment of cwd (or the repo
+    owning a linked worktree); folder names and missing cwd are never accepted."""
+    sessions = [
+        {"project": "-ws-kit", "cwd": "/ws/kit"},
+        {"project": "-ws-kit", "cwd": "/ws/kit/"},
+        {"project": "-ws-dwarves-kit", "cwd": "/ws/dwarves-kit"},
+        {"project": "-ws-kit-internal", "cwd": "/ws/kit-internal"},
+        {"project": "-ws-my-kit", "cwd": "/ws/my-kit"},
+        {"project": "-ws-KIT", "cwd": "/ws/KIT"},
+        {"project": "-ws-kit", "cwd": "/ws/kit/sub"},
+        {"project": "-ws-kit"},
+        {"project": "-ws-kit", "cwd": None},
+        {"project": "-ws-kit", "cwd": ""},
+        {"project": "-ws-kit-wt1", "cwd": "/ws/kit/.claude/worktrees/feat-a"},
+        {"project": "-ws-kit-wt2", "cwd": "/ws/kit/.claude/worktrees/team/feat-b"},
+        {"project": "-ws-other-wt", "cwd": "/ws/other/.claude/worktrees/kit"},
+        {"project": "-ws-root-wt", "cwd": "/.claude/worktrees/kit"},
+        {"project": "-ws-forge", "cwd": "/ws/forge"},
+        {"project": "-ws-kit-v2", "cwd": "/ws/kit.v2"},
+        {"project": "-ws-kitXv2", "cwd": "/ws/kitXv2"},
+        {"project": "-ws-cpp", "cwd": "/ws/c++"},
+        {"project": "-ws-cplus", "cwd": "/ws/c+"},
+    ]
+    # Exact name "kit" excludes substring neighbors, wrong case, subdirs, and missing cwd
+    _, _, kept, scope = dashboard.scope_filter([], [], sessions, "kit")
+    assert scope == {"mode": "team", "repos": ["kit"]}
+    assert [s.get("cwd") for s in kept] == [
+        "/ws/kit",
+        "/ws/kit/",
+        "/ws/kit/.claude/worktrees/feat-a",
+        "/ws/kit/.claude/worktrees/team/feat-b",
+    ]
+    # Two repositories and spaces around the comma
+    _, _, kept2, scope2 = dashboard.scope_filter([], [], sessions, " kit , forge ")
+    assert scope2 == {"mode": "team", "repos": ["kit", "forge"]}
+    assert [s.get("cwd") for s in kept2] == [
+        "/ws/kit",
+        "/ws/kit/",
+        "/ws/kit/.claude/worktrees/feat-a",
+        "/ws/kit/.claude/worktrees/team/feat-b",
+        "/ws/forge",
+    ]
+    # Empty list (and whitespace/commas only) stays in personal mode and keeps every session
+    for empty in ("", " , "):
+        _, _, kept_all, scope_p = dashboard.scope_filter([], [], sessions, empty)
+        assert scope_p == {"mode": "personal"}
+        assert kept_all == sessions
+    # Repo names with regex metacharacters match literally
+    _, _, kept_rx, _ = dashboard.scope_filter([], [], sessions, "kit.v2,c++")
+    assert [s.get("cwd") for s in kept_rx] == ["/ws/kit.v2", "/ws/c++"]
+
+
+def test_collect_sessions_carries_cwd_for_team_scope():
+    """collect_sessions carries cwd from transcript lines; team scope ignores folder names."""
+    with tempfile.TemporaryDirectory() as d:
+        fixtures = [
+            ("-Users-dev-ws-kit", "s1.jsonl", [
+                {"timestamp": "2026-07-25T01:00:00Z", "cwd": "/Users/dev/ws/kit",
+                 "message": {"model": "claude-sonnet-5",
+                             "content": [{"type": "tool_use", "name": "Read"}],
+                             "usage": {"input_tokens": 100, "output_tokens": 50}}},
+            ]),
+            ("-Users-dev-ws-dwarves-kit", "s2.jsonl", [
+                {"timestamp": "2026-07-25T01:05:00Z", "cwd": "/Users/dev/ws/dwarves-kit",
+                 "message": {"model": "claude-sonnet-5",
+                             "content": [{"type": "tool_use", "name": "Write"}],
+                             "usage": {"input_tokens": 200, "output_tokens": 80}}},
+            ]),
+            ("-Users-dev-ws-kit-wt", "s3.jsonl", [
+                {"timestamp": "2026-07-25T01:10:00Z"},
+                {"timestamp": "2026-07-25T01:11:00Z",
+                 "cwd": "/Users/dev/ws/kit/.claude/worktrees/group/wt-1",
+                 "message": {"model": "claude-sonnet-5",
+                             "content": [{"type": "tool_use", "name": "Bash"}]}},
+            ]),
+            ("-Users-dev-ws-kit-nocwd", "s4.jsonl", [
+                {"timestamp": "2026-07-25T01:15:00Z",
+                 "message": {"model": "claude-sonnet-5",
+                             "content": [{"type": "tool_use", "name": "Glob"}]}},
+            ]),
+        ]
+        for folder, fname, rows in fixtures:
+            p = Path(d, folder)
+            p.mkdir()
+            (p / fname).write_text("\n".join(json.dumps(x) for x in rows))
+        sessions = dashboard.collect_sessions(d, 10)
+        by_id = {s["session"]: s for s in sessions}
+        assert by_id["s1"]["cwd"] == "/Users/dev/ws/kit"
+        assert by_id["s2"]["cwd"] == "/Users/dev/ws/dwarves-kit"
+        assert by_id["s3"]["cwd"] == "/Users/dev/ws/kit/.claude/worktrees/group/wt-1"
+        assert by_id["s4"]["cwd"] is None
+        _, _, team_s, _ = dashboard.scope_filter([], [], sessions, "kit")
+        assert sorted(s["session"] for s in team_s) == ["s1", "s3"]
+        # Personal mode preserves every session and every number
+        _, _, pers_s, scope_p = dashboard.scope_filter([], [], sessions, None)
+        assert scope_p == {"mode": "personal"}
+        assert pers_s == sessions
+        assert dashboard.money_metrics(pers_s, 30) == dashboard.money_metrics(sessions, 30)
+
+
+def test_export_team_scope_filters_every_row_source():
+    """Every row source entering the exported payload passes the team filter, while
+    personal mode leaves all rows intact."""
+    import os
+    with tempfile.TemporaryDirectory() as d:
+        log_dir = Path(d, "logs")
+        runs_dir = log_dir / "runs"
+        runs_dir.mkdir(parents=True)
+        t = (NOW - dtm.timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (runs_dir / "run-kit.log").write_text("\n".join([
+            f"{t} | START | lane=normal classified=normal type=spec-feature repo=kit",
+            f"{t} | GATE | build | ran | ok",
+            f"{t} | DEBT | significance=high worthiness=high verdict=tap response=defer reason=kit-owed-item",
+        ]) + "\n")
+        (runs_dir / "run-other.log").write_text("\n".join([
+            f"{t} | START | lane=normal classified=normal type=spec-feature repo=dwarves-kit",
+            f"{t} | GATE | build | ran | ok",
+            f"{t} | DEBT | significance=high worthiness=high verdict=tap response=defer reason=other-owed-item",
+        ]) + "\n")
+        tdir = Path(d, "transcripts")
+        for folder, fname, row in [
+            ("-ws-kit", "t1.jsonl", {
+                "timestamp": t, "cwd": "/ws/kit",
+                "message": {"model": "claude-sonnet-5",
+                            "content": [{"type": "tool_use", "name": "Read"}],
+                            "usage": {"input_tokens": 100, "output_tokens": 50}}}),
+            ("-ws-dwarves-kit", "t2.jsonl", {
+                "timestamp": t, "cwd": "/ws/dwarves-kit",
+                "message": {"model": "claude-sonnet-5",
+                            "content": [{"type": "tool_use", "name": "Write"}],
+                            "usage": {"input_tokens": 300, "output_tokens": 90}}}),
+            ("-ws-kit-missing", "t3.jsonl", {
+                "timestamp": t,
+                "message": {"model": "claude-sonnet-5",
+                            "content": [{"type": "tool_use", "name": "Glob"}]}}),
+        ]:
+            p = tdir / folder
+            p.mkdir(parents=True)
+            (p / fname).write_text(json.dumps(row) + "\n")
+        home = Path(d, "home")
+        home.mkdir()
+        env = {**os.environ, "HOME": str(home), "XDG_CONFIG_HOME": str(home / "cfg"),
+               "XDG_STATE_HOME": str(home / "state"), "XDG_CACHE_HOME": str(home / "cache"),
+               "XDG_DATA_HOME": str(home / "data"), "KIT_CONFIG_OPERATOR": str(home / "op")}
+        dash = str(Path(__file__).resolve().parents[1] / "dashboard.py")
+        team_out = Path(d, "team.json")
+        res = subprocess.run(
+            [sys.executable, dash, "export", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--repos", "kit", "--out", str(team_out)],
+            cwd=d, env=env, capture_output=True, text=True, timeout=30)
+        assert res.returncode == 0, res.stderr
+        team_payload = json.loads(team_out.read_text())
+        assert team_payload["scope"] == {"mode": "team", "repos": ["kit"]}
+        assert team_payload["counts"]["runs"] == 1
+        assert team_payload["counts"]["events"] == 1
+        assert team_payload["counts"]["sessions"] == 1
+        assert team_payload["counts"]["bench_cells"] == 0
+        blob = json.dumps(team_payload)
+        assert "run-kit" in blob and "kit owed item" in blob
+        for forbidden in ("run-other", "other owed item", "dwarves-kit", "t2", "t3"):
+            assert forbidden not in blob, f"excluded item present in team payload: {forbidden}"
+        # Personal mode retains every run, session, and debt row
+        pers_out = Path(d, "personal.json")
+        res2 = subprocess.run(
+            [sys.executable, dash, "export", "--log-dir", str(log_dir),
+             "--transcripts-dir", str(tdir), "--out", str(pers_out)],
+            cwd=d, env=env, capture_output=True, text=True, timeout=30)
+        assert res2.returncode == 0, res2.stderr
+        pers_payload = json.loads(pers_out.read_text())
+        assert pers_payload["scope"] == {"mode": "personal"}
+        assert pers_payload["counts"]["runs"] == 2
+        assert pers_payload["counts"]["events"] == 2
+        assert pers_payload["counts"]["sessions"] == 3
+        pers_blob = json.dumps(pers_payload)
+        assert "run-other" in pers_blob and "other owed item" in pers_blob
+
+
+def test_no_tests_defined_after_main_guard():
+    """No test_ function may be defined behind the __main__ guard."""
+    import ast
+    tree = ast.parse(Path(__file__).read_text())
+    main_line = next(
+        n.lineno for n in tree.body
+        if isinstance(n, ast.If) and isinstance(n.test, ast.Compare)
+        and any(isinstance(c, ast.Constant) and c.value == "__main__" for c in n.test.comparators))
+    late = [n.name for n in tree.body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and n.name.startswith("test_") and n.lineno > main_line]
+    assert not late, f"test functions behind __main__: {late}"
+
+
 if __name__ == "__main__":
     fns =[v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
         fn()
         print(f"ok {fn.__name__}")
     print(f"PASSED {len(fns)}/{len(fns)}")
-
-
-def test_scope_filter_team_mode_is_a_hard_wall():
-    runs = [{"rid": "a", "meta": {"repo": "kit"}}, {"rid": "b", "meta": {"repo": "other"}}]
-    events = [{"rid": "a"}, {"rid": "b"}, {"rid": "b"}]
-    sessions = [{"project": "-ws-kit"}, {"project": "-ws-other"}, {"project": "-ws-third"}]
-    r, e, s, scope = dashboard.scope_filter(runs, events, sessions, "kit")
-    assert [x["rid"] for x in r] == ["a"]
-    assert all(x["rid"] == "a" for x in e)
-    assert [x["project"] for x in s] == ["-ws-kit"]
-    assert scope == {"mode": "team", "repos": ["kit"]}
-    # personal mode: no filter, everything passes
-    r2, e2, s2, scope2 = dashboard.scope_filter(runs, events, sessions, None)
-    assert len(r2) == 2 and len(e2) == 3 and len(s2) == 3
-    assert scope2 == {"mode": "personal"}
