@@ -7,8 +7,7 @@ behaviour contract lives in `docs/specs/`, the why in `docs/decisions/`.
 
 | Doc | Purpose |
 |---|---|
-| [README.md](./README.md) | What it is + install + quick reference |
-| [MANUAL.md](./MANUAL.md) | Daily-use guide (CLI surfaces, config knobs, operator flow) |
+| [README.md](./README.md) | What it is, daily use, CLI surfaces, config knobs, and install |
 | [RUNBOOK.md](./docs/RUNBOOK.md) | Incident triage (cost, runaway, stuck lock, settings.json, promote refusals, curator) |
 | [docs/architecture.md](./docs/architecture.md) | Topology, trust boundary, data flow, component + state map |
 | [docs/specs/SPEC-103-cc-self-improve.md](./docs/specs/SPEC-103-cc-self-improve.md) | The umbrella behaviour contract (Phases A/B/C, DEC-001..008) |

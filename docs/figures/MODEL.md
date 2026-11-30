@@ -120,36 +120,6 @@ messages:
   - {from: Claude Code, to: agent, text: "the push runs, or the block and its fix", kind: return}
 ```
 
-## Board row states
-
-A row on the backlog board holds one status word. Commands flip it as the work moves.
-
-```uml
-id: board-row
-type: state
-title: Board row status
-level: L4
-caption: "A board row moves from queued to shipped. /kit:assign claims it, /kit:spec marks it validated, /kit:execute marks it executing when the build starts, and /kit:wrap closes it."
-states:
-  - {name: queued, initial: true, tone: green, at: [0, 1]}
-  - {name: claimed, tone: green, at: [1, 1]}
-  - {name: speccing, tone: green, at: [2, 0]}
-  - {name: validated, tone: green, at: [3, 0]}
-  - {name: executing, tone: green, at: [3, 1]}
-  - {name: shipped, final: true, tone: green, at: [4, 1]}
-  - {name: parked, tone: green, at: [3, 2]}
-  - {name: dropped, final: true, tone: green, at: [1, 2]}
-transitions:
-  - {from: queued, to: claimed, event: "/kit:assign --next", tone: green}
-  - {from: claimed, to: speccing, event: "/kit:assign, lane has a spec", tone: green}
-  - {from: claimed, to: executing, event: "/kit:assign, tiny lane", tone: green}
-  - {from: speccing, to: validated, event: "/kit:spec, round approved", tone: green}
-  - {from: validated, to: executing, event: "/kit:execute, build starts", tone: green}
-  - {from: executing, to: shipped, event: "/kit:wrap", tone: green}
-  - {from: executing, to: parked, event: "/kit:wrap", tone: green}
-  - {from: queued, to: dropped, event: "/kit:wrap", tone: green}
-```
-
 ## Execute
 
 `/kit:execute` hands a whole spec to one builder, then checks the result once at the end.

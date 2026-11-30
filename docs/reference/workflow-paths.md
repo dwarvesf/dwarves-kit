@@ -21,7 +21,39 @@ GENERATED projection. This file enumerates every entry point and where each path
 
 Enforcement marks: `HARD` = a rule that code really blocks on (a hook or lib exits 2), listed in `docs/reference/hard-rules.tsv` and pinned by `tests/test-meta-hard-claims.sh`; a gate that is off by default says so in that registry's `gate` column; `adv` = advisory (warns, logs, never blocks); `conv` = convenience (never blocks, no verdict). The four hard stops are where autonomous runs stop for a human: safety-gate, the push-to-main blocker (inside safety-gate + ship-gate), anti-rationalization, and the execute verification pipeline. The pipeline is run by the command text, so `ship-gate` checks only that its gate was recorded. Other hooks block too (see the registry); everything else advises.
 
-Stage grouping (Shape / Build / Watch / Check / Reflect) follows the five stages in `docs/reference/lifecycle.md`. Stages are metadata: a feature sits where its work happens, and Check gates every boundary rather than owning a segment.
+Stage grouping (Shape / Build / Watch / Check / Reflect) follows `## The five stages` below. Stages are metadata: a feature sits where its work happens, and Check gates every boundary rather than owning a segment.
+
+## The five stages
+
+Across runs, the kit is organized as five stages (formerly called "legs"; the fifth was renamed from Learn to Reflect): **Shape** turns work into contracts, **Build** builds inside them, **Watch** records what happened, **Check** gates every boundary, and **Reflect** distills the record into proposals for the next cycle.
+
+```text
+  +-------+     +-------+     +-------+     +---------+
+  | Shape | --> | Build | --> | Watch | --> | Reflect |
+  +-------+     +-------+     +-------+     +---------+
+      ^             :                            |
+      |             : gates every phase boundary |
+      |             v                            |
+      |         +-------+                        |
+      |         | Check |                        |
+      |         +-------+                        |
+      +------- cited proposals, human promotes --+
+```
+
+This diagram is the stages. For how data moves through them (telemetry -> proposal -> board -> ship, the ledger write/read paths, and the module map of who calls whom), see [`data-flow.md`](data-flow.md).
+
+Stages are metadata, not directories: each module keeps its name and install unit, and declares a primary stage. The authoritative assignment (machine copy in [`../../lib/config/module-registry.md`](../../lib/config/module-registry.md), rendered by `config list`):
+
+| Stage | Modules / subsystems |
+|---|---|
+| Shape (Specify) | `spec`, `classify`, `precedent`, `intake`, `goal`, `board` (input side), `sync` (spoke intake; outward mirror is its Watch side) |
+| Build (Execute) | `queue`, `mega`, `worktree`, `quiz_gate`, `proof_capture` |
+| Watch (Observe) | `stats`, `session` (capture side), `telemetry`, `sync` (outward mirror side; absorbed the bridge cockpit mirror) |
+| Check (Govern) | `gate`, `money_gate`, `advisor`, `gauntlet`, `wrap` |
+| Reflect | `reflect` (was `learn`), `weekend_batch`, `session` (harvest), `board` (staging/promote), `skill-curator`, `prose_rag` (registry assignment, pending an amendment of the stage taxonomy decision) |
+| (no stage) | `cosmetic` (statusline; orthogonal to the loop), `update_check` (newer-release notice; orthogonal to the loop) |
+
+Two modules span stages: **board** (Shape intake and Reflect staging/promote) and **session** (Watch capture and Reflect harvest). Every automated stage ends at a staging file or a rendered surface, never a direct write to a board or ledger: propose, never dispose.
 
 ## 2 · Flow topology (the one big picture)
 
@@ -341,8 +373,7 @@ Off-ramp entries that also land in Shape: `[H/I] /kit:onboard` (first run, orche
  [E] PermissionRequest > permission-auto-approve (read-only ops)    [conv]
  [E] StatusLine ──────> statusline (HUD render)                     [conv]
  [E] UserPromptSubmit > context-budget (warn once per context threshold) [adv]
- [E] every wired event > anchor-root (cd to repo root, then run the hook) [conv]
- [E] Codex runtime ───> codex-hook-adapter (normalize input, not in hooks.json) [conv]
+ [E] every wired event > anchor-root (cd to repo root, then run the hook; --runtime codex|agy|devin normalizes via entry-normalize.jq) [conv]
  [I] observe skill ───> control-plane dashboards via lib/bench      read-only
  [I] stats skill ─────> ledger queries (kit/tide/learned/debt)      read-only + one staging write
  Every automated Watch path ends at a staging file or a render, never a direct board/ledger write.
@@ -512,8 +543,7 @@ One line per live feature: `entry -> ... -> terminal`. Grouped by kind; every fe
 | `[E] Notification -> notification -> desktop notify, async (conv, terminal)` |
 | `[E] PermissionRequest -> permission-auto-approve -> auto-approve read-only ops (conv, terminal)` |
 | `[E] StatusLine -> statusline -> HUD render (conv, terminal)` |
-| `[E] every wired event, wrapper -> anchor-root -> cd to repo or worktree root, then run the named hook (conv, terminal)` |
-| `[E] Codex runtime hooks, not wired in hooks.json -> codex-hook-adapter -> normalize Codex hook input, invoke shared policies (conv)` |
+| `[E] every wired event, wrapper -> anchor-root -> cd to repo or worktree root, then run the named hook; --runtime codex\|agy\|devin normalizes input via entry-normalize.jq and invokes the 12 shared guards (conv, terminal)` |
 
 ### Verbs
 
@@ -536,7 +566,7 @@ One line per live feature: `entry -> ... -> terminal`. Grouped by kind; every fe
 ## 6 · How to regenerate
 
 1. Re-derive the backbone from the live tree: enumerate `commands/`, `agents/`, `skills/*/SKILL.md`, `hooks/*.sh` by `ls`, never trust a doc's count).
-2. Take stage grouping from `docs/reference/lifecycle.md` "The five stages"; take flow shapes from `docs/WORKFLOW.md` "Flow and loop reference"; take rules and precedence from `docs/WORKFLOW.md` (canonical; it wins on any disagreement).
+2. Take stage grouping from `## The five stages` above (derived from `lib/config/module-registry.md`); take flow shapes from `docs/WORKFLOW.md` "Flow and loop reference"; take rules and precedence from `docs/WORKFLOW.md` (canonical; it wins on any disagreement).
 3. Take hook events from `hooks/hooks.json` and root `settings.json` (same wiring, two install paths; `statusline` rides the `statusLine` key, not a hook event). Live wiring wins over any doc claim: this pass found `tool-policy-guard` wired at PreToolUse `*` in both files although the trigger map called it unwired; it stays inert until a `tool-policy.json` exists.
 4. Every live feature gets exactly one line in section 5; verify with `ls commands/*.md agents/*.md skills/*/SKILL.md hooks/*.sh | wc -l` against the index line count (derive the number, never hardcode it here).
 5. Re-derive the System topology (section 3) from the finished path index: the `[H]`/`[I]`/`[E]`/`[D]` marks give the actor and dispatch edges; the store hand-offs come from each path's write target and the command that reads it next. Invent no edge the index does not show.

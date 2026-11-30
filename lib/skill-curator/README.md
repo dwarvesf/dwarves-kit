@@ -9,7 +9,7 @@ read-only, propose-and-stage, background, non-blocking.
 Master spec: `docs/specs/SPEC-103-cc-self-improve.md` (VALIDATED, historical, written under the
 tool's original name). Suite parity was asserted at the originating cc-elevation-r4 mega-goal.
 
-> Daily use: [MANUAL.md](./MANUAL.md). Diagrams + trust boundary: [docs/architecture.md](./docs/architecture.md).
+> Diagrams + trust boundary: [docs/architecture.md](./docs/architecture.md).
 > Incident recovery: [RUNBOOK.md](./docs/RUNBOOK.md). Doc index: [SPEC.md](./SPEC.md). Why it is built this
 > way: [docs/decisions/](./docs/decisions/). Proof: [docs/proof-of-done.md](./docs/proof-of-done.md).
 
@@ -64,15 +64,25 @@ re-run (no duplicate entries). `deploy/uninstall.sh` removes only this tool's en
 staged drafts are kept). Tune via the config; `SKILL_CURATOR_SETTINGS` lets you target a non-default
 settings.json.
 
-After a session stages drafts, review them:
+After a session stages drafts, inspect status and review them:
 
 ```bash
-skill-review list                 # what the loop proposed
-skill-review promote <slug>       # vet (writing-skills) then move into ~/.claude/skills/
-skill-review reject <slug>        # move to _rejected/ (recoverable)
+bin/skill-improve status          # staged-draft count + reviewer runs + 7-day loop spend
+bin/skill-review list             # one line per draft: <slug>\t<description>
+bin/skill-review promote <slug>   # vet (writing-skills) then move into ~/.claude/skills/<slug>/
+bin/skill-review promote <slug> --force  # replace an existing live skill (backs old copy to _replaced/)
+bin/skill-review reject <slug>    # move to skill-proposals/_rejected/<slug>/ (recoverable)
 ```
 
 Or run `/skill-review` (the skill) for the guided, vet-each-draft flow.
+
+Promote exit codes: `2` no such draft, `3` secret-shaped string found (scrub it first), `4` live skill already exists (re-run with `--force` after reading the live skill), `5` move/mkdir failure.
+
+**Gotchas:**
+- `deploy/install.sh` aborts if `settings.json` is invalid JSON, after backing it up to `settings.json.bak-<ts>`. The reviewer only fires on a real session end or compaction, so `status` stays empty until a substantial session finishes.
+- The "staged memory" count in the SessionStart summary comes from cc-harvest's ledger, not this tool (see `docs/RUNBOOK.md` incident 9 if it reads 0 unexpectedly).
+- `bin/skill-improve curate` never archives a skill whose frontmatter sets `pinned: true` or `cc-si-protected: true`, and `curate` does not log a cost row to the 7-day ledger line.
+- `deploy/uninstall.sh` removes only entries matching `skill-curator` from `settings.json` and leaves the ledger, staged drafts, and any scheduled cron/LaunchAgent job intact. To leave it installed but inert, set `enabled = false` in `~/.claude/skill-curator/config.toml`.
 
 Periodically consolidate the library (propose-only; nothing changes without `--apply`):
 
@@ -86,21 +96,26 @@ A weekly report-only curator job can be scheduled via cron or launchd; see [depl
 
 ## Knobs
 
-Config: `~/.claude/skill-curator/config.toml` (copy `config/config.example.toml`). Every key is
-also overridable by `SKILL_CURATOR_<KEY>` (env wins; tests use this).
+Config lives at `~/.claude/skill-curator/config.toml` (copy of `config/config.example.toml`). Every key is also overridable by a `SKILL_CURATOR_<KEY>` env var, and **env wins** over the file (tests use the env path).
 
-- `enabled` (default on), `model` (default `haiku`), `max_turns` (2), `transcript_k` (40).
-- Paths: `SKILL_CURATOR_STATE_DIR` (`~/.claude/skill-curator`), `SKILL_CURATOR_PROPOSALS_DIR`
-  (`config data path state skill-proposals`), `SKILL_CURATOR_SKILLS_DIR` (`~/.claude/skills`).
-- Cost: every reviewer run appends `total_cost_usd` to `ledger.jsonl`; `bin/skill-improve status` shows
-  7-day loop spend and the staged-draft count. Dial back by raising `transcript_k` cost via a bigger
-  `model` only if needed, or disable via `enabled = false`.
+| Key / env | Default | Effect |
+|---|---|---|
+| `enabled` / `SKILL_CURATOR_ENABLED` | `true` | master switch for the skill-review hook + surfacing |
+| `model` / `SKILL_CURATOR_MODEL` | `haiku` | reviewer model (`claude -p --model`) |
+| `curator_model` / `SKILL_CURATOR_CURATOR_MODEL` | (`= model`) | curator model |
+| `max_turns` / `SKILL_CURATOR_MAX_TURNS` | `2` | `claude -p --max-turns` for both calls |
+| `transcript_k` / `SKILL_CURATOR_TRANSCRIPT_K` | `40` | last-K turns fed to the reviewer (smaller = cheaper) |
+| `auto_promote` / `SKILL_CURATOR_AUTO_PROMOTE` | `false` | enable `skill-review auto` (`references/` add to an existing umbrella only) |
+| `signal_gate` / `SKILL_CURATOR_SIGNAL_GATE` | `true` | skip the model call for a summary with zero signal markers (`skip-no-signal` in ledger; ADR-0010) |
+| `signal_markers` / `SKILL_CURATOR_SIGNAL_MARKERS` | (built-in regex) | override the marker pattern the gate matches on |
+| `SKILL_CURATOR_STATE_DIR` | `~/.claude/skill-curator` | ledger + lock + config + reports |
+| `SKILL_CURATOR_PROPOSALS_DIR` | `config data path state skill-proposals` | the staging gate |
+| `SKILL_CURATOR_SKILLS_DIR` | `~/.claude/skills` | the live library + `_archive/` |
+| `SKILL_CURATOR_MEMORY_LEDGER` | (unset; required) | the harvest ledger the surface line counts |
+| `SKILL_CURATOR_SETTINGS` | `~/.claude/settings.json` | install/uninstall target (point elsewhere for a dry run) |
+| `SKILL_CURATOR_REVIEWER_CMD` / `SKILL_CURATOR_CURATOR_CMD` | (unset) | test seam: replace the `claude -p` call with a mock |
 
-- `auto_promote` (default OFF): closer Hermes parity; auto-passes only the lowest-risk class (a
-  `references/` add to an existing umbrella) via `skill-review auto`. Everything else stays manual.
-- `signal_gate` (default ON; set `false` to opt out): a deterministic pre-gate that skips the reviewer model call for a
-  session summary with zero signal markers, preserving quota. Broad, keep-biased pattern
-  (overridable via `signal_markers`); skips are ledgered as `skip-no-signal` for audit. See ADR-0010.
+Every reviewer run appends `total_cost_usd` to `ledger.jsonl`. The reviewer always runs `--allowedTools ""` (no model filesystem write); that is not configurable by design.
 
 ## Test
 

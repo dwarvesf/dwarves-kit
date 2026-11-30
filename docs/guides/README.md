@@ -7,6 +7,7 @@ Task guides for people who use the kit on their repos. Each one answers "what do
 | Guide | Read it when |
 |---|---|
 | [adopt.md](adopt.md) | you installed the kit and want a repo to use it |
+| [runtimes.md](runtimes.md) | you want to wire hooks and skills in Claude Code, Antigravity (`agy`), Codex, or Devin |
 | [spine.md](spine.md) | you want the map: what comes after what, and how a change is sized into a lane |
 
 ## Do the work

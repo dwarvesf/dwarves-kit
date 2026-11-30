@@ -149,6 +149,7 @@ assert_eq "architecture.md inventory table rows == live file count ($ARCH_TABLE_
 # every addition and cost more to maintain than they informed; the operator retired them).
 # Completeness is still pinned below by the ROW checks, live tree vs table rows, both sides
 # computed, no hand-maintained number anywhere.
+# shellcheck disable=SC2034  # retained hook-count helper in meta suite
 HOOK_COUNT=$(ls "$KIT_DIR/hooks/"*.sh 2>/dev/null | wc -l | tr -d ' ')
 
 # SG-10 (harness-loop): the roster inventories stay pinned to live counts , the agents table sat
@@ -183,10 +184,10 @@ assert_eq "docs/reference/hooks.md names every hook file (missing:${HOOKS_MISSIN
 assert_eq "architecture.md carries no headline roster tally" "0" \
   "$(grep -cE '^Total: [0-9]+ commands' "$KIT_DIR/docs/reference/architecture.md" | tr -d ' ')"
 
-# The lifecycle reference five-stage table (moved out of the README) covers every module the registry assigns a
+# The five-stage table (folded into docs/reference/workflow-paths.md) covers every module the registry assigns a
 # stage (ADR-0034 decision 3 rendered without omissions; the two tables share one truth). "leg"
 # renamed to "stage" by the 2026-07-18 amendment (ID-292).
-FIVE_LEG_BLOCK=$(sed -n '/^## The five stages/,/^## /p' "$KIT_DIR/docs/reference/lifecycle.md")
+FIVE_LEG_BLOCK=$(sed -n '/^## The five stages/,/^## /p' "$KIT_DIR/docs/reference/workflow-paths.md")
 REGISTRY_MODULES=$(sed -n '/^## Module stages/,/^## /p' "$KIT_DIR/lib/config/module-registry.md" \
   | grep '^| ' | grep -v '^| Module\|^|---' | awk -F'|' '{gsub(/ /,"",$2); print $2}')
 TOTAL=$((TOTAL + 1))

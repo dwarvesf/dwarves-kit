@@ -126,7 +126,7 @@ All notable changes to dwarves-kit are documented here.
 
 ## [2.3.0] - 2026-10-09
 
-Release note: [docs/releases/2.3.0.md](docs/releases/2.3.0.md).
+Upgrade: no migration; re-run `install.sh` to pick up the new hooks and verbs. Release artifacts and screenshots belong on the GitHub Release; `CHANGELOG.md` is the single in-repo release record.
 
 ### Highlights
 
