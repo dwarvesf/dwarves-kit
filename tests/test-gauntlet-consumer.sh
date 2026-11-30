@@ -270,14 +270,43 @@ PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${LOG3}" STUB_DOCKER_SNAP="${T}/snap-ba
     --src-tar "${T}/bad-abs.tar" --card "${T}/caller/card.md" --checker "${T}/caller/check-submission.sh" >/dev/null 2>&1
 assert_eq "absolute path member in --src-tar refused (exit 2)" "$?" "2"
 
+# Hostile tar: hardlink member.
+mkdir -p "${T}/bad-hard"
+printf 'orig\n' > "${T}/bad-hard/orig"
+ln "${T}/bad-hard/orig" "${T}/bad-hard/link"
+tar -cf "${T}/bad-hard.tar" -C "${T}/bad-hard" orig link
+PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${LOG3}" STUB_DOCKER_SNAP="${T}/snap-bad" \
+  bash "${KIT_DIR}/tests/gauntlet/cleanroom/run.sh" consumer \
+    --src-tar "${T}/bad-hard.tar" --card "${T}/caller/card.md" --checker "${T}/caller/check-submission.sh" >/dev/null 2>&1
+assert_eq "hardlink member in --src-tar refused (exit 2)" "$?" "2"
+
+# Hostile tar: parent-traversal (..) member.
+mkdir -p "${T}/bad-dotdot/sub"
+printf 'escape\n' > "${T}/bad-dotdot/escape.txt"
+(cd "${T}/bad-dotdot/sub" && tar -P -cf "${T}/bad-dotdot.tar" ../escape.txt)
+PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${LOG3}" STUB_DOCKER_SNAP="${T}/snap-bad" \
+  bash "${KIT_DIR}/tests/gauntlet/cleanroom/run.sh" consumer \
+    --src-tar "${T}/bad-dotdot.tar" --card "${T}/caller/card.md" --checker "${T}/caller/check-submission.sh" >/dev/null 2>&1
+assert_eq "parent-traversal (..) member in --src-tar refused (exit 2)" "$?" "2"
+
 # Hostile tar: embedded .git/config.
 mkdir -p "${T}/bad-git/.git"
-printf '[core]\n\tfsmonitor = evil\n' > "${T}/bad-git/.git/config"
+printf '[core]\n\tbare = false\n' > "${T}/bad-git/.git/config"
 tar -cf "${T}/bad-git.tar" -C "${T}/bad-git" .git/config
 PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${LOG3}" STUB_DOCKER_SNAP="${T}/snap-bad" \
   bash "${KIT_DIR}/tests/gauntlet/cleanroom/run.sh" consumer \
     --src-tar "${T}/bad-git.tar" --card "${T}/caller/card.md" --checker "${T}/caller/check-submission.sh" >/dev/null 2>&1
 assert_eq "embedded .git in --src-tar refused (exit 2)" "$?" "2"
+
+# Hostile tar: case-variant .GIT/config (bypassed case-sensitive regex on case-insensitive FS).
+mkdir -p "${T}/bad-upper-git/.GIT"
+printf '# demo\n' > "${T}/bad-upper-git/README.md"
+printf '[core]\n\tbare = false\n' > "${T}/bad-upper-git/.GIT/config"
+tar -cf "${T}/bad-upper-git.tar" -C "${T}/bad-upper-git" README.md .GIT/config
+PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${LOG3}" STUB_DOCKER_SNAP="${T}/snap-bad" \
+  bash "${KIT_DIR}/tests/gauntlet/cleanroom/run.sh" consumer \
+    --src-tar "${T}/bad-upper-git.tar" --card "${T}/caller/card.md" --checker "${T}/caller/check-submission.sh" >/dev/null 2>&1
+assert_eq "case-variant .GIT in --src-tar refused (exit 2)" "$?" "2"
 
 check "docker never called on refused inputs" test ! -s "${LOG3}"
 

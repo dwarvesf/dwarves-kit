@@ -1,6 +1,6 @@
 # Verification: gauntlet-consumer
 
-Adds the `consumer` persona and `--prereq <script.sh>` variant-image hook to `tests/gauntlet/cleanroom/run.sh`, with hermetic stub-docker tests in `tests/test-gauntlet-consumer.sh` and updated docs in `tests/gauntlet/README.md` and `docs/guides/gauntlet.md`. Zero real containers were started (docker is on hold on this host; every check uses a stub `docker` on `PATH`).
+Adds the `consumer` persona and `--prereq <script.sh>` variant-image hook to `tests/gauntlet/cleanroom/run.sh`, hardens consumer tarball `.git` refusal against case-variant members (case-insensitive `tolower($0)` pre-check plus post-extract `[ -e "${REPO}/.git" ]` guard and `core.fsmonitor=false` on seed `git add`), adds hermetic stub-docker tests in `tests/test-gauntlet-consumer.sh`, and updates `tests/gauntlet/README.md` and `docs/guides/gauntlet.md`. Zero real containers were started (docker is on hold on this host; every check uses a stub `docker` on `PATH`).
 
 ## Prerequisite hook choice
 
@@ -51,14 +51,17 @@ Output:
 == 3. consumer validation and tar-safety refusals ==
   PASS  symlink member in --src-tar refused (exit 2)
   PASS  absolute path member in --src-tar refused (exit 2)
+  PASS  hardlink member in --src-tar refused (exit 2)
+  PASS  parent-traversal (..) member in --src-tar refused (exit 2)
   PASS  embedded .git in --src-tar refused (exit 2)
+  PASS  case-variant .GIT in --src-tar refused (exit 2)
   PASS  docker never called on refused inputs
 == 4. user and contributor personas: rule-7 intact and byte-identical commands ==
   PASS  user doorway docker commands byte-identical before/after
   PASS  user J4 docker commands byte-identical before/after
   PASS  contributor docker commands byte-identical before/after
   PASS  negative control: mutated user docker command is caught
-== 56 passed, 0 failed ==
+== 59 passed, 0 failed ==
 Verdict: PASS
 ```
 
@@ -73,18 +76,6 @@ Verdict: PASS
 ```
 
 ```text
-Command: bash tests/run-all.sh --changed --time
-Exit: 0
-Output:
-test-gauntlet-consumer                         ok (24s)
-test-no-personal-paths                         ok (1s)
-test-no-scattered-ids                          ok (1s)
-test-registry-freshness-guard                  ok (18s)
-run-all: all 20 suites passed, 0 skipped for missing tooling
-Verdict: PASS
-```
-
-```text
 Command: bash lib/registry/feature-registry.sh check
 Exit: 0
 Output:
@@ -94,7 +85,31 @@ Verdict: PASS
 
 ## NEGATIVE CONTROL
 
-Deliberately added `-e DRIFT_CANARY=1` to the `docker run` invocation in `tests/gauntlet/cleanroom/run.sh`, ran `bash tests/test-gauntlet-consumer.sh`, then removed the flag and confirmed restoration.
+### 1. Case-variant `.GIT/config` tar bypass (red before fix, green after)
+
+Tested in a scratch copy outside the repo using a harmless `.GIT/config` (`[core] bare = false`, no fsmonitor payload) plus hardlink and `..` archives. Before the fix, `.GIT/config` bypassed the case-sensitive `.git` check and staged the room (`rc=0`, `docker_calls=2`), while hardlink and `..` were already refused (`rc=2`, `docker_calls=0`). After applying both layers (`tolower($0)` in the pre-extract awk check and `[ -e "${REPO}/.git" ]` after `tar -x`), both layers refuse `.GIT/config` with `rc=2` and `docker_calls=0`.
+
+```text
+Command: stub-docker harness against scratch copy of pre-fix run.sh (.GIT/config, hardlink, ..)
+Exit: 0 (harness completed; upper-git case RED because run.sh exited 0 instead of 2)
+Output:
+case=upper-git rc=0 docker_calls=2 msg=Room ready. The probe's instruction is: read /work/CARD.md and follow the repository's own docs.
+case=hard rc=2 docker_calls=0 msg=run.sh: refusing <TMP>/bad-hard.tar: it contains a link/special file, an absolute/.. member, or .git
+case=dd rc=2 docker_calls=0 msg=run.sh: refusing <TMP>/bad-dd.tar: it contains a link/special file, an absolute/.. member, or .git
+
+Command: stub-docker harness against fixed run.sh (both layers) and scratch copy with tolower removed (post-extract layer only)
+Exit: 0 (all cases refused with rc=2, docker_calls=0)
+Output:
+case=upper-git rc=2 docker_calls=0 msg=run.sh: refusing <TMP>/bad-upper-git.tar: it contains a link/special file, an absolute/.. member, or .git
+case=hard rc=2 docker_calls=0 msg=run.sh: refusing <TMP>/bad-hard.tar: it contains a link/special file, an absolute/.. member, or .git
+case=dd rc=2 docker_calls=0 msg=run.sh: refusing <TMP>/bad-dd.tar: it contains a link/special file, an absolute/.. member, or .git
+case=upper-git-post-only rc=2 docker_calls=0 msg=run.sh: refusing <TMP>/bad-upper-git.tar: it unpacked a .git entry
+Verdict: PASS
+```
+
+### 2. User and contributor byte-identical parity control
+
+Deliberately added `-e DRIFT_CANARY=1` to `docker run` in `tests/gauntlet/cleanroom/run.sh`, ran `bash tests/test-gauntlet-consumer.sh`, then removed the flag and confirmed restoration.
 
 ```text
 Command: bash tests/test-gauntlet-consumer.sh   (with -e DRIFT_CANARY=1 planted in run.sh)
@@ -105,14 +120,14 @@ Output:
   FAIL  contributor docker commands byte-identical before/after
 == 53 passed, 3 failed ==
 
-Command: bash tests/test-gauntlet-consumer.sh   (mutation reverted)
+Command: bash tests/test-gauntlet-consumer.sh   (mutation reverted + B1 fix)
 Exit: 0
 Output:
   PASS  user doorway docker commands byte-identical before/after
   PASS  user J4 docker commands byte-identical before/after
   PASS  contributor docker commands byte-identical before/after
   PASS  negative control: mutated user docker command is caught
-== 56 passed, 0 failed ==
+== 59 passed, 0 failed ==
 Verdict: PASS
 ```
 

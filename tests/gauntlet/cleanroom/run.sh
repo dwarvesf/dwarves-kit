@@ -325,19 +325,23 @@ EOF
       exit 2
     fi
     if tar -tvf "${CONSUMER_SRC_TAR}" | awk '$1 ~ /^[lhbcp]/ {found=1} END{exit !found}' \
-       || tar -tf "${CONSUMER_SRC_TAR}" | awk '$0 ~ /(^|\/)\.\.(\/|$)/ || $0 ~ /^\// || $0 ~ /(^|\/)\.git(\/|$)/ {found=1} END{exit !found}'; then
+       || tar -tf "${CONSUMER_SRC_TAR}" | awk '$0 ~ /(^|\/)\.\.(\/|$)/ || $0 ~ /^\// || tolower($0) ~ /(^|\/)\.git(\/|$)/ {found=1} END{exit !found}'; then
       echo "run.sh: refusing ${CONSUMER_SRC_TAR}: it contains a link/special file, an absolute/.. member, or .git" >&2
       exit 2
     fi
     REPO="${STAGE}/work/repo"
     mkdir -p "${REPO}"
     tar -x --no-same-owner --no-same-permissions -f "${CONSUMER_SRC_TAR}" -C "${REPO}"
+    if [ -e "${REPO}/.git" ]; then
+      echo "run.sh: refusing ${CONSUMER_SRC_TAR}: it unpacked a .git entry" >&2
+      exit 2
+    fi
     if [ -z "$(ls -A "${REPO}")" ]; then
       echo "run.sh: refusing ${CONSUMER_SRC_TAR}: archive unpacked zero files" >&2
       exit 2
     fi
     git -c init.defaultBranch=main -C "${REPO}" init -q
-    git -C "${REPO}" add -f -A
+    git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "${REPO}" add -f -A
     git -c user.name="Gauntlet Seed" -c user.email=seed@gauntlet.local \
         -c commit.gpgsign=false -c core.hooksPath=/dev/null \
         -C "${REPO}" commit -qm "chore: consumer repo seed"
