@@ -48,9 +48,9 @@ if [ "${1:-}" = --runtime ]; then
     _emit_deny "devkit: ${GNAME:-entry} failed closed (exit $rc)"
   }
 
-  case "$RT" in codex|agy|devin) ;; *) IS_NOTE=0; _fail_closed 2 ;; esac
+  case "$RT" in codex|agy|devin) ;; *) _fail_closed 2 ;; esac
   [ "$EV_FLAG" = --event ] && [ "$ARGC" -eq 5 ] && [ -n "$GUARD" ] || { IS_NOTE=0; _fail_closed 2; }
-  case "$EV" in PreToolUse|Stop) ;; *) IS_NOTE=0; _fail_closed 2 ;; esac
+  case "$EV" in PreToolUse|Stop) ;; *) _fail_closed 2 ;; esac
   command -v jq >/dev/null 2>&1 || _fail_closed 127
 
   case "$0" in */*) _sd="${0%/*}" ;; *) _sd="." ;; esac
@@ -86,8 +86,6 @@ if [ "${1:-}" = --runtime ]; then
         kill -0 "$gpid" 2>/dev/null || exit 0
         t=$((t - 1))
       done
-      pkill -TERM -P "$gpid" 2>/dev/null || true; kill -TERM "$gpid" 2>/dev/null || true
-      sleep 1
       pkill -KILL -P "$gpid" 2>/dev/null || true; kill -KILL "$gpid" 2>/dev/null || true
     ) </dev/null >/dev/null 2>&1 &
     wpid=$!

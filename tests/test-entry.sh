@@ -104,11 +104,7 @@ check_matrix() { # $1=cmd $2=guard $3=expected
   [ "$cv" = "$3" ] && ok "claude oracle [$2] $1 -> $cv" || no "claude oracle [$2] $1 want $3 got $cv (rc=$RC)"
   for rt in codex agy devin; do
     p="$(fill "${rt}-PreToolUse-shell.json" "$1")"
-    if [ "$rt" = devin ]; then
-      DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$KIT/hooks/$2.sh" "$p"
-    else
-      run_rt "$rt" PreToolUse "$KIT/hooks/$2.sh" "$p"
-    fi
+    DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$KIT/hooks/$2.sh" "$p"
     rv="$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")"
     [ "$rv" = "$cv" ] && ok "$rt [$2] $1 -> $rv (matches claude)" || no "$rt [$2] $1 want $cv got $rv (rc=$RC out=$OUT err=$ERR)"
   done
@@ -127,11 +123,7 @@ run_claude "$KIT/hooks/secrets-guard.sh" "$(fill claude-PreToolUse-shell.json 'c
 for cmd in 'cat .env' 'cp .env /tmp/x'; do
   for rt in codex agy devin; do
     p="$(fill "${rt}-PreToolUse-shell.json" "$cmd")"
-    if [ "$rt" = devin ]; then
-      DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$KIT/hooks/secrets-guard.sh" "$p"
-    else
-      run_rt "$rt" PreToolUse "$KIT/hooks/secrets-guard.sh" "$p"
-    fi
+    DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$KIT/hooks/secrets-guard.sh" "$p"
     rv="$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")"
     [ "$rv" = deny ] && ok "$rt secrets fan-out ($cmd) -> deny" || no "$rt secrets fan-out ($cmd) got $rv"
   done
@@ -165,7 +157,7 @@ OUT=""; ERR=""; RC=0
 (cd "$KIT" && printf '%s' "$(fill codex-PreToolUse-shell.json 'ls')" | KIT_PROJECT_ROOT="$T/modproj" bash "$MK/hooks/anchor-root.sh" --runtime codex --event PreToolUse "$MK/hooks/board-row-gate.sh") >"$T/out" 2>"$T/err" || RC=$?
 [ "$RC" -eq 2 ] && ok "module gate negative control (board=true -> deny)" || no "module gate negative control got rc=$RC"
 
-echo "=== 5. Crash, timeout, note fail-open, missing jq ==="
+echo "=== 5. Crash, timeout, note fail-open, bad CLI/stdin, missing jq ==="
 FAKE="$T/fake"; mkdir -p "$FAKE"
 printf '#!/bin/bash\nexit 1\n' > "$FAKE/safety-gate.sh"
 printf '#!/bin/bash\nsleep 60\n' > "$FAKE/commit-format.sh"
@@ -175,14 +167,29 @@ for rt in codex agy devin; do
   DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$FAKE/safety-gate.sh" "$p"
   [ "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")" = deny ] && ok "$rt crash exit 1 -> deny" || no "$rt crash exit 1 got rc=$RC out=$OUT err=$ERR"
   DEVKIT_ENTRY_TIMEOUT=2 DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$FAKE/commit-format.sh" "$p"
-  [ "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")" = deny ] && ok "$rt watchdog timeout -> deny" || no "$rt watchdog timeout got rc=$RC out=$OUT err=$ERR"
+  case "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR"):$OUT$ERR" in
+    deny:*"exit 137"*) ok "$rt watchdog timeout -> deny (SIGKILL 137)" ;;
+    *) no "$rt watchdog timeout want deny+137 got rc=$RC out=$OUT err=$ERR" ;;
+  esac
   rm -f "$T/note-ran"
   DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$FAKE/spec-drift-guard.sh" "$p"
-  if [ "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")" = allow ] && [ -f "$T/note-ran" ]; then
-    ok "$rt note guard exit 1 -> allow (and ran)"
-  else
-    no "$rt note guard exit 1 got rc=$RC out=$OUT ran=$([ -f "$T/note-ran" ] && echo yes || echo no)"
-  fi
+  [ "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")" = allow ] && [ -f "$T/note-ran" ] && ok "$rt note guard exit 1 -> allow (and ran)" || no "$rt note guard exit 1 got rc=$RC out=$OUT"
+  run_rt "$rt" PostToolUse "$FAKE/spec-drift-guard.sh" "$p"
+  [ "$RC" -eq 0 ] && [ -z "$OUT" ] && ok "$rt unknown event + note guard -> allow" || no "$rt unknown event + note guard got rc=$RC out=$OUT err=$ERR"
+  run_rt "$rt" PostToolUse "$FAKE/safety-gate.sh" "$p"
+  [ "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")" = deny ] && ok "$rt unknown event + deny guard -> deny" || no "$rt unknown event + deny guard got rc=$RC out=$OUT err=$ERR"
+  for bad in 'not json' '[1]' ''; do
+    DEVIN_PROJECT_DIR="$REPO" run_rt "$rt" PreToolUse "$KIT/hooks/safety-gate.sh" "$bad"
+    [ "$(verdict_for "$rt" PreToolUse "$RC" "$OUT" "$ERR")" = deny ] && ok "$rt bad stdin (${bad:-empty}) -> deny" || no "$rt bad stdin (${bad:-empty}) got rc=$RC out=$OUT err=$ERR"
+  done
+done
+run_rt cursor PreToolUse "$FAKE/spec-drift-guard.sh" '{}'
+[ "$RC" -eq 0 ] && [ -z "$OUT" ] && ok "unknown runtime cursor + note guard -> allow" || no "cursor note guard got rc=$RC out=$OUT err=$ERR"
+run_rt cursor PreToolUse "$FAKE/safety-gate.sh" '{}'
+[ "$RC" -eq 2 ] && [ -n "$ERR" ] && ok "unknown runtime cursor + deny guard -> deny" || no "cursor deny guard got rc=$RC out=$OUT err=$ERR"
+for bad in 'not json' '[1]' ''; do
+  run_rt codex PreToolUse "$FAKE/spec-drift-guard.sh" "$bad"
+  [ "$RC" -eq 0 ] && [ -z "$OUT" ] && ok "codex note guard bad stdin (${bad:-empty}) -> allow" || no "codex note guard bad stdin (${bad:-empty}) got rc=$RC out=$OUT err=$ERR"
 done
 
 # Missing jq (F2): PATH without jq.
