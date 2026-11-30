@@ -1,4 +1,4 @@
-"""Offline self-check for tui.py: state machine + renderers, no timing, no TTY."""
+"""Offline self-check for events.py: state machine + ledger adapters, no timing, no TTY."""
 import sys
 from pathlib import Path
 

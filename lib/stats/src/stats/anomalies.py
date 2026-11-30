@@ -395,8 +395,8 @@ def _detect_serial_when_parallel(th: dict) -> Anomaly | None:
     DELIBERATELY anchored on `git_fixes.ts`, NEVER `kit_runs.first_ts/last_ts` (the HANDOFF
     windowing lesson, reconfirmed this sub-goal: `kit_runs` returns 0 rows in this local
     environment -- the `kit_runs` adapter's own subprocess into the installed
-    `lane-telemetry.sh` returns nothing here, a pre-existing, out-of-scope issue per
-    `_meta/megagoals/harness-observatory/DECISIONS.md` -- and `kit_gates.start_ts/end_ts` is
+    `lane-telemetry.sh` returns nothing here, a pre-existing, out-of-scope issue --
+    and `kit_gates.start_ts/end_ts` is
     100% NULL on the real corpus). This
     also means the bridge draws its rid universe from EVERY `kit_gates` rid (no `gate='ship'`
     filter -- `kit_gates` carries no per-run "did this ship" column to filter on for this
