@@ -198,7 +198,7 @@ def debt_metrics(debt):
             "paydowns": len(paydowns)}
 
 
-def collect_sessions(tdir, max_files=25):
+def collect_sessions(tdir, max_files=25, repos=None):
     """COUNTS ONLY from Claude Code transcripts: tool names, models, timing.
     Message content is never read into the output (privacy rule in the design
     doc); a transcript contributes only aggregates."""
@@ -207,13 +207,15 @@ def collect_sessions(tdir, max_files=25):
         return []
     files = sorted(root.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
     sessions = []
-    for f in files[:max_files]:
+    for f in (files[:max_files] if repos is None else files):
+        if len(sessions) >= max_files: break
         tools, models, tiers, versions = Counter(), Counter(), Counter(), Counter()
         tok = Counter()          # token totals by kind, whole session
         per_model = {}           # model -> token Counter, for per-model costing
         side = Counter()         # main-thread vs subagent (isSidechain) message split
         branches = Counter()
-        t0 = t1 = cwd = None
+        t0 = t1 = None
+        cwds = []
         try:
             with f.open() as fh:
                 for line in fh:
@@ -226,8 +228,7 @@ def collect_sessions(tdir, max_files=25):
                     ts = d.get("timestamp")
                     if isinstance(ts, str):
                         t0, t1 = t0 or ts, ts
-                    if not cwd and isinstance(d.get("cwd"), str) and d["cwd"].strip():
-                        cwd = d["cwd"]
+                    if "cwd" in d and d["cwd"] not in cwds: cwds.append(d["cwd"])
                     if d.get("gitBranch"):
                         branches[d["gitBranch"]] += 1
                     msg = d.get("message") or {}
@@ -257,6 +258,7 @@ def collect_sessions(tdir, max_files=25):
             continue
         if not tools and not tok:
             continue
+        if repos is not None and not _in_team_repos(cwds, repos): continue
         mins = 0
         try:
             if t0 and t1:
@@ -266,7 +268,8 @@ def collect_sessions(tdir, max_files=25):
             pass
         cost = sum(model_cost(m, c) for m, c in per_model.items())
         sessions.append({
-            "session": f.stem[:8], "project": "-".join(f.parent.name.split("-")[-2:]), "cwd": cwd,
+            "session": f.stem[:8], "project": "-".join(f.parent.name.split("-")[-2:]),
+            "cwd": cwds[0] if cwds else None, "cwds": cwds,
             "models": models, "tools": tools, "mins": round(mins),
             "day": (t1 or "")[:10], "tok": tok, "per_model": per_model, "cost": cost,
             "tiers": tiers, "versions": versions, "side": side, "branches": branches,
@@ -2035,11 +2038,12 @@ def observe_config(key, cli_value=None):
     push_url names the host that receives FORGE_ADMIN_TOKEN, so it skips the
     project file (it rides inside an untrusted PR) and reads the operator
     kit.toml, then the kit root, like kit_config_get_root."""
-    if cli_value:
+    if cli_value or (key == "repos" and cli_value is not None):
         return cli_value
     try:
         import tomllib
     except ImportError:
+        if key == "repos": raise ValueError("no TOML reader for observe.repos")
         return None
     kit_root = Path(__file__).resolve().parents[2] / "kit.toml"
     if key == "push_url":
@@ -2049,38 +2053,43 @@ def observe_config(key, cli_value=None):
     else:
         sources = (Path.cwd() / ".kit.toml", kit_root)
     for p in sources:
+        if not os.path.lexists(p): continue
         try:
-            v = tomllib.loads(p.read_text()).get("observe", {}).get(key)
-            if v:
-                return v
+            obs = tomllib.loads(p.read_text()).get("observe", {})
+            if not isinstance(obs, dict): raise ValueError("invalid [observe]")
+            if key in obs and (key == "repos" or obs[key]):
+                return None if (key == "repos" and p == kit_root and obs[key] == "") else obs[key]
         except (OSError, ValueError):
+            if key == "repos": raise ValueError(f"cannot read or parse {p}")
             continue
     return None
 
 
-def _repo_from_cwd(cwd):
-    """Exact repo name from session cwd; linked worktrees map back to their repo."""
-    if not isinstance(cwd, str) or not cwd.strip():
-        return None
-    parts = [p for p in os.path.normpath(cwd.replace("\\", "/")).split("/") if p and p not in (".", "..")]
-    for i in range(len(parts) - 2):
-        if parts[i] == ".claude" and parts[i + 1] == "worktrees":
-            return parts[i - 1] if i > 0 else None
-    return parts[-1] if parts else None
+def _in_team_repos(raw, repos):
+    normed = []
+    for p in (raw if isinstance(raw, (list, tuple)) else ()):
+        if not isinstance(p, str) or not p.strip(): return False
+        parts = (("/",) if (n := os.path.normpath(p.replace("\\", "/"))).startswith("/") else ()) + tuple(x for x in n.split("/") if x)
+        if not parts or ".." in parts or parts in (("/",), (".",)): return False
+        normed.append(parts)
+    return bool(normed) and any(
+        r and r[-1] in repos and all(q[:len(r)] == r for q in normed) for p in normed
+        for r in (next((p[:i] if i > 0 and p[i - 1] != "/" else None for i in range(len(p) - 2) if p[i:i + 2] == (".claude", "worktrees")), p),))
 
 
 def scope_filter(runs, events, sessions, repos_csv):
     """TEAM scope: keep only the named repos' runs (ledger repo=) and sessions
-    (exact repo name from cwd). Personal mode = no filter, the whole host.
-    The filter runs BEFORE any metric, so a team push can never
+    (transcript project dir contains the name). Personal mode = no filter, the
+    whole host. The filter runs BEFORE any metric, so a team push can never
     leak another project's numbers, not even in an aggregate."""
-    repos = [r.strip() for r in (repos_csv or "").split(",") if r.strip()]
-    if not repos:
+    if repos_csv is None:
         return runs, events, sessions, {"mode": "personal"}
+    repos = isinstance(repos_csv, str) and [r.strip() for r in repos_csv.split(",") if r.strip()]
+    if not repos: raise ValueError("observe.repos must name at least one repository")
     runs = [r for r in runs if r["meta"].get("repo") in repos]
     keep = {r["rid"] for r in runs}
     events = [e for e in events if e["rid"] in keep]
-    sessions = [s for s in sessions if _repo_from_cwd(s.get("cwd")) in repos]
+    sessions = [s for s in sessions if _in_team_repos(s["cwds"] if "cwds" in s else ([s["cwd"]] if "cwd" in s else []), repos)]
     return runs, events, sessions, {"mode": "team", "repos": repos}
 
 
@@ -2808,6 +2817,7 @@ def main():
     s.add_argument("--transcripts-dir", default=str(Path.home() / ".claude/projects"))
     s.add_argument("--max-transcripts", type=int, default=25)
     s.add_argument("--window-days", type=int, default=30)
+    s.add_argument("--repos", default=None, metavar="A,B")
     s.set_defaults(format="json")
     al = sub.add_parser("allocation", help="pool -> member -> feature report + plan")
     al.add_argument("--period", choices=("week", "month"), default="week")
@@ -2945,20 +2955,19 @@ def main():
                 print(f"  {d['ts'].date()} [{d['significance']}] {d['reason'][:120]}")
         return
 
+    try:
+        team = scope_filter([], [], [], repos_raw := observe_config("repos", getattr(a, "repos", None)))[3].get("repos")
+    except ValueError as e:
+        print(str(e).splitlines()[0], file=sys.stderr); sys.exit(2)
     runs = collect_runs(a.log_dir)
     events = collect_events(a.log_dir)
-    sessions = collect_sessions(a.transcripts_dir, a.max_transcripts)
+    sessions = collect_sessions(a.transcripts_dir, a.max_transcripts, team)
     runs, events, sessions, scope = scope_filter(
-        runs, events, sessions, observe_config("repos", getattr(a, "repos", None)))
-    bench_rows = collect_bench()
-    debt = collect_debt(a.log_dir)
-    if scope["mode"] == "team":
-        keep = {r["rid"] for r in runs}
-        debt = [d for d in debt if d["rid"] in keep]
-        bench_rows = [b for b in bench_rows if b.get("repo") in scope["repos"]]
+        runs, events, sessions, repos_raw)
+    bench_rows = [b for b in collect_bench() if not team or b.get("repo") in team]
     metrics = fleet_metrics(runs, events, a.window_days)
     money = money_metrics(sessions, a.window_days, getattr(a, "monthly_budget", None))
-    dm = debt_metrics(debt)
+    dm = debt_metrics([d for d in collect_debt(a.log_dir) if not team or d["rid"] in {r["rid"] for r in runs}])
     rules = (json.loads(Path(a.alerts).read_text())
              if getattr(a, "alerts", None) else DEFAULT_ALERTS)
     alerts = eval_alerts({**metrics, **{f"cost_{k}": v for k, v in
@@ -2987,7 +2996,7 @@ def main():
               else DEFAULT_TOOL_POLICY)
     payload = render_sections(runs, events, sessions, bench_rows, metrics, alerts, money,
                               debt=dm, config=collect_config(), policy=policy,
-                              runtimes=collect_runtimes(),
+                              runtimes=None if team else collect_runtimes(),
                               alloc=allocation_metrics(sessions, a.period, a.monthly_budget))
     payload["scope"] = scope
     body = json.dumps(payload)
