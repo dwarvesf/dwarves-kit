@@ -1,0 +1,20 @@
+{
+  "artifactDirectoryPath": "{{HOME}}/artifacts",
+  "conversationId": "{{SESSION}}",
+  "cwd": "{{REPO}}",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "{{PROMPT}}",
+  "modelName": "model",
+  "stepIdx": 3,
+  "toolCall": {
+    "args": {
+      "Path": "{{PATH}}"
+    },
+    "id": "{{CALL_ID}}",
+    "name": "read_file"
+  },
+  "transcriptPath": "{{HOME}}/transcript.jsonl",
+  "workspacePaths": [
+    "{{REPO}}"
+  ]
+}
