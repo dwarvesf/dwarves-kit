@@ -2,7 +2,7 @@
 description: "Adopt the current (or a target) repo into the dwarves-kit operate-contract: write a small AGENTS.md pointer (never over a repo's own file) + a CLAUDE.md loader + a WORKFLOW pointer + the proof marker, idempotently, and wire the lane/loop-type/proof classifiers so the ship-gate engages."
 ---
 
-You are adopting a repo into the dwarves-kit operating layer. This installs the operate-contract
+You are adopting a repo into the devkit operating layer. This installs the operate-contract
 so that, from now on, an agent working in that repo classifies the work and picks a lane before
 coding, and the ship-gate engages on push.
 

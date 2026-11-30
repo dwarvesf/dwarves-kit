@@ -1,6 +1,6 @@
 # MANUAL
 
-Operator reference for dwarves-kit: every command and agent, a pointer to the hook inventory (`docs/reference/hooks.md`), plus how to drive the kit from natural language and how to recover when it misbehaves. For the WHY behind any choice, see `docs/reference/PHILOSOPHY.md`. For component fit and the SDLC state machine, see `docs/reference/architecture.md`. For the end-to-end workflow contract (phases, risk-tier lanes, gates, flow/loop diagrams), see `WORKFLOW.md`. The install layers, the lifecycle, the five stages, the skills roster, the directory layout and the test and CI notes are reference pages; the last section lists them.
+Operator reference for devkit: every command and agent, a pointer to the hook inventory (`docs/reference/hooks.md`), plus how to drive the kit from natural language and how to recover when it misbehaves. For the WHY behind any choice, see `docs/reference/PHILOSOPHY.md`. For component fit and the SDLC state machine, see `docs/reference/architecture.md`. For the end-to-end workflow contract (phases, risk-tier lanes, gates, flow/loop diagrams), see `WORKFLOW.md`. The install layers, the lifecycle, the five stages, the skills roster, the directory layout and the test and CI notes are reference pages; the last section lists them.
 
 Same loop, told as a story: an interview turns your ask into a blueprint, a crew builds it, a
 logbook records the run, an inspector stamps every doorway, and a debrief writes up the lesson

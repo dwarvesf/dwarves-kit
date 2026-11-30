@@ -2,7 +2,7 @@
 description: "Run a self-assessment of the kit against its own philosophy. Checks file count, hook performance, source citations, and structural health."
 ---
 
-You are running a health check on the dwarves-kit installation. This command evaluates the kit against its own design principles from PHILOSOPHY.md.
+You are running a health check on the devkit installation. This command evaluates the kit against its own design principles from PHILOSOPHY.md.
 
 ## Process
 

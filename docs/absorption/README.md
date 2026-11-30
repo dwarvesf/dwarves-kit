@@ -1,6 +1,6 @@
 # Absorption: the recurring upstream-absorption ritual
 
-> Maintainer-facing. The repeatable procedure for keeping dwarves-kit synthesized from the best upstream patterns without drifting. Operationalizes PHILOSOPHY section 5 (Evolution strategy) into a ritual with a cadence, a gate, and a proposal artifact. Spec: SPEC-004. The internal ops-toolkit lane is SPEC-007 (parked).
+> Maintainer-facing. The repeatable procedure for keeping devkit synthesized from the best upstream patterns without drifting. Operationalizes PHILOSOPHY section 5 (Evolution strategy) into a ritual with a cadence, a gate, and a proposal artifact. Spec: SPEC-004. The internal ops-toolkit lane is SPEC-007 (parked).
 
 ## The external lane
 
