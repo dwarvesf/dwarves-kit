@@ -10,15 +10,27 @@ It ships as a **toolbox, not an appliance.** Every subsystem is a standalone she
 
 The loop itself is one spec-driven lifecycle, **think → spec → execute → review → ship → wrap → retro**, with a gate at every phase boundary:
 
-```mermaid
-flowchart LR
-  goal([goal + gates<br/>set up front]) --> T
-  T[think<br/>forcing questions] -->|advisory| S[spec<br/>the contract]
-  S -->|spec-drift guard| X[execute<br/>builder → end verifiers → fix-agent]
-  X -->|BLOCKING: verification pipeline| R[review<br/>verdict recorded]
-  R -->|advisory| SH[ship<br/>version + PR]
-  SH -->|BLOCKING: ship-gate + push-to-main| RE[retro]
-  RE -.->|feeds the next cycle| T
+```text
++-------------------+     +-----------------------+     +---------------------+
+| goal + gates      | --> | think                 | --> | spec                |
+| set up front      |     | (forcing questions)   |     | (the contract)      |
++-------------------+     +-----------------------+     +---------------------+
+                             ^   advisory                  | spec-drift guard
+                             |                             v
+                             |                          +-----------------------------+
+                             | feeds the next cycle     | execute                     |
+                             |                          | builder -> end verifiers    |
+                             |                          |         -> fix-agent        |
+                             |                          +-----------------------------+
+                             |                             | BLOCKING: verification
+                             |                             v           pipeline
+                          +-------+     +------------+  +-----------------------------+
+                          | retro | <-- | ship       |<-| review                      |
+                          +-------+     | version+PR |  | (verdict recorded)          |
+                                        +------------+  +-----------------------------+
+                            BLOCKING:       advisory
+                            ship-gate +
+                            push-to-main
 ```
 
 That lifecycle is the middle of a longer arc. A board row becomes a landed PR like this:
@@ -109,11 +121,17 @@ Work is sized by risk lane before it starts (tiny / normal / full / bug, plus a 
 
 The lifecycle above is what one run looks like. Across runs, the kit is organized as five stages (formerly called "legs"; the fifth was renamed from Learn to Reflect): **Shape** turns work into contracts, **Build** builds inside them, **Watch** records what happened, **Check** gates every boundary, and **Reflect** distills the record into proposals for the next cycle.
 
-```mermaid
-flowchart LR
-  SH([Shape]) --> BD([Build]) --> WA([Watch]) --> RF([Reflect])
-  RF -->|cited proposals,<br/>human promotes| SH
-  CH([Check]) -. gates every<br/>phase boundary .- BD
+```text
+  +-------+     +-------+     +-------+     +---------+
+  | Shape | --> | Build | --> | Watch | --> | Reflect |
+  +-------+     +-------+     +-------+     +---------+
+      ^             :                            |
+      |             : gates every phase boundary |
+      |             v                            |
+      |         +-------+                        |
+      |         | Check |                        |
+      |         +-------+                        |
+      +------- cited proposals, human promotes --+
 ```
 
 This diagram is the stages. For how DATA actually moves through them (telemetry -> proposal -> board -> ship, the ledger write/read paths, and the module map of who calls whom), see [`data-flow.md`](data-flow.md).

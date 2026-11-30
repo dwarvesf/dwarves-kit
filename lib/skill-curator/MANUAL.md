@@ -20,7 +20,7 @@ PreCompact + SessionEnd, surfacing on SessionStart), backs the file up first, se
 ```bash
 cd lib/skill-curator     # from your consumer repo's dwarves-kit checkout
 bash deploy/install.sh
-cc-improve status        # should print state dir, 0 drafts, 0 spend
+../../bin/skill-improve status   # should print state dir, 0 drafts, 0 spend
 ```
 
 **Gotcha:** install is idempotent (re-run adds no duplicate entries) and aborts if `settings.json`
@@ -32,11 +32,11 @@ real session end / compaction, so `status` stays empty until you have finished a
 **What this does:** shows the staged drafts and the 7-day reviewer spend.
 
 ```bash
-cc-improve status        # staged-draft count + reviewer runs + loop spend (7d)
-skill-review list        # one line per draft: <slug>\t<description>
+bin/skill-improve status # staged-draft count + reviewer runs + loop spend (7d)
+bin/skill-review list    # one line per draft: <slug>\t<description>
 ```
 
-`cc-improve status` reads `~/.claude/skill-curator/ledger.jsonl`; `skill-review list` reads
+`bin/skill-improve status` reads `~/.claude/skill-curator/ledger.jsonl`; `bin/skill-review list` reads
 the proposals dir (`config data path state skill-proposals`). SessionStart also surfaces a one-line summary at the top of each new
 session.
 
@@ -70,13 +70,12 @@ reading the live skill you are about to replace.
 Propose-only by default; nothing changes without `--apply`. Never deletes.
 
 ```bash
-cc-improve curate                 # writes a report; changes NOTHING. Read the report it prints the path to.
-cc-improve curate --apply         # execute the proposed archives: git mv to skills/_archive/
-cc-improve restore <name>         # bring an archived skill back
+bin/skill-improve curate          # writes a report; changes NOTHING. Read the report it prints the path to.
+bin/skill-improve curate --apply  # execute the proposed archives: git mv to skills/_archive/
+bin/skill-improve restore <name>  # bring an archived skill back
 ```
 
-A weekly `mini.cc-curator` launchd runs `cc-improve curate` report-only; you read its report and run
-`--apply` by hand. Install/verify it per [deploy/macos/cc-curator-runbook.md](./deploy/macos/cc-curator-runbook.md).
+You can schedule a weekly report-only run of `bin/skill-improve curate` via launchd or cron, then read its report and run `--apply` by hand; see [deploy/macos/README.md](../../deploy/macos/README.md) for the kit's LaunchAgent pattern.
 
 **Gotcha:** the curator NEVER archives a skill whose frontmatter has `pinned: true` (or
 `cc-si-protected: true`), even if its plan names it. Pin anything you never want consolidated. Unlike
@@ -126,5 +125,4 @@ bash deploy/uninstall.sh          # removes ONLY this tool's hook entries from s
 `skill-curator` (your other hooks survive). It leaves the ledger and any staged drafts in place,
 those are yours, not the installer's, to delete.
 
-**Gotcha:** uninstall does not remove the weekly `mini.cc-curator` launchd (that is a separate
-LaunchAgent). Bootout that per the curator runbook if you installed it.
+**Gotcha:** uninstall does not remove any separate weekly curator LaunchAgent or cron job you configured yourself. Unload that scheduled job directly if you installed one.

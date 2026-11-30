@@ -54,16 +54,24 @@ That's it. Hooks, commands, agents, and the skill all install automatically. No 
 
 To get the kit listed on Anthropic's official marketplace (`claude-plugins-official`), submit it via [claude.ai/settings/plugins/submit](https://claude.ai/settings/plugins/submit). One-time manual step; not blocking the self-hosted install above.
 
-## Option 2: Codex plugin
+## Option 2: Codex, agy, and Devin hook manifests
+
+All three non-Claude runtimes route the 12 shared PreToolUse and Stop guards (`safety-gate`, `ship-gate`, `commit-format`, `board-row-gate`, `batch-debt-warn`, `secrets-guard`, `spec-drift-guard`, `money-gate`, `tool-policy-guard`, `anti-rationalization`, `slop-cleaner`, `citation-guard`) through one shared entry, `hooks/anchor-root.sh --runtime <codex|agy|devin> --event <PreToolUse|Stop> <guard>`, with payload normalization in `hooks/entry-normalize.jq`.
+
+### Codex plugin
 
 ```bash
 codex plugin marketplace add dwarvesf/dwarves-kit
 codex plugin add kit@dwarves-marketplace
 ```
 
-Codex loads the hard controls through `hooks/codex-hooks.json`: destructive-command safety, secret-file protection, ship completeness, commit format, and premature-completion protection. Open `/hooks` once after installation and trust the exact hook definitions. Each command pins the adapter and policy content hashes, so changed code fails closed before execution and also changes the trust definition when the manifest refreshes.
+`hooks/codex-hooks.json` wires all 12 PreToolUse and Stop guards through `hooks/anchor-root.sh --runtime codex --event <PreToolUse|Stop>` and `hooks/entry-normalize.jq`. Open `/hooks` after installation to trust the exact hook definitions, and **re-trust them in `/hooks` whenever the kit updates**. Each command pins SHA-256 hashes of `anchor-root.sh`, `entry-normalize.jq`, and the guard script (maintained by `lib/codex/repin.sh`), so changed code fails closed before execution and changes the trust definition when refreshed.
 
-This first Codex package is a narrow enforcement adapter. It does not inspect prompts, assistant output, hosted tools, or every specialized tool path. The commands, agents, and skills remain Claude Code authoring surfaces until Codex-native loaders ship.
+### Antigravity (`agy`) and Devin
+
+The repo ships ready-to-wire manifests for both runtimes: `hooks/agy-hooks.json` (`--runtime agy`) and `hooks/devin-hooks.json` (`--runtime devin`). Neither runtime auto-registers a repo manifest on its own: **the owner must set `DEVKIT_ROOT` to the kit path and register `hooks/agy-hooks.json` in their agy hook configuration or `hooks/devin-hooks.json` in their Devin hook configuration** before hooks enforce. Without that registration, the manifests are inert.
+
+Across Codex, agy, and Devin, the commands and agents remain Claude Code authoring surfaces, while portable skills live in `.agents/skills/` (symlinked from `skills/`).
 
 ## Option 3: Bash installer (maintainer / power path)
 

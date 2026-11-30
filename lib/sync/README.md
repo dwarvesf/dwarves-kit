@@ -262,7 +262,7 @@ says what to do (bold) and what happens if it is ignored.
 | Handled | `▌ Handled by bots: ...` joins the `--line` hook sentences that open with 🤖, `N incidents are with chonky.`, and `sync and bots ran clean.` or the error form. An agent fault is never a decision. |
 | Details | a follow-up field, `ℹ️ Details`, on Mondays in Vietnam time (or under `--show-boards`): the board lines, the other `--line` lines, the hook's `details`, the bot counts. Any other day it is dropped unless an error exists, then it holds the error lines only. |
 
-An item is `• `[tag]` [title](<url>)` and its lines. Item sources:
+An item is ``• `[tag]` [title](<url>)`` and its lines. Item sources:
 
 - A `--line` hook line `👉 {json}` with `{"tag", "title", "url", "lines": [...], "lede", "due": epoch, "wait_days": N}`. Any other text after 👉 stays one plain line.
 - An incident row with an `action`: tag `quiet Nd` or `firing`, the linked id and label, `fired Nx on <host>. **close the ticket.**` (Close) or `**triage it or add a rule.**` (Triage or map), and what happens if ignored. Without an `action`: one line with the closing question in bold.
