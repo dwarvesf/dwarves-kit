@@ -310,11 +310,11 @@ DUP10="$(grep -v '| RESERVE |' "$RES" | sort | uniq -d | wc -l | tr -d ' ')"
 eq "T10 zero duplicate permanent lines" "$DUP10" "0"
 
 # Helper: run a command with a wall-clock timeout in seconds, writing stdout to $2.
-# Prints elapsed seconds on stdout; sets TIMED_OUT=1 if killed, RC to exit status.
+# Sets ELAPSED and TIMED_OUT=1 if killed.
 run_timed() {
   local limit="$1" out="$2"; shift 2
   local t0 pid ticks=0
-  TIMED_OUT=0; RC=0
+  TIMED_OUT=0
   t0="$(date -u +%s)"
   "$@" > "$out" 2>/dev/null &
   pid="$!"
@@ -329,7 +329,7 @@ run_timed() {
     sleep 0.1
     kill -9 "$pid" 2>/dev/null || true
   fi
-  wait "$pid" 2>/dev/null; RC=$?
+  wait "$pid" 2>/dev/null || true
   ELAPSED=$(( $(date -u +%s) - t0 ))
 }
 
