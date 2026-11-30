@@ -34,7 +34,6 @@ KIT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLAUDE_DIR="${CLAUDE_DIR:-$HOME/.claude}"   # overridable for fixture installs (SPEC-066)
 SETTINGS_FILE="$CLAUDE_DIR/settings.json"
 BACKUP_DIR="$CLAUDE_DIR/backups"
-KIT_MARKER="dwarves-kit"
 
 # Claude Code mods shipped in integrations/claude-code/<name>/. One list drives the install, the
 # plugin-compat install and the uninstall; a mod's runtime parts are copied, its tests stay behind.
@@ -69,7 +68,7 @@ kit_mod_skip_dup() {
   while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     if [ "$entry" = "$own_copy" ] || [ "$entry" = "$own_checkout" ]; then continue; fi
-    case "$entry" in "~"|"~/"*) resolved="$HOME${entry#"~"}" ;; *) resolved="$entry" ;; esac
+    case "$entry" in \~|\~/*) resolved="$HOME${entry#\~}" ;; *) resolved="$entry" ;; esac
     resolved="${resolved%/}"
     found=$(jq -r '.name // empty' "$resolved/.claude-plugin/plugin.json" 2>/dev/null || true)
     [ -n "$found" ] || found="${resolved##*/}"
@@ -507,7 +506,8 @@ kit_symlink_hardened() {
     return 0
   fi
   if [ -e "$linkname" ] && [ ! -L "$linkname" ] && [ -d "$linkname" ] && [ -n "$(ls -A "$linkname" 2>/dev/null)" ]; then
-    local bak="${linkname}.pre-symlink.bak.$(date +%Y%m%d-%H%M%S)"
+    local bak
+    bak="${linkname}.pre-symlink.bak.$(date +%Y%m%d-%H%M%S)"
     echo "[warn] $linkname is a real non-empty directory (ln -sfn would silently no-op); moving it to $bak"
     mv "$linkname" "$bak"
   fi

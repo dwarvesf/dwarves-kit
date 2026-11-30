@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-adopt.sh -- lib/adopt.sh: fresh adopt, idempotency, --check, no-clobber.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "ok - $1"; }
 no() { FAIL=$((FAIL + 1)); echo "NOT ok - $1"; }
@@ -493,6 +493,7 @@ seed_old() { local d; d="$(newrepo)"; old_kit_copy > "$d/AGENTS.md"; echo "$d"; 
 
 # T1 / AC-1 / AC-2: a fresh adopt writes a pointer at or under the cap that names the contract.
 P1="$(newrepo)"; bash lib/adopt.sh "$P1" >/dev/null
+# shellcheck disable=SC2088 # pointer text intentionally carries a literal tilde path
 if [ "$(wc -c < "$P1/AGENTS.md")" -le 1200 ] && grep -qF '~/.claude/dwarves-kit/AGENTS.md' "$P1/AGENTS.md" \
   && head -n 1 "$P1/AGENTS.md" | grep -qF 'kit:agents-pointer' && cmp -s "$P1/AGENTS.md" "$POINTER"; then
   ok "fresh adopt writes the pointer: at or under 1200 bytes, names the installed contract, has the marker"
@@ -636,7 +637,7 @@ git -C "$KS" -c user.email=t@t -c user.name=t commit -qm one
 printf 'two\n' >> "$KS/AGENTS.md"; git -C "$KS" -c user.email=t@t -c user.name=t commit -qam two
 KC="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; KC="$KC/clone"; git clone -q --depth 1 "file://$KS" "$KC" 2>/dev/null
 E5="$(bash "$KC/lib/adopt/known-hashes.sh" 2>&1)"; r5=$?
-KFULL="$(bash "$KS/lib/adopt/known-hashes.sh" 2>&1)"; rf=$?
+bash "$KS/lib/adopt/known-hashes.sh" >/dev/null 2>&1; rf=$?
 if [ "$r5" -ne 0 ] && echo "$E5" | grep -qi 'shallow' && [ "$(cat "$KC/lib/adopt/agents-known.sha256")" = "KEEP" ] \
   && [ "$rf" -eq 0 ] && [ "$(grep -c '^[0-9a-f]\{64\} agents:' "$KS/lib/adopt/agents-known.sha256")" -eq 2 ]; then
   ok "known-hashes refuses shallow"
@@ -680,6 +681,7 @@ fi
 # Operator config with single_source = true: AC-1 and AC-2 still pass (pointer only, no block).
 OPD="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '[adopt]\nsingle_source = true\n' > "$OPD/kit.toml"
 P11="$(newrepo)"; KIT_CONFIG_OPERATOR="$OPD" bash lib/adopt.sh "$P11" >/dev/null 2>&1; r12=$?
+# shellcheck disable=SC2088 # pointer text intentionally carries a literal tilde path
 if [ "$r12" -eq 0 ] && [ "$(wc -c < "$P11/AGENTS.md")" -le 1200 ] && grep -qF '~/.claude/dwarves-kit/AGENTS.md' "$P11/AGENTS.md" \
   && head -n 1 "$P11/AGENTS.md" | grep -qF 'kit:agents-pointer' && [ "$(cat "$P11/CLAUDE.md")" = "@AGENTS.md" ] \
   && KIT_CONFIG_OPERATOR="$OPD" bash lib/adopt.sh --check "$P11" >/dev/null; then
@@ -692,7 +694,7 @@ fi
 MT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkdir "$MT/lib"; cp lib/adopt.sh "$MT/lib/"; cp -R lib/adopt lib/config "$MT/lib/"; rm -f "$MT/lib/adopt/AGENTS.pointer.md"
 P12="$(seed_old)"; cp "$P12/AGENTS.md" "$P12/AGENTS.before"
 E12="$(bash "$MT/lib/adopt.sh" --refresh --swap-agents "$P12" 2>&1)"; r13=$?
-P13="$(newrepo)"; E13="$(bash "$MT/lib/adopt.sh" "$P13" 2>&1)"; r14=$?
+P13="$(newrepo)"; bash "$MT/lib/adopt.sh" "$P13" >/dev/null 2>&1; r14=$?
 if [ "$r13" -eq 1 ] && [ "$r14" -eq 1 ] && cmp -s "$P12/AGENTS.md" "$P12/AGENTS.before" && [ ! -e "$P13/AGENTS.md" ] \
   && ! echo "$E12" | grep -q swapped && echo "$E12" | grep -q 'template missing'; then
   ok "missing pointer template: exit 1, AGENTS.md untouched, nothing reported swapped"
@@ -824,7 +826,7 @@ AO10="$(ao_repo)"; printf 'REPO RULES\n' > "$AO10/AGENTS.md"; chmod 640 "$AO10/A
 bash lib/adopt.sh "$AO10" >/dev/null 2>&1; m1="$(stat -c %a "$AO10/AGENTS.md" 2>/dev/null || stat -f %Lp "$AO10/AGENTS.md")"
 printf '<!-- kit:adopt -->\nstale\n<!-- /kit:adopt -->\n' >> "$AO10/AGENTS.md"
 bash lib/adopt.sh --refresh "$AO10" >/dev/null 2>&1; m2="$(stat -c %a "$AO10/AGENTS.md" 2>/dev/null || stat -f %Lp "$AO10/AGENTS.md")"
-if [ "$m1" = 640 ]; then ok "agents_only: the block append keeps the AGENTS.md mode (640)"; else no "agents_only mode after append ($m1)"; fi
+if [ "$m1" = 640 ] && [ "$m2" = 640 ]; then ok "agents_only: the block append keeps the AGENTS.md mode (640)"; else no "agents_only mode after append/refresh ($m1/$m2)"; fi
 
 rm -rf "$AO1" "$AO2" "$AO3" "$AO4" "$AO5" "$AO5N" "$AO6" "$AO7" "$AO8" "$AO9" "$AO9B" "$AO10" "$OPAO"
 rm -rf "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T13" "$T14" "$T15" "$T16" "$T17" "$T18" "$T19"

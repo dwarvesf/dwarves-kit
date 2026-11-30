@@ -91,9 +91,12 @@ Output:
   ok - in-place plugin cache install leaves project settings.json alone without warning
   ---
   PASS=81 FAIL=7
+Verdict: RED, as expected (7 assertions fail on the pre-fix install.sh and lib/adopt.sh)
 
 Restore: git checkout HEAD -- install.sh lib/adopt.sh
 Exit: 0 (green after restore)
+Output:
+  PASS=88 FAIL=0
 Verdict: PASS
 ```
 

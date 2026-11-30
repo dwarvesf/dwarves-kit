@@ -70,6 +70,7 @@ KIT_ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/dwarves-kit}"
 # resolves for every install mode because install.sh keeps ~/.claude/dwarves-kit pointing at
 # the install (in place, or via the per-dir compat symlinks). settings.json already writes its
 # hook commands as $HOME/.claude/dwarves-kit/hooks/*.sh for the same reason.
+# shellcheck disable=SC2088 # intentional literal tilde rendered into committed consumer files
 KIT_REF="~/.claude/dwarves-kit"
 CLAUDE_DIR="${CLAUDE_DIR:-$HOME/.claude}"   # overridable for fixtures, like install.sh
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -438,8 +439,7 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
           if [ -n "$with_norm" ]; then
             case "$with_norm" in *" $m "*) v=true ;; *) v=false ;; esac
           else
-            KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-              v="$(kit_config_get "modules.$m" "false")"
+            v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "modules.$m" "false")"
           fi
           echo "$m = $v"
         done
@@ -465,8 +465,7 @@ if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
             proof_of_done|lane_gates)
               v="$(KIT_CONFIG_ROOT=/nonexistent KIT_PROJECT_ROOT=/nonexistent kit_config_get "gate.$g" "true")" ;;
             *)
-              KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-                v="$(kit_config_get "gate.$g" "false")" ;;
+              v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "gate.$g" "false")" ;;
           esac
           echo "$g = $v"
         done
@@ -489,8 +488,7 @@ fi
 if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/null 2>&1; then
   enabled_list="" wired_hook_names=""
   for m in $KIT_KNOWN_MODULES; do
-    KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-      v="$(kit_config_get "modules.$m" "false")"
+    v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "modules.$m" "false")"
     if [ "$v" = "true" ]; then
       enabled_list="$enabled_list $m"
       wired_hook_names="$wired_hook_names $(kit_module_hooks "$m")"
@@ -603,8 +601,7 @@ fi
 # person's pick still wins on their machine. An empty value never touches settings.json
 # and never removes a style file: handing control back is the operator's edit, not ours.
 if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ] && command -v jq >/dev/null 2>&1; then
-  KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" \
-    style_name="$(kit_config_get "output.style" "")"
+  style_name="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "output.style" "")"
   case "$style_name" in
     */*|*..*) echo "adopt: warning: output.style '$style_name' is not a bare name; ignored" >&2; style_name="" ;;
   esac
