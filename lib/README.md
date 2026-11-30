@@ -14,7 +14,7 @@ Every `lib/` directory has one row.
 | Dir | Purpose |
 |---|---|
 | [`adapters/`](adapters/README.md) | Connectors behind one interface (Apple Reminders, Notion, Hermes kanban, Multica, GitHub issues): a manifest and an entry module each. Core `board` and `sync` read the manifests and name no app. |
-| [`adopt/`](adopt/README.md) | `/kit:adopt` support: the AGENTS pointer template, known old-copy hashes, `onboarding-cost.sh`. The driver is `adopt.sh` at the root. |
+| [`adopt/`](adopt/README.md) | `/kit:adopt` support: the AGENTS pointer template and known old-copy hashes. The driver is `adopt.sh` at the root. |
 | [`audit/`](audit/README.md) | `audit.sh`, the cadence trigger for the audit-loop instances (`bin/audit`). |
 | [`bench/`](bench/README.md) | The bench plane: a comparative benchmark runner, its `dashboard.py` control-plane view, and the lens eval. Backs `skills/observe`. |
 | [`board/`](board/README.md) | The kanban cockpit: `board.sh` and its verbs (`work`, `mirror`, `writeback`, `promote`), `backlog.sh`, `parse-board.sh`. Entry: `bin/board`. |
