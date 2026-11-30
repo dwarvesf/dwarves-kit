@@ -210,7 +210,7 @@ change (same rule as the debug loop's evidence ledger). Failed rounds persist th
 logs too, and rule 8's scrub applies to them before any commit.
 
 **Large artifacts stay out of git.** Raw `transcript.jsonl` streams, `fixture-repo.tar.gz`
-and any file over 200 KB go into a release asset on `dwarvesf/dwarves-kit`
+and any file over 200 KB go into a release asset on `consolelabs/devkit`
 (`gauntlet-corpus-<YYYY-MM>`, created with `--latest=false`), never the tree; `.gitignore`
 blocks them under `docs/verification/gauntlet/`. `docs/verification/gauntlet/CORPUS.md` records
 each release tag, asset name, sha256, fetch and unpack steps, and a per-file table: update it

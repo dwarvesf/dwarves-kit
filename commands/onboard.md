@@ -50,7 +50,7 @@ in one or two sentences, then branch:
   older install or from `--force-both`.
 - **`none`** -- The kit isn't installed on this machine yet. There is nothing to set up in a repo
   until it is. Tell the user the two install paths and STOP:
-  - Recommended: `/plugin marketplace add dwarvesf/dwarves-kit` then `/plugin install kit@dwarves-marketplace`
+  - Recommended: `/plugin marketplace add consolelabs/devkit` then `/plugin install kit@dwarves-marketplace`
   - Alternative: `git clone` the kit and `bash install.sh`
   - "Re-run `/kit:onboard` once one of those finishes." End the run here.
 

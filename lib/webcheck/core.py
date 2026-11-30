@@ -27,7 +27,7 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse, urlsplit
 from xml.etree import ElementTree
 
-USER_AGENT = "dwarves-kit-webcheck/1.0 (+https://github.com/dwarvesf/dwarves-kit)"
+USER_AGENT = "dwarves-kit-webcheck/1.0 (+https://github.com/consolelabs/devkit)"
 TIMEOUT = 10
 # A hostile or merely huge endpoint must not exhaust the auditor. Every body read stops here;
 # no page this tool judges needs more, and a truncated body still answers every check.

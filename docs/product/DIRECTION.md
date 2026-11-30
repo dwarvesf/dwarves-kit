@@ -1,6 +1,6 @@
 # Direction
 
-What `dwarvesf/dwarves-kit` is for (IDEA-01). Contributors and agents read this alongside `docs/reference/PHILOSOPHY.md` before changing the kit.
+What `consolelabs/devkit` is for (IDEA-01). Contributors and agents read this alongside `docs/reference/PHILOSOPHY.md` before changing the kit.
 
 ## Problem
 

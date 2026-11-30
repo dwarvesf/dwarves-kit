@@ -62,14 +62,14 @@ _render() {  # <fixture-name>
 }
 
 # _render_with_origin <fixture-name> -- same as _render, but the scratch workspace is also a
-# real (if empty) git repo with `origin` pointed at the real dwarvesf/dwarves-kit remote, so
+# real (if empty) git repo with `origin` pointed at the real consolelabs/devkit remote, so
 # `_pr_url`'s `git remote get-url origin` resolves and the PR link renders as a real
 # `.../pull/<N>` URL instead of the bare `#<N>` fallback. No network call: `git remote add`
 # only writes local config.
 _render_with_origin() {  # <fixture-name>
   local name="$1" ws
   ws="$(_mkws "$name")"
-  ( cd "$ws" && git init -q && git remote add origin https://github.com/dwarvesf/dwarves-kit.git \
+  ( cd "$ws" && git init -q && git remote add origin https://github.com/consolelabs/devkit.git \
       && DWARVES_KIT_LOG_DIR="$ws/logs" bash "$LIB" render "$name" )
 }
 

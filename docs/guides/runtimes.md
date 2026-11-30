@@ -16,14 +16,14 @@ Use this when you run devkit from Claude Code, Antigravity (`agy`), Codex, or De
 1. Install as a plugin (recommended) inside a Claude Code session:
 
 ```text
-/plugin marketplace add dwarvesf/dwarves-kit
+/plugin marketplace add consolelabs/devkit
 /plugin install kit@dwarves-marketplace
 ```
 
 2. Or install via bash (`jq` and `git` required), then open a new session:
 
 ```bash
-git clone https://github.com/dwarvesf/dwarves-kit.git ~/.claude/dwarves-kit
+git clone https://github.com/consolelabs/devkit.git ~/.claude/dwarves-kit
 bash ~/.claude/dwarves-kit/install.sh
 ```
 
@@ -32,7 +32,7 @@ bash ~/.claude/dwarves-kit/install.sh
 1. Add the marketplace and plugin:
 
 ```bash
-codex plugin marketplace add dwarvesf/dwarves-kit
+codex plugin marketplace add consolelabs/devkit
 codex plugin add kit@dwarves-marketplace
 ```
 

@@ -1,4 +1,4 @@
-# Repokit settings for dwarvesf/dwarves-kit.
+# Repokit settings for consolelabs/devkit.
 # Public open-source repository running under the team-private profile until a public profile exists.
 
 profile = "team-private"

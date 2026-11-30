@@ -12,27 +12,27 @@
 
 | Path | What it does | Owner | Sponsor |
 |---|---|---|---|
-| `scripts/agent-guard.sh` | Claude Code hook: block a bare gh pr merge, a push to default branch, and a commit on default branch | @dwarvesf | |
-| `scripts/agent-lessons.sh` | Print the lesson index `.claude/memory/MEMORY.md` at session start | @dwarvesf | |
-| `scripts/check-owners.sh` | Fail when any tracked script, git hook, or workflow has no owner row | @dwarvesf | |
-| `scripts/check.sh` | Local pre-push check: owners, secret scan, PR shape, and fast kit integrity tests | @dwarvesf | |
-| `scripts/doctor.sh` | Check git, bash, gh, `.githooks/` path, and hook exec bits; `--fix` enables git hooks | @dwarvesf | |
-| `scripts/negctl.sh` | Negative control runner: green, mutate, require red, restore, require green; prints proof block | @dwarvesf | |
-| `scripts/pr-merge.sh` | Merge guard: squash-merge only green, non-draft, conflict-free PRs with MRG-04 and MRG-06 checks | @dwarvesf | |
-| `scripts/pr-shape.sh` | PR shape check: title, proof, issue link, dashes, shellcheck, evidence links, changelog, rule mirror | @dwarvesf | |
-| `scripts/release-notes.sh` | Print release notes for one CHANGELOG.md section from tagged lines | @dwarvesf | |
-| `scripts/secret-scan.sh` | Grep scanner over tracked files for leaked keys, tokens, or secret files | @dwarvesf | |
+| `scripts/agent-guard.sh` | Claude Code hook: block a bare gh pr merge, a push to default branch, and a commit on default branch | @consolelabs | |
+| `scripts/agent-lessons.sh` | Print the lesson index `.claude/memory/MEMORY.md` at session start | @consolelabs | |
+| `scripts/check-owners.sh` | Fail when any tracked script, git hook, or workflow has no owner row | @consolelabs | |
+| `scripts/check.sh` | Local pre-push check: owners, secret scan, PR shape, and fast kit integrity tests | @consolelabs | |
+| `scripts/doctor.sh` | Check git, bash, gh, `.githooks/` path, and hook exec bits; `--fix` enables git hooks | @consolelabs | |
+| `scripts/negctl.sh` | Negative control runner: green, mutate, require red, restore, require green; prints proof block | @consolelabs | |
+| `scripts/pr-merge.sh` | Merge guard: squash-merge only green, non-draft, conflict-free PRs with MRG-04 and MRG-06 checks | @consolelabs | |
+| `scripts/pr-shape.sh` | PR shape check: title, proof, issue link, dashes, shellcheck, evidence links, changelog, rule mirror | @consolelabs | |
+| `scripts/release-notes.sh` | Print release notes for one CHANGELOG.md section from tagged lines | @consolelabs | |
+| `scripts/secret-scan.sh` | Grep scanner over tracked files for leaked keys, tokens, or secret files | @consolelabs | |
 
 ## Git hooks
 
 | Path | What it does | Owner | Sponsor |
 |---|---|---|---|
-| `.githooks/pre-commit` | Refuse a commit on the default branch | @dwarvesf | |
-| `.githooks/pre-push` | Run `scripts/check.sh` before a push leaves the machine | @dwarvesf | |
+| `.githooks/pre-commit` | Refuse a commit on the default branch | @consolelabs | |
+| `.githooks/pre-push` | Run `scripts/check.sh` before a push leaves the machine | @consolelabs | |
 
 ## Workflows
 
 | Path | What it does | Owner | Sponsor |
 |---|---|---|---|
-| `.github/workflows/repokit.yml` | Runs pr-shape, owners check, and secret-scan on every PR using base-branch scripts on ubuntu-latest | @dwarvesf | |
-| `.github/workflows/test.yml` | Runs the full `tests/run-all.sh --all` matrix on manual dispatch and `v*` release tags | @dwarvesf | |
+| `.github/workflows/repokit.yml` | Runs pr-shape, owners check, and secret-scan on every PR using base-branch scripts on ubuntu-latest | @consolelabs | |
+| `.github/workflows/test.yml` | Runs the full `tests/run-all.sh --all` matrix on manual dispatch and `v*` release tags | @consolelabs | |

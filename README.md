@@ -1,7 +1,7 @@
 # devkit
 
-[![CI](https://github.com/dwarvesf/dwarves-kit/actions/workflows/test.yml/badge.svg)](https://github.com/dwarvesf/dwarves-kit/actions/workflows/test.yml)
-[![Version](https://img.shields.io/github/v/tag/dwarvesf/dwarves-kit?label=version)](https://github.com/dwarvesf/dwarves-kit/releases)
+[![CI](https://github.com/consolelabs/devkit/actions/workflows/test.yml/badge.svg)](https://github.com/consolelabs/devkit/actions/workflows/test.yml)
+[![Version](https://img.shields.io/github/v/tag/consolelabs/devkit?label=version)](https://github.com/consolelabs/devkit/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Claude Code](https://img.shields.io/badge/Claude_Code-plugin-blue)](https://code.claude.com)
 
@@ -16,7 +16,7 @@ _Figure: one change moves through eight phases; two gates block, the rest advise
 ## Install
 
 ```
-/plugin marketplace add dwarvesf/dwarves-kit
+/plugin marketplace add consolelabs/devkit
 /plugin install kit@dwarves-marketplace
 ```
 

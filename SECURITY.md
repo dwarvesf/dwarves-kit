@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report a bypass or a vulnerability through GitHub private vulnerability reporting on `dwarvesf/dwarves-kit` (the Security tab, "Report a vulnerability"). Never open a public issue for it.
+Report a bypass or a vulnerability through GitHub private vulnerability reporting on `consolelabs/devkit` (the Security tab, "Report a vulnerability"). Never open a public issue for it.
 
 ## Trust model
 

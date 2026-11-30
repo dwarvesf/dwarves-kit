@@ -1,6 +1,6 @@
 # Team workflow
 
-How contributors and coding agents ship changes to `dwarvesf/dwarves-kit` while staying in sync. This page gives the reasons and the contributor dev-flow. The rules themselves live in [`AGENTS.md`](../../AGENTS.md), one home for people and agents alike. Each rule there cites a Repokit control ID; this page cites the same IDs and never restates a rule.
+How contributors and coding agents ship changes to `consolelabs/devkit` while staying in sync. This page gives the reasons and the contributor dev-flow. The rules themselves live in [`AGENTS.md`](../../AGENTS.md), one home for people and agents alike. Each rule there cites a Repokit control ID; this page cites the same IDs and never restates a rule.
 
 ## Why
 

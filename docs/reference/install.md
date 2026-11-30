@@ -46,7 +46,7 @@ The bash installer needs `jq` (for the settings merge) and `git`, and refuses to
 In any Claude Code session:
 
 ```
-/plugin marketplace add dwarvesf/dwarves-kit
+/plugin marketplace add consolelabs/devkit
 /plugin install kit@dwarves-marketplace
 ```
 
@@ -61,7 +61,7 @@ All three non-Claude runtimes route the 12 shared PreToolUse and Stop guards (`s
 ### Codex plugin
 
 ```bash
-codex plugin marketplace add dwarvesf/dwarves-kit
+codex plugin marketplace add consolelabs/devkit
 codex plugin add kit@dwarves-marketplace
 ```
 
@@ -80,7 +80,7 @@ only in environments without Claude Code's plugin system (CI, project templates,
 versions), or as a kit maintainer:
 
 ```bash
-git clone https://github.com/dwarvesf/dwarves-kit.git ~/.claude/dwarves-kit
+git clone https://github.com/consolelabs/devkit.git ~/.claude/dwarves-kit
 cd ~/.claude/dwarves-kit && bash install.sh
 ```
 
@@ -102,6 +102,8 @@ Reader-facing docs refer to the product as **devkit** (one word, lowercase) alon
 
 | Surface | Stable spelling |
 |---|---|
+| GitHub repository | `consolelabs/devkit` (moved from `dwarvesf/dwarves-kit`; private archive `dwarvesf/dwarves-kit-internal`) |
+| Plugin and marketplace | `kit`, `dwarves-marketplace`, `kit@dwarves-marketplace` |
 | Slash commands | `/kit:*` (for example `/kit:start`, `/kit:spec`, `/kit:ship`) |
 | Project and kit config | `.kit.toml`, `kit.toml`, `.kit/` |
 | Install and runtime paths | `~/.claude/dwarves-kit`, `~/.config/dwarves-kit`, `~/.local/state/dwarves-kit`, `~/.cache/dwarves-kit`, `~/Library/Logs/dwarves-kit` |
