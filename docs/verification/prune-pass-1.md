@@ -58,7 +58,7 @@ Command: KIT_DIR="$(pwd)"; TMP="$(mktemp -d)"; git -C "$TMP" init -q && git -C "
 Exit: 0
 Output:
 positive gate-ledger rid: rc=0 out=x
-positive backlog next: rc=1 out=backlog.sh: no board at /Users/tieubao/workspace/dwarvesf/dwarves-kit/.claude/worktrees/prune-pass-1/lib/board/../../_meta/BACKLOG.md (the kit's own board is not in the public tree; set BACKLOG_FILE or pass a file)
+positive backlog next: rc=1 out=backlog.sh: no board at $KIT_DIR/lib/board/../../_meta/BACKLOG.md (the kit's own board is not in the public tree; set BACKLOG_FILE or pass a file)
 Verdict: PASS (neither command exits 127; both resolve and run in an adopted consumer repo)
 ```
 
