@@ -260,7 +260,7 @@ rm -f "$R/docs/specs/SPEC-006-par.md"
 sed 's/^[0-9T:-]*Z | RESERVE |/1970-01-01T00:00:00Z | RESERVE |/' "$RES" > "$RES.tmp"
 mv "$RES.tmp" "$RES"
 PIDS=()
-for i in $(seq 1 20); do
+for _ in $(seq 1 20); do
   (cd "$R" && SPEC_RESERVE_FILE="$RES" "$RUN_BASH" "$SN" reserve >> "$ACC" 2>/dev/null) &
   PIDS+=("$!")
 done
@@ -291,7 +291,7 @@ eq "T9 lock released after parallel wave" "$([ -d "$RES.lock" ] && echo held || 
 echo "=== T10: ledger line count after 50 rounds (no growth beyond 1 per number) ==="
 # ============================================================
 R="$(mk_repo 005)"; RES="$SANDBOX/t10.log"
-for i in $(seq 1 50); do
+for _ in $(seq 1 50); do
   N10="$(sn_run "$R" "$RES" reserve 2>/dev/null)"
   : > "$R/docs/specs/SPEC-${N10}-r.md"
 done
@@ -301,7 +301,7 @@ LINES10="$(wc -l < "$RES" | tr -d ' ')"
 eq "T10 51st reserve is 056" "$N10_FINAL" "056"
 eq "T10 ledger has exactly 51 lines (50 spent + 1 live)" "$LINES10" "51"
 # Repeat reserves without creating new files: existing spent lines never duplicate.
-for i in $(seq 1 5); do
+for _ in $(seq 1 5); do
   sn_run "$R" "$RES" reserve >/dev/null 2>&1
 done
 LINES10B="$(wc -l < "$RES" | tr -d ' ')"

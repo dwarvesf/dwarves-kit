@@ -166,10 +166,22 @@ _reservations() {
   done < "$RES_FILE"
 }
 
+# Permanent SPENT records for this repo (no TTL; anchored repo= match).
+_spent() {
+  [ -f "$RES_FILE" ] || return 0
+  local line num
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *"| SPENT | spec="[0-9]*" repo=$REPO") ;; *) continue ;; esac
+    num="${line#*| SPENT | spec=}"; num="${num%% *}"
+    case "$num" in *[!0-9]*) continue ;; esac
+    [ "${line#*| SPENT | }" = "spec=$num repo=$REPO" ] && printf '%03d\n' "$((10#$num))" || true
+  done < "$RES_FILE"
+}
+
 # The full union readers see: the real scan PLUS live reservations. `_scan_numbers` is the
 # original scan-only body verbatim; folding reservations in is purely additive.
 _numbers() {
-  { _scan_numbers; _scan_pr_numbers | grep -oE '[0-9]+'; _reservations; } | sort -n | uniq
+  { _scan_numbers; _scan_pr_numbers | grep -oE '[0-9]+'; _reservations; _spent; } | sort -n | uniq
 }
 
 next() {
@@ -187,6 +199,7 @@ check() {
     # clause is appended ONLY when the ledger actually contributed a live number (review LOW #5).
     local src="seen in specs/, a branch, or a recent commit subject"
     [ -n "$(_reservations)" ] && src="seen in specs/, a branch, a recent commit subject, or a live reservation"
+    case $'\n'"$(_spent)"$'\n' in *$'\n'"$n"$'\n'*) src="seen in specs/, a branch, a recent commit subject, or a spent record" ;; esac
     echo "SPEC-$n is TAKEN ($src)" >&2
     return 1
   fi
@@ -205,13 +218,13 @@ check() {
 #     to prune when they next reserve.
 _prune_reservations() {
   [ -f "$RES_FILE" ] || return 0
-  local realized cutoff tmp
+  local realized cutoff tmp seen_spent=$'\n' key
   realized="$(_scan_numbers)"
   cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
   tmp="$RES_FILE.tmp.$$"
   : > "$tmp"
   local line iso num e keep is_res is_repo
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     keep=1
     is_res=0; case "$line" in *"| RESERVE |"*) is_res=1;; esac
     if [ "$is_res" = 1 ]; then
@@ -220,13 +233,14 @@ _prune_reservations() {
       # EXPIRED, cross-repo: drop any RESERVE line older than the TTL.
       e="$(_iso_to_epoch "$iso")"
       if [ -n "$e" ] && [ "$e" -lt "$cutoff" ]; then keep=0; fi
-      # REALIZED, this-repo only (anchored repo match, review LOW #4): drop if the number is
-      # now in this repo's real scan. Match both zero-padded and bare-int, as check() does.
-      is_repo=0; case "$line" in *"repo=$REPO") is_repo=1;; esac
-      if [ "$keep" = 1 ] && [ "$is_repo" = 1 ] && [ -n "$num" ]; then
-        if printf '%s\n' "$realized" | grep -qx "$num" || printf '%s\n' "$realized" | grep -qx "$((10#$num))"; then keep=0; fi
+      # REALIZED, this-repo only (anchored repo match): promote to a permanent SPENT record.
+      is_repo=0; case "$line" in *" repo=$REPO") is_repo=1;; esac
+      if [ "$is_repo" = 1 ] && [ -n "$num" ] && grep -qxE "0*$((10#$num))" <<< "$realized"; then
+        line="$iso | SPENT | spec=$(printf '%03d' "$((10#$num))") repo=$REPO"; keep=1
       fi
     fi
+    case "$line" in *"| SPENT | "*) key="${line#*| SPENT | }"
+      case "$seen_spent" in *$'\n'"$key"$'\n'*) keep=0;; *) seen_spent="${seen_spent}${key}"$'\n';; esac ;; esac
     [ "$keep" = 1 ] && printf '%s\n' "$line" >> "$tmp"
   done < "$RES_FILE"
   mv -f "$tmp" "$RES_FILE" 2>/dev/null || rm -f "$tmp"
