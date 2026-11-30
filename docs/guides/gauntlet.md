@@ -77,7 +77,7 @@ Four slots configure a run. The engine does not change.
    echo PASS
    ```
 
-5. Build the clean room. Copy `tests/gauntlet/cleanroom/run.sh` and `Dockerfile`, then remove the onboarding parts. Keep this shape: stage `git archive HEAD` (an uncommitted fix does not exist for the probe), strip the answer key (your checker, Tier 1, earlier run records), inject only the artifact, the card, a fixture, and one capped key, run the probe, copy the record out, tear the room down.
+5. Build the clean room. For a repo artifact, you can drive the kit's runner directly with `bash tests/gauntlet/cleanroom/run.sh consumer --src-tar <tar> --card <card.md> --checker <check.sh> [--prereq <prereq.sh>]` (stages `/work/repo` with one seed commit, `/work/CARD.md`, and `/work/checks/<checker>`, and layers `--prereq` once into a cached variant image when the repo needs tools beyond the base image). If you need a custom layout, copy `tests/gauntlet/cleanroom/run.sh` and `Dockerfile`, then remove the onboarding parts. Keep this shape: stage `git archive HEAD` (an uncommitted fix does not exist for the probe), strip the answer key (your checker, Tier 1, earlier run records), inject only the artifact, the card, a fixture, and one capped key, run the probe, copy the record out, tear the room down.
 6. Run it. Say `/kit:gauntlet`, answer "custom", or give everything in one line:
 
    > run the gauntlet: artifact docs/specs/rate-limiter.md, card gauntlet/card.md, checker gauntlet/check.sh, tier1 gauntlet/tier1.sh, clean room gauntlet/run.sh, probe framing "you are a contractor with no prior context implementing this spec", cap 3
