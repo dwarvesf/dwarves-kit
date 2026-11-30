@@ -131,6 +131,15 @@ lane, ledger, mega, harness) have their plain-word equivalents in
 [docs/reference/glossary.md](docs/reference/glossary.md), so a reader always has the everyday word
 even before the rename migration runs.
 
+## Contributor dev-flow
+
+Contributors and coding agents share one lightweight harness documented in [`docs/team/TEAM-WORKFLOW.md`](docs/team/TEAM-WORKFLOW.md) and [`AGENTS.md`](AGENTS.md):
+
+1. **Set up hooks once per clone:** `bash scripts/doctor.sh --fix` verifies `git`, `bash`, and `gh`, and enables `.githooks/pre-commit` (blocks direct commits on `master`) and `.githooks/pre-push` (runs `scripts/check.sh`).
+2. **Pick or open an issue:** use `.github/ISSUE_TEMPLATE/task.yml` (Goal, Done when, Scope) and branch from `master` as `<type>/<short-slug>`.
+3. **Verify before pushing:** add `docs/verification/<slug>.md` with a red negative control (`bash scripts/negctl.sh "<test>" "<mutation>"`) for any behavior change, run `bash tests/run-all.sh`, then run `bash scripts/check.sh` (checks `docs/team/OWNERS.md`, secret scan, PR shape, personal paths, and meta integrity).
+4. **Open and merge the PR:** fill `.github/pull_request_template.md` (`What`, `Demo`, `Proof`, `Bookkeeping` with `Closes #<n>` or `no-board-row: <reason>`). Maintainers merge via `bash scripts/pr-merge.sh --wait <number>`; changes to harness paths (`scripts/`, `.github/`, `.githooks/`, `.claude/`) require `--allow-harness-change=<head sha>`, and changes to one-way doors (`door_paths` in `repokit.toml`) require a second maintainer's approval.
+
 ## Source
 
 The "rejection-first" framing of this document is adapted from [obra/superpowers v5.0.7 `AGENTS.md`](https://github.com/obra/superpowers/blob/main/AGENTS.md). Same source we adopted in v1.3 for `commands/kit-health.md` (see ADR-008). Specific rejection criteria here are the kit's own from `docs/reference/PHILOSOPHY.md`, not lifted verbatim.

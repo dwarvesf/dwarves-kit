@@ -1,0 +1,84 @@
+# Repokit harness: the checks every PR gets (CI-01, CI-05, BLD-06).
+# Public repo runs on GitHub-hosted ubuntu-latest runners (CI-02 waived in repokit.toml).
+#
+# No code from the PR runs on the runner. pull_request_target takes this file
+# from the base branch, not from the PR, and every job runs the check scripts
+# of the base sha (the base/ folder). The PR head is checked out to head/ as
+# data only: the scripts read its commits and files there. Never add a step
+# that runs a file from head/, and never give this workflow a secret or write scope.
+name: repokit
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repokit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-shape:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check scripts at the base sha
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: PR head, as data
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: PR shape
+        working-directory: head
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash ../base/scripts/pr-shape.sh
+
+  owners:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check scripts at the base sha
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: PR head, as data
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: Every script and workflow has an owner
+        working-directory: head
+        run: bash ../base/scripts/check-owners.sh
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check scripts at the base sha
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+      - name: PR head, as data
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          persist-credentials: false
+      - name: No secret values in the repo
+        working-directory: head
+        run: bash ../base/scripts/secret-scan.sh

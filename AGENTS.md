@@ -78,4 +78,12 @@ Keep zone names stable (`commands/assign.md`).
 | Done-when | Zone 3 + Spec `## After state` |
 | Pause-if | Zone 4 |
 
+## Contributor harness
+
+Mirrored in `docs/team/TEAM-WORKFLOW.md` (BLD-01, BLD-02): `scripts/doctor.sh --fix` (BLD-07), `scripts/check.sh` (VER-01, BLD-06, CI-01, CI-05), templates + proof + conventional PRs (PLAN-01, PLAN-04, VER-02, VER-03, VER-04, VER-05, MRG-01, MRG-02), `scripts/pr-merge.sh` (BLD-03, MRG-03, MRG-04, MRG-06); lessons/Cursor/docs/release (BLD-04, BLD-08, IDEA-01, DSN-01, DSN-02, REL-01, REL-02, REL-04).
+
+| Door | Paths | Second yes |
+|---|---|---|
+| Core gates | `hooks/`, `lib/gate/`, `install.sh`, `SECURITY.md`, `LICENSE` | `@dwarvesf` |
+
 <!-- provenance: SPEC-070, SPEC-063, ADR-0031, SPEC-128, SPEC-129, SPEC-132 -->
