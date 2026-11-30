@@ -2,7 +2,7 @@
 
 See my own Claude Code usage as data: which Skills and tools I actually use (with error rates), and which hooks are slow. Pure read-only parsing of the session transcripts under `~/.claude/projects/`, no instrumentation, no daemon.
 
-Part of the `cc-elevation` self-observability axis. Full design: `SPEC.md`. Why no hook wrapper: `docs/implementation-notes/01-observability.md`.
+Part of the `cc-elevation` self-observability axis. Full design: `SPEC.md`. Why no hook wrapper: `history/2026-12-01:lib/session/observe/docs/implementation-notes/01-observability.md`.
 
 ## Install
 
@@ -122,7 +122,7 @@ SESSION_REPORT_HB_TOKEN=$(op read op://Toolkit/session-report/hb_token) \
 
 Read-only producer: session-observe/session-report never store state; only vps-mon does. The
 signing scheme is the secret string's UTF-8 bytes (not base64-decode) per
-`vps-mon/worker/src/hmac.ts`; see `docs/implementation-notes/01-observability.md`. The
+`vps-mon/worker/src/hmac.ts`; see `history/2026-12-01:lib/session/observe/docs/implementation-notes/01-observability.md`. The
 weekly scheduler (`deploy/macos/kit-weekly`, ADR-0034 decision 9; consumer bridge at
 `~/.config/kit-weekly/bridge`) calls this after writing the weekly digest (best-effort,
 non-fatal).

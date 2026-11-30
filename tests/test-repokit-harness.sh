@@ -309,16 +309,17 @@ else
 fi
 
 # -------------------------------------------------------------------------- B5
-# B5: No bypass teaching in agent-guard.sh or docs/verification/repokit-harness.md.
+# B5: No bypass teaching in agent-guard.sh or docs/verification/
+# (historical repokit-harness log archived at history/2026-12-01:docs/verification/repokit-harness.md).
 b5_ok=1
 if grep -q "cannot see a command built from variables" "$KIT_DIR/scripts/agent-guard.sh"; then
     b5_ok=0
 fi
-if grep -q "git config --unset core.hooksPath" "$KIT_DIR/docs/verification/repokit-harness.md"; then
+if grep -rq "git config --unset core.hooksPath" "$KIT_DIR/docs/verification"; then
     b5_ok=0
 fi
 if [ "$b5_ok" -eq 1 ]; then
-    ok "B5: no bypass teaching in agent-guard.sh or repokit-harness.md"
+    ok "B5: no bypass teaching in agent-guard.sh or docs/verification/"
 else
     no "B5: bypass teaching text still present"
 fi
