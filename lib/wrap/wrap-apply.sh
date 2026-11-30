@@ -340,12 +340,48 @@ _emit_sweep_row() {
     }' >> "$_SWEEP_ROWS_FILE"
 }
 
+# _wt_status_raw <wt> <file> -- writes raw NUL-delimited status including all untracked and ignored paths.
+_wt_status_raw() { git -C "$1" --no-optional-locks status --porcelain=v1 -z --untracked-files=all --ignored=matching > "$2" 2>/dev/null; }
+# _wt_hidden_edits <wt> -- 0 on skip-worktree/assume-unchanged ([[:lower:]] for bash 3.2) or ls-files failure.
+_wt_hidden_edits() {
+  local lv; lv="$(git -C "$1" ls-files -v 2>/dev/null)" || { WT_IGN_MSG="git ls-files failed"; return 0; }
+  case $'\n'"$lv" in *$'\n'[[:lower:]S]' '*) WT_IGN_MSG="skip-worktree or assume-unchanged entries hide their edits"; return 0 ;; esac
+  return 1
+}
+# _wt_init_submodule <wt> -- 0 on an initialized submodule/gitlink or ls-files failure; sets WT_IGN_MSG.
+_wt_init_submodule() {
+  local wt="$1" lsf rec mode p
+  lsf="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { WT_IGN_MSG="mktemp failed"; return 0; }
+  git -C "$wt" ls-files -s -z > "$lsf" 2>/dev/null || { rm -f "$lsf"; WT_IGN_MSG="git ls-files failed"; return 0; }
+  while IFS= read -r -d '' rec; do
+    mode="${rec%% *}"; p="${rec#*$'\t'}"
+    [ "$mode" = 160000 ] && { [ -e "$wt/$p/.git" ] || [ -L "$wt/$p/.git" ]; } && { rm -f "$lsf"; WT_IGN_MSG="holds an initialized submodule ($(_san "$p"))"; return 0; }
+  done < "$lsf"
+  rm -f "$lsf"; return 1
+}
+# _wt_ignored_guard <wt> <main> [<raw>] -- 0 when removal would lose work or a check fails; sets WT_IGN_MSG.
+WT_IGN_MSG=""; WT_IGN_DIRTY=false
+_wt_ignored_guard() {
+  local wt="$1" main="$2" raw="${3:-}" gd mods blockers nb first
+  WT_IGN_MSG=""; WT_IGN_DIRTY=false
+  _wt_status "$wt" "$raw" || { WT_IGN_MSG="git status failed"; return 0; }
+  [ "$WT_ST_ODD" = 1 ] && { WT_IGN_MSG="a path holds a newline or tab"; return 0; }
+  [ "$WT_ST_DIRTY" = 1 ] && { WT_IGN_MSG="dirty (uncommitted changes)"; WT_IGN_DIRTY=true; return 0; }
+  _wt_hidden_edits "$wt" && return 0
+  _wt_init_submodule "$wt" && return 0
+  gd="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && [ -n "$gd" ] || { WT_IGN_MSG="git dir unreadable"; return 0; }
+  [ -d "$gd/modules" ] && { ! mods="$(ls -A "$gd/modules/" 2>/dev/null)" || [ -n "$mods" ]; } && { WT_IGN_MSG="holds submodule data in git dir (modules/)"; return 0; }
+  blockers="$(_wt_ignored_blockers "$wt" "$main")"; [ -n "$blockers" ] || return 1
+  nb="$(printf '%s\n' "$blockers" | grep -c .)"; first="${blockers%%$'\n'*}"
+  WT_IGN_MSG="${nb} ignored paths would be lost, first $(_san "$first")"; return 0
+}
+
 # A worktree path may carry a newline, so the record stream is NUL-delimited: `--porcelain -z`
 # terminates every attribute with NUL, which keeps the path whole.
 _apply_worktrees() {
   local repo="$1" def="$2" cur="$3" fetch_succeeded="$4" ghs="$5"
   local main_wt rec wt wt_c wtb lcode lreason proof lock verdict tip scanned wrm_res
-  local pr_n pr_st own_c hpid
+  local pr_n pr_st own_c hpid raw1 raw2 rm_rc
   _APPLY_WORKSPACE_RM=""
   [ "$APPLY" = 1 ] && _APPLY_WORKSPACE_RM="$(kit_config_get_root wrap.workspace_rm "")"
   [ -z "${_SWEEP_ROWS_FILE:-}" ] || _wt_caller_cwds_init
@@ -511,6 +547,15 @@ _apply_worktrees() {
       fi
       continue
     fi
+    if _wt_ignored_guard "$wt" "$main_wt"; then
+      echo "     SKIP $(_san "$wt"): ${WT_IGN_MSG}"
+      if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
+        IFS=$'\t' read -r pr_n pr_st <<< "$(_sweep_row_pr_info "$repo" "$def" "$ghs" "$wtb" "$tip")"
+        own_c="$(_branch_own_commits "$repo" "$def" "$wtb")"
+        _emit_sweep_row worktree "$wt" "$wtb" keep "$WT_IGN_MSG" "$pr_n" "$pr_st" "$WT_IGN_DIRTY" null "$own_c" null
+      fi
+      continue
+    fi
     verdict="remove worktree ${wt} [${wtb}, ${lock}] and delete ${wtb} (${proof})"
     if [ "$APPLY" != 1 ]; then
       echo "     WOULD ${verdict}"
@@ -548,7 +593,24 @@ _apply_worktrees() {
       fi
       continue
     fi
-    run "$repo" "$verdict" git -C "$repo" worktree remove -f -f "$wt"
+    WT_IGN_MSG=""; WT_IGN_DIRTY=false
+    raw1="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX" 2>/dev/null)" || raw1=""
+    raw2="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX" 2>/dev/null)" || raw2=""
+    if [ -z "$raw1" ] || [ -z "$raw2" ]; then WT_IGN_MSG="mktemp failed"
+    elif _wt_ignored_guard "$wt" "$main_wt" "$raw1"; then :
+    elif ! _write_guard "$repo"; then WT_IGN_MSG="index.lock held by another writer"
+    elif ! _wt_status_raw "$wt" "$raw2"; then WT_IGN_MSG="git status failed"
+    elif ! cmp -s "$raw1" "$raw2"; then WT_IGN_MSG="status changed before removal"
+    fi
+    if [ -n "$WT_IGN_MSG" ]; then
+      [ -n "$raw1$raw2" ] && rm -f ${raw1:+"$raw1"} ${raw2:+"$raw2"}; echo "     SKIP $(_san "$wt"): ${WT_IGN_MSG}"
+      [ -n "${_SWEEP_ROWS_FILE:-}" ] && _emit_sweep_row worktree "$wt" "$wtb" keep "$WT_IGN_MSG" "$pr_n" "$pr_st" "$WT_IGN_DIRTY" null "$own_c" null
+      continue
+    fi
+    echo "     [${MODE}] ${verdict}"
+    rm_rc=0; git -C "$repo" worktree remove -f -f "$wt" || rm_rc=$?
+    rm -f "$raw1" "$raw2"
+    [ "$rm_rc" -ne 0 ] && { echo "     FAILED ${verdict}: exit ${rm_rc}"; FAILURES=1; }
     if _wt_cleared "$repo" "$wt"; then
       wrm_res="$(_run_seam_workspace_rm "$_APPLY_WORKSPACE_RM" "$wt" "$repo")"
       run "$repo" "delete ${wtb} (${proof}, its ${lock} worktree is gone)" \
@@ -781,34 +843,31 @@ _ARCHIVE_IGNORED_REGENERABLE="node_modules .wrangler dist build .next coverage *
 # by one but stops at a nested repository and prints it as a directory ending in `/`.
 # Returns 1 when the read fails.
 _wt_status() {
-  local wt="$1" tmp rec xy p orig
+  local wt="$1" raw="${2:-}" tmp rec xy p orig
   WT_ST_DIRTY=0; WT_ST_UNMERGED=0; WT_ST_ODD=0; WT_ST_N=0
   WT_ST_PATHS=""; WT_ST_NEW=""; WT_ST_MOD=""; WT_ST_NESTED=""; WT_ST_IGNORED=""
-  tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
-  if ! git -C "$wt" --no-optional-locks status --porcelain=v1 -z --untracked-files=all \
-      --ignored=matching > "$tmp" 2>/dev/null; then
-    rm -f "$tmp"; return 1
-  fi
+  [ -n "$raw" ] && tmp="$raw" || { tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; }
+  if ! _wt_status_raw "$wt" "$tmp"; then [ -n "$raw" ] || rm -f "$tmp"; return 1; fi
   while IFS= read -r -d '' rec; do
     xy="${rec:0:2}"; p="${rec:3}"; orig=""
     # -z reverses a rename: `R  <to>` NUL `<from>`, on either side (` R` is an intent-to-add
     # rename in the worktree).
     case "$xy" in R?|C?|?R|?C) IFS= read -r -d '' orig || orig="" ;; esac
     case "$p$orig" in *$'\n'*|*$'\t'*) WT_ST_ODD=1; continue ;; esac
-    if [ "$xy" = '!!' ]; then WT_ST_IGNORED="${WT_ST_IGNORED}${p%/}"$'\n'; continue; fi
+    if [ "$xy" = '!!' ]; then WT_ST_IGNORED+="${p%/}"$'\n'; continue; fi
     WT_ST_DIRTY=1; WT_ST_N=$(( WT_ST_N + 1 ))
     case "$xy" in DD|AU|UD|UA|DU|AA|UU) WT_ST_UNMERGED=1 ;; esac
-    WT_ST_PATHS="${WT_ST_PATHS}${p%/}"$'\n'
-    [ -n "$orig" ] && WT_ST_PATHS="${WT_ST_PATHS}${orig}"$'\n'
+    WT_ST_PATHS+="${p%/}"$'\n'
+    [ -n "$orig" ] && WT_ST_PATHS+="${orig}"$'\n'
     case "$xy" in
       '??') case "$p" in */) { [ -e "$wt/${p}.git" ] || [ -L "$wt/${p}.git" ]; } \
-                               && WT_ST_NESTED="${WT_ST_NESTED}${p%/}"$'\n' ;; esac
-            WT_ST_NEW="${WT_ST_NEW}${p%/}"$'\n' ;;
-      A?|R?|C?|?A|?R|?C) WT_ST_NEW="${WT_ST_NEW}${p}"$'\n' ;;
-      M?|?M|T?|?T) WT_ST_MOD="${WT_ST_MOD}${p}"$'\n' ;;
+                               && WT_ST_NESTED+="${p%/}"$'\n' ;; esac
+            WT_ST_NEW+="${p%/}"$'\n' ;;
+      A?|R?|C?|?A|?R|?C) WT_ST_NEW+="${p}"$'\n' ;;
+      M?|?M|T?|?T) WT_ST_MOD+="${p}"$'\n' ;;
     esac
   done < "$tmp"
-  rm -f "$tmp"
+  [ -n "$raw" ] || rm -f "$tmp"
   return 0
 }
 
@@ -852,12 +911,13 @@ _wt_idle_secs() {
 # paths into each worktree and keeps the canonical copy, so removing the worktree loses
 # nothing. A failed listing, a missing twin, or any other file type returns 1.
 _wt_synced_copy() {
-  local wt="$1" main="$2" p="$3" lst f rel rc=0
+  local wt="$1" main="$2" p="$3" lst f rel d rc=0
   [ -n "$main" ] && [ "$main" != "$wt" ] || return 1
   lst="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
   if ! find "$wt/$p" ! -type d -print0 > "$lst" 2>/dev/null; then rm -f "$lst"; return 1; fi
   while IFS= read -r -d '' f; do
-    rel="${f#"$wt"/}"
+    rel="${f#"$wt"/}"; d="$rel"
+    while case "$d" in */*) true ;; *) false ;; esac; do d="${d%/*}"; [ ! -L "$main/$d" ] || { rc=1; break 2; }; done
     if [ -L "$f" ]; then
       [ -L "$main/$rel" ] && [ "$(readlink "$f")" = "$(readlink "$main/$rel")" ] || { rc=1; break; }
     elif [ -f "$f" ]; then
@@ -874,14 +934,14 @@ _wt_synced_copy() {
 # lose: on neither _ARCHIVE_IGNORED_REGENERABLE nor a `.claude/` copy identical to the main
 # checkout's (_wt_synced_copy).
 _wt_ignored_blockers() {
-  local wt="$1" main="$2" rest p
-  rest="$WT_ST_IGNORED"
-  while [ -n "$rest" ]; do
-    p="${rest%%$'\n'*}"; rest="${rest#*$'\n'}"
+  local wt="$1" main="$2" p
+  [ -n "$WT_ST_IGNORED" ] || return 0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
     _ignored_match "$p" "$_ARCHIVE_IGNORED_REGENERABLE" && continue
     case "$p" in .claude|.claude/*) _wt_synced_copy "$wt" "$main" "$p" && continue ;; esac
     printf '%s\n' "$p"
-  done
+  done <<< "$WT_ST_IGNORED"
 }
 
 # _wt_trees <wt> <admin dir> -- prints `<staged tree> <snapshot tree>`, or `ERR <line>` and
@@ -1074,15 +1134,7 @@ _archive_worktree_one() {
   if [ "$WT_ST_ODD" = 1 ]; then
     echo "     SKIP ${wt_s}: an uncommitted path holds a newline or tab"; return
   fi
-  # Skip-worktree (S) and assume-unchanged (lower-case) entries hide edits from `git status`
-  # and from `add -A`, so a removal would lose them. Captured, never piped into `grep -q`.
-  if ! lv="$(git -C "$wt" ls-files -v 2>/dev/null)"; then
-    echo "     SKIP ${wt_s}: git ls-files failed"; return
-  fi
-  # [[:lower:]], never [a-z]: bash 3.2 in a UTF-8 locale collates [a-z] over `H` too.
-  case $'\n'"$lv" in *$'\n'[[:lower:]S]' '*)
-    echo "     SKIP ${wt_s}: skip-worktree or assume-unchanged entries hide their edits"; return ;;
-  esac
+  if _wt_hidden_edits "$wt"; then echo "     SKIP ${wt_s}: ${WT_IGN_MSG}"; return; fi
   cherry="$(git -C "$repo" cherry "refs/remotes/origin/${def}" "$head" 2>/dev/null)" # merged-ok: git cherry counts unique patches for the archive-first sweep, nothing is deleted on it alone
   n="$(printf '%s\n' "$cherry" | grep -c '^+')"
   if [ "$WT_ST_DIRTY" = 0 ]; then
@@ -1103,19 +1155,7 @@ _archive_worktree_one() {
   fi
   if _wt_busy "$wt"; then echo "     $(_san "$BUSY_MSG")"; return; fi
   if ! _write_guard "$wt"; then echo "     SKIP ${wt_s}: index.lock held in the worktree"; return; fi
-  # An initialized submodule: `-f -f` would delete its own unpushed work.
-  local lsf
-  lsf="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { echo "     SKIP ${wt_s}: mktemp failed"; return; }
-  if ! git -C "$wt" ls-files -s -z > "$lsf" 2>/dev/null; then
-    rm -f "$lsf"; echo "     SKIP ${wt_s}: git ls-files failed"; return
-  fi
-  while IFS= read -r -d '' rec; do
-    mode="${rec%% *}"; p="${rec#*$'\t'}"
-    if [ "$mode" = 160000 ] && { [ -e "$wt/$p/.git" ] || [ -L "$wt/$p/.git" ]; }; then
-      rm -f "$lsf"; echo "     SKIP ${wt_s}: holds an initialized submodule ($(_san "$p"))"; return
-    fi
-  done < "$lsf"
-  rm -f "$lsf"
+  if _wt_init_submodule "$wt"; then echo "     SKIP ${wt_s}: ${WT_IGN_MSG}"; return; fi
   if [ -n "$WT_ST_NESTED" ]; then
     echo "     SKIP ${wt_s}: holds an embedded git repository ($(_san "${WT_ST_NESTED%%$'\n'*}"))"; return
   fi
