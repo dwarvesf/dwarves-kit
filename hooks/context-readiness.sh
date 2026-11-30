@@ -75,24 +75,27 @@ else
   # Read spec status
   SPEC_STATUS=$(bash "$SPEC_STATUS_SH" get "$SPEC_FILE" 2>/dev/null || echo "UNKNOWN")
   STATE+="spec:${SPEC_STATUS} "
+  # Skip task counts and next-step advice for a branch-token-only spec match.
+  SUGGEST_STATUS="$SPEC_STATUS"
+  case "$SPEC_OUT" in branch$'\t'*) SUGGEST_STATUS="" ;; esac
 
-  case "$SPEC_STATUS" in
+  case "$SUGGEST_STATUS" in
     DRAFT)
       SUGGEST="spec is DRAFT; say 'validate it' (or /kit:spec-validate)" ;;
     APPROVED|VALIDATED)  # spec-state-ok: the per-state suggestion, not a vocabulary copy
       # Count tasks
       TOTAL=$(grep -c '^\- \[.\]' "$SPEC_FILE" 2>/dev/null || true)
       DONE=$(grep -c '^\- \[x\]' "$SPEC_FILE" 2>/dev/null || true)
-      STATE+="tasks:${DONE}/${TOTAL} "
+      if [ "${TOTAL:-0}" -gt 0 ]; then STATE+="tasks:${DONE:-0}/${TOTAL} "; fi
       # A live spec's cycle suggestion beats the board pull (mid-cycle, finishing
       # beats starting); the board: token stays either way.
-      if [ "$DONE" -eq "$TOTAL" ] && [ "$TOTAL" -gt 0 ]; then
+      if [ "${DONE:-0}" -eq "${TOTAL:-0}" ] && [ "${TOTAL:-0}" -gt 0 ]; then
         if grep -q '^## Review' "$SPEC_FILE" 2>/dev/null; then
           SUGGEST="all tasks done and reviewed; say 'ship it' (or /kit:ship)"
         else
           SUGGEST="all tasks done; say 'review it' (or /kit:review)"
         fi
-      else
+      elif [ "${TOTAL:-0}" -gt 0 ]; then
         SUGGEST="tasks in progress; say 'continue' (or /kit:execute, /kit:next)"
       fi
       ;;
@@ -111,29 +114,6 @@ fi
 if [ -f "package.json" ]; then
   if ! grep -q '"test"' package.json 2>/dev/null; then
     WARNINGS+="No test script in package.json. "
-  fi
-fi
-
-# L3.5 context: codebase-memory-mcp integration
-# Only need to know whether there are >50 source files, so prune the heavy dirs
-# DURING traversal (not grep -v after, which still descends into them and cost
-# ~4s cold on a big repo) and stop at 51. The `|| true` neutralizes pipefail:
-# head closing the pipe early sends find a SIGPIPE (141) that set -e would abort on.
-SRC_COUNT=$(find . \( -name node_modules -o -name .git -o -name .venv -o -name .cache \) -prune -o \
-  \( -name "*.ts" -o -name "*.go" -o -name "*.py" -o -name "*.rs" \) -print 2>/dev/null \
-  | head -51 | wc -l | tr -d ' ' || true)
-if [ "$SRC_COUNT" -gt 50 ]; then
-  # Check for codebase-memory-mcp index (v2 uses ~/.cache, older uses local dir)
-  CBM_FOUND=false
-  CBM_DB="$HOME/.cache/codebase-memory-mcp"
-  [ -d ".codebase-memory" ] && CBM_FOUND=true
-  [ -f ".codebase-memory.db" ] && CBM_FOUND=true
-  [ -d "$CBM_DB" ] && CBM_FOUND=true
-
-  if [ "$CBM_FOUND" = true ]; then
-    STATE+="cbm:indexed "
-  else
-    WARNINGS+="50+ source files, no codebase index. Install codebase-memory-mcp for 120x fewer orientation tokens. "
   fi
 fi
 

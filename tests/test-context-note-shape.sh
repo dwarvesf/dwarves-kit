@@ -315,7 +315,7 @@ check_ctx_has "empty folder warns missing CLAUDE.md" "No CLAUDE.md in project ro
 check_ctx_has "empty folder reports no spec" "no spec found"
 check_ctx_lacks "empty folder omits branch token" "branch:"
 
-# 8. 60 source files (unindexed, then indexed).
+# 8. 60 source files (unindexed and with cbm artifacts: neither warning nor cbm:indexed).
 R_SRC60="$SANDBOX/r-src60"
 mkrepo "$R_SRC60" main
 mkdir -p "$R_SRC60/src"
@@ -326,13 +326,84 @@ while [ "$i" -le 60 ]; do
 done
 run_hook "$R_SRC60"
 check_shape "60 source files unindexed" "$EVENT_NAME"
-check_ctx_has "60 source files warns missing index" "50+ source files, no codebase index"
+check_ctx_lacks "60 source files omits missing-index warning" "50+ source files"
+check_ctx_lacks "60 source files omits codebase-memory-mcp ask" "codebase-memory-mcp"
+check_ctx_lacks "60 source files omits cbm:indexed" "cbm:indexed"
 
-mkdir -p "$R_SRC60/.codebase-memory"
+mkdir -p "$R_SRC60/.codebase-memory" "$HOME/.cache/codebase-memory-mcp"
+: > "$R_SRC60/.codebase-memory.db"
 run_hook "$R_SRC60"
-check_shape "60 source files indexed" "$EVENT_NAME"
-check_ctx_has "60 source files reports cbm:indexed" "cbm:indexed "
-check_ctx_lacks "60 source files indexed suppresses warning" "50+ source files"
+check_shape "60 source files with cbm artifacts" "$EVENT_NAME"
+check_ctx_lacks "60 source files with cbm artifacts omits cbm:indexed" "cbm:indexed"
+check_ctx_lacks "60 source files with cbm artifacts omits missing-index warning" "50+ source files"
+check_ctx_lacks "60 source files with cbm artifacts omits codebase-memory-mcp ask" "codebase-memory-mcp"
+
+# 8b. Branch-token match carries spec status only (no tasks count, no next sentence).
+R_MASTER_TOK="$SANDBOX/r-master-tok"
+mkrepo "$R_MASTER_TOK" master
+mkdir -p "$R_MASTER_TOK/docs/specs"
+printf 'Status: VALIDATED\n- [x] done\n' > "$R_MASTER_TOK/docs/specs/SPEC-001-master-cleanup.md"
+printf 'Status: DRAFT\n' > "$R_MASTER_TOK/docs/specs/SPEC-002-other.md"
+run_hook "$R_MASTER_TOK"
+check_shape "master branch-token match" "$EVENT_NAME"
+check_ctx_has "master branch-token match keeps spec status" "spec:VALIDATED "
+check_ctx_has "master branch-token match keeps branch" "branch:master "
+check_ctx_lacks "master branch-token match omits review it" "review it"
+check_ctx_lacks "master branch-token match omits tasks count" "tasks:"
+check_ctx_lacks "master branch-token match omits next sentence" "next:"
+
+R_TOK_FEAT="$SANDBOX/r-tok-feat"
+mkrepo "$R_TOK_FEAT" master
+git -C "$R_TOK_FEAT" checkout -q -b feat/gate-cleanup
+mkdir -p "$R_TOK_FEAT/docs/specs"
+printf 'Status: VALIDATED\n- [x] one\n- [ ] two\n' > "$R_TOK_FEAT/docs/specs/SPEC-001-gate.md"
+printf 'Status: DRAFT\n' > "$R_TOK_FEAT/docs/specs/SPEC-002-other.md"
+run_hook "$R_TOK_FEAT"
+check_shape "feature branch-token match VALIDATED" "$EVENT_NAME"
+check_ctx_has "feature branch-token match keeps spec status" "spec:VALIDATED "
+check_ctx_lacks "feature branch-token match omits tasks count" "tasks:"
+check_ctx_lacks "feature branch-token match omits next sentence" "next:"
+
+printf 'Status: DRAFT\n' > "$R_TOK_FEAT/docs/specs/SPEC-001-gate.md"
+run_hook "$R_TOK_FEAT"
+check_shape "feature branch-token match DRAFT" "$EVENT_NAME"
+check_ctx_has "feature branch-token match DRAFT keeps spec status" "spec:DRAFT "
+check_ctx_lacks "feature branch-token match DRAFT omits next sentence" "next:"
+
+# Exact slug match (kind=name) still emits tasks count and next sentence.
+git -C "$R_TOK_FEAT" checkout -q -b feat/gate
+printf 'Status: VALIDATED\n- [x] one\n- [ ] two\n' > "$R_TOK_FEAT/docs/specs/SPEC-001-gate.md"
+run_hook "$R_TOK_FEAT"
+check_shape "exact slug match" "$EVENT_NAME"
+check_ctx_has "exact slug match reports tasks count" "spec:VALIDATED tasks:1/2 "
+check_ctx_has "exact slug match reports next sentence" "next: tasks in progress; say 'continue'"
+
+# 8c. Spec branch with no task list emits no tasks:0/0 and no continue sentence.
+R_NOTASKS="$SANDBOX/r-notasks"
+mkrepo "$R_NOTASKS" master
+git -C "$R_NOTASKS" checkout -q -b feat/notasks
+mkdir -p "$R_NOTASKS/docs/specs"
+printf 'Status: VALIDATED\nSummary without checkboxes.\n' > "$R_NOTASKS/docs/specs/SPEC-001-notasks.md"
+run_hook "$R_NOTASKS"
+check_shape "spec branch VALIDATED without tasks" "$EVENT_NAME"
+check_ctx_has "spec branch without tasks keeps spec status" "spec:VALIDATED "
+check_ctx_lacks "spec branch without tasks omits tasks:0/0" "tasks:"
+check_ctx_lacks "spec branch without tasks omits continue" "continue"
+check_ctx_lacks "spec branch without tasks omits next sentence" "next:"
+
+printf 'Status: APPROVED\nSummary without checkboxes.\n' > "$R_NOTASKS/docs/specs/SPEC-001-notasks.md"
+run_hook "$R_NOTASKS"
+check_shape "spec branch APPROVED without tasks" "$EVENT_NAME"
+check_ctx_has "spec branch APPROVED without tasks keeps spec status" "spec:APPROVED "
+check_ctx_lacks "spec branch APPROVED without tasks omits tasks:0/0" "tasks:"
+check_ctx_lacks "spec branch APPROVED without tasks omits next sentence" "next:"
+
+printf 'Status: VALIDATED\n## Review\nLooks good.\n' > "$R_NOTASKS/docs/specs/SPEC-001-notasks.md"
+run_hook "$R_NOTASKS"
+check_shape "spec branch reviewed without tasks" "$EVENT_NAME"
+check_ctx_has "spec branch reviewed without tasks keeps spec status" "spec:VALIDATED "
+check_ctx_lacks "spec branch reviewed without tasks omits tasks" "tasks:"
+check_ctx_lacks "spec branch reviewed without tasks omits next sentence" "next:"
 
 # 9. 2,000+ character text (ASCII and multi-byte UTF-8 across character 397).
 R_LONG_ASCII="$SANDBOX/r-long-ascii"
