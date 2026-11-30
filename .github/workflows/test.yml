@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.os }}, shard ${{ matrix.shard }}/5)
     # Draft PRs are development, not publish. Every non-PR event (master push,
     # manual dispatch) has no `pull_request` payload, so the first clause keeps
     # those running.
@@ -41,6 +41,10 @@ jobs:
         # context does not exist yet when a job `if` is evaluated, so the `if`
         # form parses but can never see matrix.os (actionlint rejects it).
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
+        # Five shards split a ~45-58 min single-job run to ~10 min per OS while
+        # staying within GitHub Actions' 5-concurrent-macOS-job limit on standard
+        # hosted runners (a 6th macOS shard would queue behind shards 1-5).
+        shard: [1, 2, 3, 4, 5]
     steps:
       # Pinned to release SHA to defend against tag-replay supply-chain attack.
       # Update via Dependabot or manually when checkout cuts a new release.
@@ -83,7 +87,23 @@ jobs:
       # was measured on, and two 60 s suites hit their ceiling. The floor lifts every ceiling to 300 s
       # on that job only: a listed higher ceiling keeps its own value, and a real hang still ends at
       # 300 s. Empty on ubuntu, which falls back to the per-suite file.
-      - name: Run every test suite (tests/run-all.sh)
+      # RUN_ALL_SHARD is passed through env (not interpolated into run:) so tests/run-workflow.sh
+      # stays valid locally (defaulting to 1/1) and shell injection via expressions is impossible.
+      - name: Run test shard ${{ matrix.shard }}/5 (tests/run-all.sh)
         env:
           RUN_ALL_TIMEOUT_FLOOR_SECS: ${{ matrix.os == 'macos-latest' && '300' || '' }}
-        run: bash tests/run-all.sh --all
+          RUN_ALL_SHARD: ${{ matrix.shard }}/5
+        run: bash tests/run-all.sh --all --shard "${RUN_ALL_SHARD:-1/1}" --time
+
+  test-summary:
+    name: test (summary)
+    needs: [test]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all test shards passed
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "test matrix result: $TEST_RESULT"
+          [ "$TEST_RESULT" = "success" ]
