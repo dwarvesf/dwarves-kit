@@ -253,6 +253,44 @@ rc=$?
 chk "set refuses BACKLOG_LOCK_HELD when python3 is absent" "$([ "$rc" -ne 0 ]; echo $?)" "rc=$rc"
 chk "board unchanged when python3 absent with BACKLOG_LOCK_HELD" "$(cmp -s "$SANDBOX/ho.orig" "$B_HO"; echo $?)"
 
+# Third process holds the lock; a child with a wrong parent pid is still refused.
+B_THIRD="$REPO/third-holder.md"
+new_dup_board "$B_THIRD"
+cp "$B_THIRD" "$SANDBOX/third.orig"
+LP_THIRD="$(lock_path_for "$B_THIRD")"
+SENTINEL="$SANDBOX/third.pid"
+STOP_FLAG="$SANDBOX/third.stop"
+BOARD_SYNC_LIB="$SYNC_LIB" python3 - "$B_THIRD" "$SENTINEL" "$STOP_FLAG" <<'PY' >/dev/null 2>&1 &
+import os, sys, time
+sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
+from sync_core import board_lock
+board, sentinel, stop_flag = sys.argv[1:4]
+with board_lock(board):
+    with open(sentinel, "w") as fh:
+        fh.write(str(os.getpid()))
+    for _ in range(200):
+        if os.path.exists(stop_flag):
+            break
+        time.sleep(0.05)
+PY
+THIRD_PID=$!
+for _ in $(seq 1 100); do [ -s "$SENTINEL" ] && break; sleep 0.05; done
+HELD_PID="$(cat "$SENTINEL" 2>/dev/null || true)"
+chk "third process acquired the board lock" "$([ -n "$HELD_PID" ] && [ "$HELD_PID" != "$$" ]; echo $?)" "held_pid=$HELD_PID"
+
+out="$(BACKLOG_LOCK_HELD="${HELD_PID}:${LP_THIRD}" BACKLOG_FILE="$B_THIRD" "$BASH_BIN" "$BL" set WK-001 claimed 2>&1)"
+rc=$?
+chk "set refuses wrong parent pid while third process holds lock" "$([ "$rc" -ne 0 ]; echo $?)" "rc=$rc"
+out="$(BACKLOG_LOCK_HELD="${HELD_PID}:${LP_THIRD}" BACKLOG_FILE="$B_THIRD" "$BASH_BIN" "$BL" dedupe WK-002 2>&1)"
+rc=$?
+chk "dedupe refuses wrong parent pid while third process holds lock" "$([ "$rc" -ne 0 ]; echo $?)" "rc=$rc"
+out="$(BACKLOG_LOCK_HELD="${HELD_PID}:${LP_THIRD}" "$BASH_BIN" "$BL" dedupe-all "$B_THIRD" 2>&1)"
+rc=$?
+chk "dedupe-all refuses wrong parent pid while third process holds lock" "$([ "$rc" -ne 0 ]; echo $?)" "rc=$rc"
+chk "board unchanged after wrong-parent-pid attempts under third-party lock" "$(cmp -s "$SANDBOX/third.orig" "$B_THIRD"; echo $?)"
+: > "$STOP_FLAG"
+wait_bounded "$THIRD_PID" 50 || true
+
 echo "== 4. Normal parent hand-over and single-caller contracts =="
 B_OK="$REPO/handover-ok.md"
 new_dup_board "$B_OK"
@@ -261,18 +299,30 @@ import os, subprocess, sys
 sys.path.insert(0, os.environ["BOARD_SYNC_LIB"])
 from sync_core import board_lock, board_lock_path
 board, sh, bl = sys.argv[1:4]
+lp = board_lock_path(board)
+probe = "import fcntl, sys\nwith open(sys.argv[1], 'r') as f:\n    try:\n        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\n    except BlockingIOError:\n        sys.exit(0)\nsys.exit(1)\n"
 with board_lock(board):
     env = dict(os.environ, BACKLOG_FILE=board,
-               BACKLOG_LOCK_HELD=f"{os.getpid()}:{board_lock_path(board)}")
+               BACKLOG_LOCK_HELD=f"{os.getpid()}:{lp}")
     r1 = subprocess.call([sh, bl, "set", "WK-001", "claimed"], env=env)
+    p1 = subprocess.call([sys.executable, "-c", probe, lp])
     r2 = subprocess.call([sh, bl, "dedupe", "WK-002"], env=env)
-    sys.exit(r1 or r2)
+    p2 = subprocess.call([sys.executable, "-c", probe, lp])
+    sys.exit(r1 or p1 or r2 or p2)
 PY
 wait_bounded "$!" 150
 rc=$?
-chk "normal parent hand-over succeeds for set and dedupe" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "normal parent hand-over succeeds and preserves parent lock" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
 chk "normal hand-over updated WK-001" "$(grep -qE '^\| WK-001 \|.*claimed' "$B_OK"; echo $?)"
 chk "normal hand-over deduped WK-002" "$([ "$(grep -cE '^\| WK-002 \|' "$B_OK")" -eq 1 ]; echo $?)"
+# After parent releases lock, lock is free (child check did not retain it).
+LP_OK="$(lock_path_for "$B_OK")"
+python3 - "$LP_OK" <<'PY'
+import fcntl, sys
+with open(sys.argv[1], "r") as fh:
+    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+PY
+chk "lock is free after parent exits (child check never retains lock)" "$?"
 
 # Single-caller output and exit codes remain unchanged.
 B_SC="$REPO/single-caller.md"
