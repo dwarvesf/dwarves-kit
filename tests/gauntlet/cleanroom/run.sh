@@ -278,7 +278,7 @@ EOF
         ;;
     esac
 
-    git -C "${FIX}" init -q && git -C "${FIX}" add -A && git -C "${FIX}" commit -qm "chore: fixture seed"
+    git -C "${FIX}" init -q && git -C "${FIX}" add -A && git -C "${FIX}" -c gc.auto=0 -c maintenance.auto=false commit -qm "chore: fixture seed"
 
     if [ "${ROW}" = "J9" ]; then
       # Concurrent-contributor plant: a second, already-in-flight branch
@@ -289,7 +289,7 @@ EOF
       git -C "${FIX}" checkout -qb other/logging-tweak
       sed -i.bak 's/usage: cli.js --upper/usage: shout --upper/' "${FIX}/cli.js"
       rm -f "${FIX}/cli.js.bak"
-      git -C "${FIX}" add -A && git -C "${FIX}" commit -qm "chore: tweak usage text (other contributor, in flight)"
+      git -C "${FIX}" add -A && git -C "${FIX}" -c gc.auto=0 -c maintenance.auto=false commit -qm "chore: tweak usage text (other contributor, in flight)"
       git -C "${FIX}" checkout -q "${SEED_BRANCH}"
     fi
 
@@ -312,7 +312,11 @@ EOF
   contributor)
     git clone -q --no-hardlinks . "${STAGE}/work/kit"
     rm -rf "${STAGE}/work/kit/tests/gauntlet" "${STAGE}/work/kit/docs/verification/gauntlet"
-    git -C "${STAGE}/work/kit" add -A && git -C "${STAGE}/work/kit" commit -qm "chore: gauntlet room staging (answer key removed)"
+    # Disable auto-gc/maintenance on the staging commit: git 2.56+ detaches
+    # `git maintenance run --auto` (commit-graph write on >100 commits) in the
+    # background, racing the room bind-mount, RUN_OUT copy, and EXIT cleanup.
+    git -C "${STAGE}/work/kit" add -A \
+      && git -C "${STAGE}/work/kit" -c gc.auto=0 -c maintenance.auto=false commit -qm "chore: gauntlet room staging (answer key removed)"
     cp tests/gauntlet/seed-card-contributor.md "${STAGE}/work/CARD.md"
     cp tests/gauntlet/check-submission-contributor.sh "${STAGE}/work/checks/"
     ;;
@@ -344,6 +348,7 @@ EOF
     git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "${REPO}" add -f -A
     git -c user.name="Gauntlet Seed" -c user.email=seed@gauntlet.local \
         -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+        -c gc.auto=0 -c maintenance.auto=false \
         -C "${REPO}" commit -qm "chore: consumer repo seed"
     cp "${CONSUMER_CARD}" "${STAGE}/work/CARD.md"
     cp "${CONSUMER_CHECKER}" "${STAGE}/work/checks/"
