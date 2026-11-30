@@ -102,6 +102,8 @@ Reader-facing docs refer to the product as **devkit** (one word, lowercase) alon
 
 | Surface | Stable spelling |
 |---|---|
+| GitHub repository | `consolelabs/devkit` (moved from `dwarvesf/dwarves-kit`; private archive `dwarvesf/dwarves-kit-internal`) |
+| Plugin and marketplace | `kit`, `dwarves-marketplace`, `kit@dwarves-marketplace` |
 | Slash commands | `/kit:*` (for example `/kit:start`, `/kit:spec`, `/kit:ship`) |
 | Project and kit config | `.kit.toml`, `kit.toml`, `.kit/` |
 | Install and runtime paths | `~/.claude/dwarves-kit`, `~/.config/dwarves-kit`, `~/.local/state/dwarves-kit`, `~/.cache/dwarves-kit`, `~/Library/Logs/dwarves-kit` |

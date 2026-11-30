@@ -1,6 +1,6 @@
 # Releasing
 
-Channel: GitHub Releases (dwarvesf/dwarves-kit) and Claude Code plugin marketplace (kit@dwarves-marketplace)
+Channel: GitHub Releases (consolelabs/devkit) and Claude Code plugin marketplace (kit@dwarves-marketplace)
 
 ## Steps
 

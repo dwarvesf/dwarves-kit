@@ -84,6 +84,6 @@ Mirrored in `docs/team/TEAM-WORKFLOW.md` (BLD-01, BLD-02): `scripts/doctor.sh --
 
 | Door | Paths | Second yes |
 |---|---|---|
-| Core gates | `hooks/`, `lib/gate/`, `install.sh`, `SECURITY.md`, `LICENSE` | `@dwarvesf` |
+| Core gates | `hooks/`, `lib/gate/`, `install.sh`, `SECURITY.md`, `LICENSE` | `@consolelabs` |
 
 <!-- provenance: SPEC-070, SPEC-063, ADR-0031, SPEC-128, SPEC-129, SPEC-132 -->
