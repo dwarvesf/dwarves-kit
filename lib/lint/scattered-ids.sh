@@ -61,7 +61,7 @@ zone_files() {
   case "$1" in
     hooks)      git ls-files 'hooks/*.sh' ;;
     bin)        git ls-files 'bin/*' ;;
-    skills)     git ls-files 'skills/*/SKILL.md' ;;
+    skills)     git ls-files '.agents/skills/*/SKILL.md' ;;
     agents)     git ls-files 'agents/*.md' ;;
     commands)   git ls-files 'commands/*.md' ;;
     lib)        git ls-files 'lib/*.sh' 'lib/*/*.sh' 'lib/*/*/*.sh' 'lib/*/*.py' 'lib/*/*/*.py' \

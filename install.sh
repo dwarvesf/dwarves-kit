@@ -125,15 +125,21 @@ if [ "${1:-}" = "--uninstall" ]; then
     fi
   done
 
-  # Remove skills (glob over every skills/*/SKILL.md the kit ships, not a hardcoded
-  # single name, so a newly-promoted skill uninstalls too without an install.sh edit).
-  for SKILL_FILE in "$KIT_DIR/skills/"*/SKILL.md; do
+  # Remove skill links pointing into the kit; never remove links or folders pointing elsewhere.
+  for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
     [ -f "$SKILL_FILE" ] || continue
     SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
-    if [ -d "$CLAUDE_DIR/skills/$SKILL_NAME" ]; then
-      rm -rf "$CLAUDE_DIR/skills/$SKILL_NAME"
-      echo "[ok] Removed skill: $SKILL_NAME"
+    SKILL_SRC="$(cd -P "$KIT_DIR/.agents/skills/$SKILL_NAME" && pwd)"
+    OLD_COPY="$CLAUDE_DIR/skills/$SKILL_NAME"
+    if [ -d "$OLD_COPY" ] && [ ! -L "$OLD_COPY" ] && [ "$(cd -P "$OLD_COPY" && pwd)" != "$SKILL_SRC" ] \
+       && [ "$(ls -A "$OLD_COPY")" = "SKILL.md" ]; then
+      rm -rf "$OLD_COPY"; echo "[ok] Removed old skill copy: $SKILL_NAME"
     fi
+    for SKILL_LINK in "$CLAUDE_DIR/skills/$SKILL_NAME" "$HOME/.agents/skills/$SKILL_NAME"; do
+      if [ -L "$SKILL_LINK" ] && [ "$(cd -P "$SKILL_LINK" 2>/dev/null && pwd)" = "$SKILL_SRC" ]; then
+        rm "$SKILL_LINK"; echo "[ok] Removed skill: $SKILL_NAME"
+      fi
+    done
   done
 
   # Remove output-style symlinks (only links that point at the kit; a real file stays)
@@ -608,6 +614,23 @@ if [ "$KIT_PLUGIN_PRESENT" -eq 1 ] && [ "$KIT_FORCE_BOTH" -eq 0 ]; then
     done
     unset _m
   fi
+  # Link skills into ~/.agents/skills only (the plugin serves Claude's kit: skills,
+  # so linking ~/.claude/skills would double them). Never overwrite a folder or link the kit does not own.
+  mkdir -p "$HOME/.agents/skills"
+  for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
+    [ -f "$SKILL_FILE" ] || continue
+    SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
+    SKILL_SRC="$(cd -P "$KIT_DIR/.agents/skills/$SKILL_NAME" && pwd)"
+    SKILL_DST="$HOME/.agents/skills/$SKILL_NAME"
+    [ "$(cd -P "$SKILL_DST" 2>/dev/null && pwd)" = "$SKILL_SRC" ] && continue
+    if [ -L "$SKILL_DST" ]; then
+      case "$(readlink "$SKILL_DST")" in "$KIT_DIR"/*) ;; *) echo "[warn] $SKILL_DST links elsewhere; left as is"; continue ;; esac
+    elif [ -e "$SKILL_DST" ]; then
+      echo "[warn] $SKILL_DST is not the kit's; left as is"; continue
+    fi
+    ln -sfn "$KIT_DIR/.agents/skills/$SKILL_NAME" "$SKILL_DST"
+    echo "[ok] Linked skill: $SKILL_NAME"
+  done
   echo ""
   echo "Legacy doc paths (bash ~/.claude/dwarves-kit/lib/*.sh) now resolve."
   echo "Full bash install anyway (hooks then fire twice): bash install.sh --force-both"
@@ -1017,16 +1040,28 @@ else
   done
 fi
 
-# 4. Copy skills (symlinks don't always work for skills). Loop over every
-# skills/*/SKILL.md the kit ships (glob, not a hardcoded single skill), so a newly
-# promoted top-level skill installs regardless of merge order with whatever branch
-# added it.
-for SKILL_FILE in "$KIT_DIR/skills/"*/SKILL.md; do
+# 4. Link skills from .agents/skills into Claude and user .agents roots.
+mkdir -p "$CLAUDE_DIR/skills" "$HOME/.agents/skills"
+for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
   [ -f "$SKILL_FILE" ] || continue
   SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
-  mkdir -p "$CLAUDE_DIR/skills/$SKILL_NAME"
-  cp "$SKILL_FILE" "$CLAUDE_DIR/skills/$SKILL_NAME/SKILL.md"
-  echo "[ok] Installed skill: $SKILL_NAME"
+  SKILL_SRC="$(cd -P "$KIT_DIR/.agents/skills/$SKILL_NAME" && pwd)"
+  for SKILL_DST in "$CLAUDE_DIR/skills/$SKILL_NAME" "$HOME/.agents/skills/$SKILL_NAME"; do
+    # Already the kit's folder (a link, or a skills root aliased to the kit): nothing to do.
+    [ "$(cd -P "$SKILL_DST" 2>/dev/null && pwd)" = "$SKILL_SRC" ] && continue
+    # An old install left a real folder holding only the copied SKILL.md under ~/.claude/skills.
+    if [ "$SKILL_DST" = "$CLAUDE_DIR/skills/$SKILL_NAME" ] && [ -d "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ] \
+       && [ "$(ls -A "$SKILL_DST")" = "SKILL.md" ]; then
+      rm -rf "$SKILL_DST"
+    fi
+    if [ -L "$SKILL_DST" ]; then
+      case "$(readlink "$SKILL_DST")" in "$KIT_DIR"/*) ;; *) echo "[warn] $SKILL_DST links elsewhere; left as is"; continue ;; esac
+    elif [ -e "$SKILL_DST" ]; then
+      echo "[warn] $SKILL_DST is not the kit's; left as is"; continue
+    fi
+    ln -sfn "$KIT_DIR/.agents/skills/$SKILL_NAME" "$SKILL_DST"
+  done
+  echo "[ok] Linked skill: $SKILL_NAME"
 done
 
 # 4a. Output styles (SPEC-252): symlink every output-styles/<name>.md into
@@ -1201,7 +1236,7 @@ ls -1 "$CLAUDE_DIR/commands/"*.md 2>/dev/null | while read f; do
 done
 
 echo "Skills:"
-find "$CLAUDE_DIR/skills" -name "SKILL.md" 2>/dev/null | while read f; do
+find -L "$CLAUDE_DIR/skills" -name "SKILL.md" 2>/dev/null | while read f; do
   DIR=$(dirname "$f")
   echo "  $(basename "$DIR")"
 done

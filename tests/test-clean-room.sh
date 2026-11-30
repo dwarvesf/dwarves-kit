@@ -80,7 +80,7 @@ run() { OUT="$(cd "$REPO" && cr "$@" 2>&1)"; RC=$?; printf '%s\n' "$OUT" >> "$OU
 # operator config dir, as lib/config/data-path.sh resolves them). A kit feature that writes
 # anywhere else in HOME, or a stranger's legacy ~/.claude/dwarves-kit/state, fails the run.
 ALLOWED_WRITE_DIRS=("$HOME_DIR/.claude" "$HOME_DIR/.local/bin" "$HOME_DIR/.local/state/dwarves-kit"
-                    "$HOME_DIR/.cache/dwarves-kit" "$HOME_DIR/.config/dwarves-kit"
+                    "$HOME_DIR/.cache/dwarves-kit" "$HOME_DIR/.config/dwarves-kit" "$HOME_DIR/.agents/skills"
                     "$REPO" "$REMOTE" "$TMP_DIR" "$BIN_DIR")
 # The harness's own bookkeeping files in the sandbox root.
 HARNESS_PATHS=("$OUT_LOG" "$MARKER")

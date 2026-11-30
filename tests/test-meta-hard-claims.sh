@@ -108,7 +108,7 @@ EOF
 doc_files() {
   ( cd "$KIT_DIR" && {
       ls ./*.md 2>/dev/null
-      find docs commands skills examples agents -type f \( -name '*.md' -o -name '*.txt' -o -name '*.svg' \) \
+      find docs commands .agents/skills examples agents -type f \( -name '*.md' -o -name '*.txt' -o -name '*.svg' \) \
         -not -path 'docs/specs/*' -not -path 'docs/verification/*' -not -path 'docs/research/*' \
         -not -path 'docs/retro/*' -not -path 'docs/decisions/*' -not -path 'docs/implementation-notes/*' \
         -not -path 'docs/handoff/*' -not -path 'docs/releases/*' -not -path 'docs/briefs/*' \

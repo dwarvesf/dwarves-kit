@@ -397,7 +397,7 @@ Output:
   PASS floor-additive-workflow-is-sized
   PASS ship-rule-floor-sizes-workflow-add
 
-Mutation: sed -i.bak 's/if \[ "$bestkind" = ci \] \&\& _floor_workflow_additive/if false \&\& _floor_workflow_additive/' lib/classify/lane-classify.sh; mv lib/classify/lane-classify.sh.bak /private/tmp/claude-501/-Users-tieubao--orca-bots-personal/2ae980b7-b8d1-428d-ae0a-b527c4058063/scratchpad/lc.bak2
+Mutation: sed -i.bak 's/if \[ "$bestkind" = ci \] \&\& _floor_workflow_additive/if false \&\& _floor_workflow_additive/' lib/classify/lane-classify.sh; mv lib/classify/lane-classify.sh.bak $SCRATCH/lc.bak2
 Changed: lib/classify/lane-classify.sh
 Exit: 1 (under mutation, RED expected)
 Output:
@@ -423,7 +423,7 @@ Output:
   PASS floor-workflow-base-unclassifiable-keeps-full
   PASS floor-workflow-base-byte-rule
 
-Mutation: sed -i.bak -E '/# chk:([A-Za-z0-9]+ )*(G|R3|R10|F2)( [A-Za-z0-9]+)*$/s/(bad|unsafe)\(/ign(/; /# chk:([A-Za-z0-9]+ )*(G|R3|R10|F2)( [A-Za-z0-9]+)*$/s/return 1/true/' lib/classify/lane-classify.sh; mv lib/classify/lane-classify.sh.bak /private/tmp/claude-501/-Users-tieubao--orca-bots-personal/2ae980b7-b8d1-428d-ae0a-b527c4058063/scratchpad/lc.bak3
+Mutation: sed -i.bak -E '/# chk:([A-Za-z0-9]+ )*(G|R3|R10|F2)( [A-Za-z0-9]+)*$/s/(bad|unsafe)\(/ign(/; /# chk:([A-Za-z0-9]+ )*(G|R3|R10|F2)( [A-Za-z0-9]+)*$/s/return 1/true/' lib/classify/lane-classify.sh; mv lib/classify/lane-classify.sh.bak $SCRATCH/lc.bak3
 Changed: lib/classify/lane-classify.sh
 Exit: 1 (under mutation, RED expected)
 Output:
@@ -445,7 +445,7 @@ Output:
   PASS floor-additive-workflow-is-sized
   PASS floor-comment-edit-is-sized-and-logged
 
-Mutation: sed -i.bak -E 's/^_floor_sized_note\(\) \{/_floor_sized_note() { return 0;/' lib/classify/lane-classify.sh; mv lib/classify/lane-classify.sh.bak /private/tmp/claude-501/-Users-tieubao--orca-bots-personal/2ae980b7-b8d1-428d-ae0a-b527c4058063/scratchpad/lc.bak4
+Mutation: sed -i.bak -E 's/^_floor_sized_note\(\) \{/_floor_sized_note() { return 0;/' lib/classify/lane-classify.sh; mv lib/classify/lane-classify.sh.bak $SCRATCH/lc.bak4
 Changed: lib/classify/lane-classify.sh
 Exit: 1 (under mutation, RED expected)
 Output:

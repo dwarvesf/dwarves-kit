@@ -389,7 +389,7 @@ macOS has a BSD `stat` that rejects `-c`, so the BSD-first line passes there by 
 
 ```
 Command: bash lib/gate/negctl.sh "$PWD" "PATH=$GSTAT:$PATH bash lib/session/tests/test-handoffs.sh" "<restore: mtime=\"$(stat -f '%m' \"$f\" 2>/dev/null || stat -c '%Y' \"$f\" 2>/dev/null)\">"
-Command: PATH=/private/tmp/claude-501/-Users-tieubao-workspace-tieubao-ops-toolkit/ec4ab502-2444-4394-bd5d-3a50deac26b5/scratchpad/m/gstatdir:$PATH bash lib/session/tests/test-handoffs.sh
+Command: PATH=$SCRATCH/m/gstatdir:$PATH bash lib/session/tests/test-handoffs.sh
 Exit: 0 (green before mutation)
 Output:
     ok: two roots, given order, one total
@@ -403,7 +403,7 @@ Output:
   
   smoke: all 43 passed
 
-Mutation: python3 /private/tmp/claude-501/-Users-tieubao-workspace-tieubao-ops-toolkit/ec4ab502-2444-4394-bd5d-3a50deac26b5/scratchpad/m/r4/mut.py
+Mutation: python3 $SCRATCH/m/r4/mut.py
 Changed: lib/session/handoffs.sh
 Exit: 1 (under mutation, RED expected)
 Output:

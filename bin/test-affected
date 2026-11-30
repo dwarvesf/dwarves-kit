@@ -148,9 +148,11 @@ sha() { if command -v shasum >/dev/null 2>&1; then shasum -a 256; else sha256sum
   git -c core.quotepath=off diff --name-only HEAD 2>/dev/null || true
   git -c core.quotepath=off ls-files --others --exclude-standard
 } | grep -v '^$' | sort -u >"$TMP/changed" || true
+# .agents/skills is the real skills root; suites name it through the `skills` link.
+sed -n "s|^\.agents/skills/|skills/|p" "$TMP/changed" >>"$TMP/changed"; sort -u -o "$TMP/changed" "$TMP/changed"
 
 # --- source universe (for the cache key) and its token map: path and basename -> path ---
-git -c core.quotepath=off ls-files -co --exclude-standard -- 'lib/*.sh' 'tests/lib/*.sh' 'hooks/*' 'bin/*' 'commands/*.md' 'skills/*.md' 'agents/*.md' \
+git -c core.quotepath=off ls-files -co --exclude-standard -- 'lib/*.sh' 'tests/lib/*.sh' 'hooks/*' 'bin/*' 'commands/*.md' '.agents/skills/*.md' 'agents/*.md' \
   | grep -v '/tests/' | sort -u | while IFS= read -r s; do [ -f "$s" ] && printf '%s\n' "$s"; done >"$TMP/sources" || true
 # Basenames of 5 chars or fewer (`board`, `lint`) match half the suite; only the path counts.
 while IFS= read -r s; do

@@ -13,7 +13,7 @@ Delta from `_meta/megagoals/cc-elevation/goals/01-observability.md`. Not a resta
 - Why: matches the repo's other bare-script tools (`migrate-op-refs`, `book-dedup`), and a dependency-free script can run from anywhere including a future hook context.
 
 ## 2026-06-14 Project slugs start with a dash (CLI gotcha)
-- Constraint the spec missed: Claude Code names project dirs by the cwd path with `/` -> `-`, so a slug like `-Users-tieubao-...` begins with `-` and argparse reads it as a flag.
+- Constraint the spec missed: Claude Code names project dirs by the cwd path with `/` -> `-`, so a slug like `-Users-<user>-...` begins with `-` and argparse reads it as a flag.
 - Handling: use the equals form `--project=<slug>`. The default mode (`--root` + `--days`, the global digest) does not hit this. Documented in README.
 
 ## 2026-06-14 hook_label is imperfect for long-text inline hooks
