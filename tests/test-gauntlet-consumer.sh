@@ -84,9 +84,11 @@ EOF
 
 git -c init.defaultBranch=main -C "${T}/consumer-src" init -q
 git -C "${T}/consumer-src" add -A
-git -c user.name="Test Author" -c user.email=test@example.local \
-    -c commit.gpgsign=false -c core.hooksPath=/dev/null \
-    -C "${T}/consumer-src" commit -qm "chore: consumer fixture seed"
+GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+  git -c user.name="Test Author" -c user.email=test@example.local \
+      -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+      -c gc.auto=0 -c maintenance.auto=false \
+      -C "${T}/consumer-src" commit -qm "chore: consumer fixture seed"
 git -C "${T}/consumer-src" archive HEAD > "${T}/caller/consumer.tar"
 
 cat > "${T}/caller/card.md" <<'EOF'
@@ -202,7 +204,7 @@ if ! grep '^build ' "${LOG2A}" | grep -q 'dummy-probe-key-not-in-build'; then
 else
   bad "variant build receives no ANTHROPIC_API_KEY"
 fi
-CTX_FILES="$(find "${SNAP2A}/prereq-ctx" -maxdepth 1 -mindepth 1 -exec basename {} \; | sort | tr '\n' ',')"
+CTX_FILES="$(find "${SNAP2A}/prereq-ctx" -maxdepth 1 -mindepth 1 -exec basename {} \; | LC_ALL=C sort | tr '\n' ',')"
 assert_eq "variant build context contains only Dockerfile and prereq.sh" "${CTX_FILES}" "Dockerfile,prereq.sh,"
 check "variant Dockerfile inherits FROM kit-gauntlet-room" grep -q '^FROM kit-gauntlet-room$' "${SNAP2A}/prereq-ctx/Dockerfile"
 check "variant Dockerfile cleans up /tmp/gauntlet-prereq.sh" grep -q 'rm -f /tmp/gauntlet-prereq.sh' "${SNAP2A}/prereq-ctx/Dockerfile"
@@ -315,11 +317,18 @@ echo "== 4. user and contributor personas: rule-7 intact and byte-identical comm
 assert_parity() { # <name> <prefix-a> <prefix-b> <suffix>
   local name="$1" pa="$2" pb="$3" suf="$4"
   local a="${pa}.${suf}" b="${pb}.${suf}"
-  if [ "$(cat "${pa}.rc")" = "0" ] && [ "$(cat "${pb}.rc")" = "0" ] \
+  local rca rcb
+  rca="$(cat "${pa}.rc")"
+  rcb="$(cat "${pb}.rc")"
+  if [ "${rca}" = "0" ] && [ "${rcb}" = "0" ] \
      && [ -s "${a}" ] && [ -s "${b}" ] && cmp -s "${a}" "${b}"; then
     ok "${name}"
+  elif [ "${rca}" != "0" ] || [ "${rcb}" != "0" ]; then
+    bad "${name} (old.rc=${rca}, new.rc=${rcb})"
+  elif [ ! -s "${a}" ] || [ ! -s "${b}" ]; then
+    bad "${name} (empty output)"
   else
-    bad "${name}"
+    bad "${name} (content differs)"
   fi
 }
 
@@ -328,25 +337,33 @@ run_and_normalize() { # <script> <out-prefix> <persona> [row]
   local log="${prefix}.log" snap="${prefix}.snap" out="${prefix}.out" rc=0
   mkdir -p "${snap}"
   : > "${log}"
-  # Supply explicit git author/committer identity for run.sh's user and
-  # contributor fixture commits (and the origin/master baseline copy): Linux CI
-  # runners have no global git user.name/user.email and no GECOS/FQDN fallback,
-  # so bare `git commit` exits 128 before docker is ever invoked.
+  # Supply explicit git identity, pinned commit timestamps, and disable detached
+  # auto-gc/maintenance for run.sh's user and contributor fixture commits (and
+  # the origin/master baseline copy): Linux CI runners have no global git
+  # identity, and git 2.56+ detaches `git maintenance run --auto` (writing
+  # commit-graphs/tmp_graph_* and commit-graph-chain.lock) on the cloned >100-
+  # commit contributor repo, racing stub docker's `cp -R` on /work/kit/.git.
   if [ -n "${row}" ]; then
     PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${log}" STUB_DOCKER_SNAP="${snap}" \
       GIT_AUTHOR_NAME="Test Author" GIT_AUTHOR_EMAIL="test@example.local" \
       GIT_COMMITTER_NAME="Test Author" GIT_COMMITTER_EMAIL="test@example.local" \
-      GIT_CONFIG_COUNT=2 \
+      GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+      GIT_CONFIG_COUNT=4 \
       GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
       GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+      GIT_CONFIG_KEY_2=gc.auto GIT_CONFIG_VALUE_2=0 \
+      GIT_CONFIG_KEY_3=maintenance.auto GIT_CONFIG_VALUE_3=false \
       PROBE_CMD="exit 0" bash "${script}" "${persona}" "${row}" > "${out}" 2>&1 || rc=$?
   else
     PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${log}" STUB_DOCKER_SNAP="${snap}" \
       GIT_AUTHOR_NAME="Test Author" GIT_AUTHOR_EMAIL="test@example.local" \
       GIT_COMMITTER_NAME="Test Author" GIT_COMMITTER_EMAIL="test@example.local" \
-      GIT_CONFIG_COUNT=2 \
+      GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" \
+      GIT_CONFIG_COUNT=4 \
       GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
       GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+      GIT_CONFIG_KEY_2=gc.auto GIT_CONFIG_VALUE_2=0 \
+      GIT_CONFIG_KEY_3=maintenance.auto GIT_CONFIG_VALUE_3=false \
       PROBE_CMD="exit 0" bash "${script}" "${persona}" > "${out}" 2>&1 || rc=$?
   fi
   printf '%s\n' "${rc}" > "${prefix}.rc"

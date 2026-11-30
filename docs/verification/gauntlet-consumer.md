@@ -210,6 +210,84 @@ Output:
 Verdict: PASS
 ```
 
+## Contributor parity flake fix (detached git maintenance race)
+
+On `ubuntu-latest` CI (commit `624b025`, run `46459205018`), `tests/test-gauntlet-consumer.sh` failed 56/59 on the three `contributor` parity assertions (`docker commands`, `stdout`, `staged /work tree`) while `user doorway`, `user J4`, `new-contrib` staging checks, and the negative control all passed.
+
+- **Cause:** On `git 2.56.1` (Ubuntu 26.04 and Homebrew), `git commit` forks `git maintenance run --auto --quiet --detach`. A fresh CI checkout (`actions/checkout`) sets `gc.auto 0` only in the parent repo's `.git/config` and has no `.git/objects/info/commit-graphs/`. When `run.sh`'s `contributor` arm runs `git clone -q --no-hardlinks . "${STAGE}/work/kit"` and `git -C "${STAGE}/work/kit" commit -qm ...`, the clone does not inherit `gc.auto 0` and has >100 commits (about 1,618), crossing `maintenance.commit-graph.auto`. Detached `git commit-graph write --split --reachable` asynchronously creates and renames `commit-graphs/commit-graph-chain.lock` and `commit-graphs/tmp_graph_XXXXXX` inside `${STAGE}/work/kit/.git/objects/info/` (observed at `+16.18ms` to `+16.79ms` after `git commit` exits on this host). Stub `docker run` immediately runs `cp -R "${host_dir}/." "${SNAP}/work/"` under `set -euo pipefail`; when `cp -R` stats a temp/lock file between `readdir()` and rename, GNU `cp` fails with `cp: cannot stat '.../commit-graphs/tmp_graph_...': No such file or directory` (exit 1), turning `<prefix>.rc` non-zero and failing all three `contributor` `assert_parity` checks simultaneously.
+- **Why `run.sh` changed too:** Real `run.sh` users hit the same detached host-side `git maintenance` process mutating `/work/kit/.git` concurrently with the `-u node` container bind-mount, `RUN_OUT` copy (`cp -R`), and `EXIT` cleanup (`rm -rf "${STAGE}"`). `run.sh` now passes `-c gc.auto=0 -c maintenance.auto=false` on its staging `git commit` calls.
+- **Test fix (`tests/test-gauntlet-consumer.sh`):** `run_and_normalize` now passes `gc.auto=0` and `maintenance.auto=false` (`GIT_CONFIG_COUNT=4`) so both the current `run.sh` and the `origin/master` baseline copy suppress detached maintenance, pins `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE`, uses `LC_ALL=C sort` on `prereq-ctx`, and reports failure reasons (`old.rc`/`new.rc`, `empty output`, `content differs`) directly on `assert_parity` `FAIL` lines.
+- **Pre-fix vs post-fix bounded loops:**
+  - Full contributor parity loop against a fresh CI-like checkout (before fix): `0/10` system, `0/10` GNU + 1.1s sleep across second boundary, `0/30` GNU, `0/30` system (macOS AMFI/fork delay on `docker build` pushed `cp -R` past the 16ms NVMe commit-graph window).
+  - Direct 0-40ms `cp -R` vs detached `git maintenance` race loop against a fresh CI-like checkout (before fix): `2/60` failures on GNU `cp` (`3.3%`, plus `1/60` in the initial sweep, `3/120` total) with `cp: cannot stat '.../commit-graphs/tmp_graph_tP1CvL': No such file or directory`; `0/60` on BSD `cp`.
+  - Same bounded race loop after fix (`gc.auto=0`, `maintenance.auto=false`): `0/60` GNU, `0/60` system.
+  - Post-fix contributor parity loop against a fresh CI-like checkout (also asserting zero `commit-graphs/` created in staged `kit/.git`): `0/10` GNU + 1.1s sleep, `0/10` system.
+
+```text
+Command: shellcheck -x tests/gauntlet/cleanroom/run.sh tests/test-gauntlet-consumer.sh && /bin/bash tests/test-gauntlet-consumer.sh && /opt/homebrew/bin/bash tests/test-gauntlet-consumer.sh
+Exit: 0
+Output:
+=== bash 3.2 ===
+  PASS  contributor docker commands byte-identical before/after
+  PASS  contributor stdout byte-identical before/after
+  PASS  contributor staged /work tree byte-identical before/after
+  PASS  negative control: mutated user docker command is caught
+== 59 passed, 0 failed ==
+=== bash 5 ===
+  PASS  contributor docker commands byte-identical before/after
+  PASS  contributor stdout byte-identical before/after
+  PASS  contributor staged /work tree byte-identical before/after
+  PASS  negative control: mutated user docker command is caught
+== 59 passed, 0 failed ==
+Verdict: PASS
+```
+
+```text
+Command: PATH="<BREW_PREFIX>/opt/coreutils/libexec/gnubin:<BREW_PREFIX>/opt/gnu-tar/libexec/gnubin:<BREW_PREFIX>/opt/gnu-sed/libexec/gnubin:<BREW_PREFIX>/opt/gawk/libexec/gnubin:$PATH" GIT_CONFIG_PARAMETERS="'user.useConfigOnly=true'" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 /opt/homebrew/bin/bash tests/test-gauntlet-consumer.sh
+Exit: 0
+Output:
+  PASS  contributor docker commands byte-identical before/after
+  PASS  contributor stdout byte-identical before/after
+  PASS  contributor staged /work tree byte-identical before/after
+  PASS  negative control: mutated user docker command is caught
+== 59 passed, 0 failed ==
+Verdict: PASS
+```
+
+```text
+Command: bounded 60-iteration race loop (before fix vs after fix) + 10-iteration post-fix parity loop (GNU+1.1s sleep and system tools)
+Exit: 0
+Output:
+SUMMARY mode=gnu disable_maint=0 fails=2/60
+SAMPLE_ERR: cp: cannot stat '<TMP>/iter-21/work/kit/.git/objects/info/./commit-graphs/tmp_graph_tP1CvL': No such file or directory
+SUMMARY mode=sys disable_maint=0 fails=0/60
+SUMMARY mode=gnu disable_maint=1 fails=0/60
+SUMMARY mode=sys disable_maint=1 fails=0/60
+SUMMARY postfix-parity mode=gnu sleep=1.1 fails=0/10
+SUMMARY postfix-parity mode=sys sleep=0 fails=0/10
+Verdict: PASS
+```
+
+### 4. Contributor-only docker argument drift negative control
+
+In a throwaway copy of this repo (with `origin/master` ref preserved), added `-e CONTRIB_DRIFT=1` to `docker run` only when `PERSONA=contributor`, and ran `bash tests/test-gauntlet-consumer.sh`. The contributor docker parity assertion turned red while `user doorway` and `user J4` remained green.
+
+```text
+Command: bash tests/test-gauntlet-consumer.sh   (with -e CONTRIB_DRIFT=1 planted on contributor arm only in throwaway copy)
+Exit: 1
+Output:
+  PASS  user doorway docker commands byte-identical before/after
+  PASS  user doorway stdout byte-identical before/after
+  PASS  user doorway staged /work tree byte-identical before/after
+  PASS  user J4 docker commands byte-identical before/after
+  PASS  user J4 staged /work tree byte-identical before/after
+  FAIL  contributor docker commands byte-identical before/after (content differs)
+  PASS  contributor stdout byte-identical before/after
+  PASS  contributor staged /work tree byte-identical before/after
+== 58 passed, 1 failed ==
+Verdict: PASS
+```
+
 ## Rollback
 
 Revert the branch commits (`git revert <sha>`). The change is additive to `tests/gauntlet/cleanroom/run.sh`, its tests, and docs; it writes no persistent host state, touches no hooks or gates, and leaves `user` and `contributor` commands and base image `kit-gauntlet-room` unchanged.
