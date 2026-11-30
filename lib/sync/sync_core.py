@@ -248,7 +248,7 @@ def board_lock(path):
     """
     with open(board_lock_path(path), "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
-        yield
+        yield fh
 
 
 def next_id(text: str, prefix: str = "ID", path=None) -> int:

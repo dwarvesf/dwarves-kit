@@ -530,7 +530,7 @@ against any of these bare tokens as covered without a registry row.
 | KIT_REF | `lib/adopt.sh`: the literal `~/.claude/dwarves-kit` string written into a consumer's AGENTS.md for its own shell to expand; assigned, never env-read. |
 | BACKLOG_SH | `lib/board/board.sh`: computed path, not env-overridable. |
 | HARVEST_SWEEP_CHILD | `hooks/harvest_sweep.py` sets `=1` on its own extractor child; `hooks/harvest.sh` exits 0 on it so the sweep's own transcripts are not self-harvested. A parent-to-child marker, never operator-set. |
-| BACKLOG_LOCK_HELD | `lib/board/backlog.sh` `_board_locked`: reentrancy marker the parent sets on the child it re-execs under the shared flock, never read from the ambient environment. |
+| BACKLOG_LOCK_HELD | `lib/board/backlog.sh` `_board_locked`: inherited lock file descriptor number passed from the holder to the child under `sync_core.board_lock`, verified against the target lock path and an active exclusive flock. |
 | CC_BACKLOG_BACKLOG_FIX | `lib/stats/tests/test-deviation-rate.sh`: test-fixture-local, assigned then used in the same file, never read as inherited env. |
 | SKILL_CURATOR_LEDGER | `lib/skill-curator/lib/common.sh`: derived from `SKILL_CURATOR_STATE_DIR`, not independently env-read. |
 | SKILL_CURATOR_LIB | `lib/skill-curator/lib/common.sh`: computed via `BASH_SOURCE`. |
