@@ -45,7 +45,7 @@
 | Cost | sum `message.usage` per `message.model`; `model_cost` applies dated `PRICING` (unknown -> `?`); cache-hit = read/(read+create) | `bin/cc-observe` `collect()` + `model_cost`/`cost_rows` |
 | Tests | 26 assertions incl. latency + sidechain + thrash + skill-precision + interruption + archetype-sidechain + unknown-family-cost negative controls | `tests/smoke.sh` |
 
-No wrapper, no daemon, no dotfiles change (the transcript already records hook timing). See `docs/implementation-notes/01-observability.md`.
+No wrapper, no daemon, no dotfiles change (the transcript already records hook timing). See `history/2026-12-01:lib/session/observe/docs/implementation-notes/01-observability.md`.
 
 ## Confirmation run-table
 

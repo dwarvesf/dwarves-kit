@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-orchestrate-serial-join.sh -- the serial path of a tiered mega-goal joins once per DAG level
-# (docs/specs/SPEC-421-tiered-verification.md rule 4; docs/implementation-notes/serial-path-join.md).
+# (docs/specs/SPEC-421-tiered-verification.md rule 4; history/2026-12-01:docs/implementation-notes/serial-path-join.md).
 # Offline: a throwaway repo from tests/lib/node-fixture.sh and a mock `claude` that merges the node's
 # branch into origin main and flips the box, the way a serial worker merges its own PR.
 set -uo pipefail

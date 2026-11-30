@@ -26,7 +26,7 @@ Verdict: PASS
 
 ## Negative controls
 
-Each mutation below ran on a temp copy of the runner (next to a copy of `package.json`) outside any git work tree, selected with `UI_VERIFY_RUNNER`, with the one case run alone. The red lines are copied as the implementation notes recorded them (`docs/implementation-notes/ui-acceptance-verifier.md`: build logs A1 and A2, fix round F1) and, for round F4, as recorded in the shell during that round. Fix round F2 recorded no per-mutation table, so none of its controls is copied here. The controls that run inside the suite (a resolver copy without the entry, agent file and battery copies, MANUAL and README copies, a fixture copy without `wall.html`, a PATH without node, the synthetic live records) need no copy of the runner and are asserted by the suite itself.
+Each mutation below ran on a temp copy of the runner (next to a copy of `package.json`) outside any git work tree, selected with `UI_VERIFY_RUNNER`, with the one case run alone. The red lines are copied as the implementation notes recorded them (`history/2026-12-01:docs/implementation-notes/ui-acceptance-verifier.md`: build logs A1 and A2, fix round F1) and, for round F4, as recorded in the shell during that round. Fix round F2 recorded no per-mutation table, so none of its controls is copied here. The controls that run inside the suite (a resolver copy without the entry, agent file and battery copies, MANUAL and README copies, a fixture copy without `wall.html`, a PATH without node, the synthetic live records) need no copy of the runner and are asserted by the suite itself.
 
 | Round | Mutation | Case | Red line |
 |---|---|---|---|
@@ -291,7 +291,7 @@ To redo one live dispatch:
 
 ## Observations
 
-Two things the guards do not stop, measured in the real browser by case `observed-residuals` (Playwright 1.65.1, headless Chromium on macOS). The worker case asserts only that the page settled; the counts print as NOTE lines. The 307 hop was first recorded here as unseen and is now detected: see `docs/verification/ui-verify-hop-detect.md`.
+Two things the guards do not stop, measured in the real browser by case `observed-residuals` (Playwright 1.65.1, headless Chromium on macOS). The worker case asserts only that the page settled; the counts print as NOTE lines. The 307 hop was first recorded here as unseen and is now detected: see `history/2026-12-01:docs/verification/ui-verify-hop-detect.md`.
 
 - Worker WebSocket: a dedicated worker, started by `worker.html`, opened a WebSocket to the other port of the allowed host. The second listener counted 2 upgrades for the run's 2 page loads (the preflight and the scenario step), `blocked_requests` was empty, so the WebSocket guard did not see it. Playwright adds its WebSocket route to each page as an init script, which a worker does not run, and offers no context-level hook for workers, so it is not closed. It is a residual in the README, the spec and the agent notes.
 - 307 hop: `post-hop.html` POSTed `{"hop":1}` to `/redirect-307` on the allowed target, which answered 307 to the other port of the same allowed host. The route handler did not see the hop, and the second listener received a POST with the body `{"hop":1}`; a 307 or 308 keeps the method and the body. At first nothing was recorded for it. A later change added a context-level `request` listener: the row is now NO-CHECK `redirected off an allowed host` and `blocked_requests` holds the hop target, so the run cannot be PASS. The hop request itself is still sent once (detection, not prevention).

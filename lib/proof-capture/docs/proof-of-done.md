@@ -1,6 +1,6 @@
 # Proof of done: proof-capture
 
-The module makes one PNG from a page and one GIF from a terminal tape. This file holds the runs that show it works on a real browser and a real vhs, and one negative control. The stub-based suite is the repeatable check; the runs below were made by hand, once each, on one host, and say so. The kit-side proof is `docs/verification/visual-proof-module.md`.
+The module makes one PNG from a page and one GIF from a terminal tape. This file holds the runs that show it works on a real browser and a real vhs, and one negative control. The stub-based suite is the repeatable check; the runs below were made by hand, once each, on one host, and say so. The kit-side proof is `history/2026-12-01:docs/verification/visual-proof-module.md`.
 
 ## Host and tools
 
@@ -15,10 +15,10 @@ The module makes one PNG from a page and one GIF from a terminal tape. This file
 ## Real capture, page
 
 ```
-Command: bin/proof-capture run page lib/proof-capture/examples/hello.html docs/verification/visual-proof-module/page.png --width 800 --height 500
+Command: bin/proof-capture run page lib/proof-capture/examples/hello.html history/2026-12-01:docs/verification/visual-proof-module/page.png --width 800 --height 500
 Exit: 0
 Output:
-proof-capture: wrote docs/verification/visual-proof-module/page.png (13613 bytes)
+proof-capture: wrote history/2026-12-01:docs/verification/visual-proof-module/page.png (13613 bytes)
 Verdict: PASS
 ```
 
@@ -72,7 +72,7 @@ FAIL 4 write-then-hang
 Verdict: RED as expected
 ```
 
-Restoring the group signals returns case 4 to PASS. The controls for the review findings (launch window, watchdog start, output rechecks, closed stderr, the second signal, the suite's own pid proof) are in `docs/implementation-notes/visual-proof-module.md`.
+Restoring the group signals returns case 4 to PASS. The controls for the review findings (launch window, watchdog start, output rechecks, closed stderr, the second signal, the suite's own pid proof) are in `history/2026-12-01:docs/implementation-notes/visual-proof-module.md`.
 
 ## Reproduce
 
