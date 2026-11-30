@@ -312,21 +312,55 @@ check "docker never called on refused inputs" test ! -s "${LOG3}"
 
 # ---------------------------------------------------------------------------
 echo "== 4. user and contributor personas: rule-7 intact and byte-identical commands =="
+assert_parity() { # <name> <prefix-a> <prefix-b> <suffix>
+  local name="$1" pa="$2" pb="$3" suf="$4"
+  local a="${pa}.${suf}" b="${pb}.${suf}"
+  if [ "$(cat "${pa}.rc")" = "0" ] && [ "$(cat "${pb}.rc")" = "0" ] \
+     && [ -s "${a}" ] && [ -s "${b}" ] && cmp -s "${a}" "${b}"; then
+    ok "${name}"
+  else
+    bad "${name}"
+  fi
+}
+
 run_and_normalize() { # <script> <out-prefix> <persona> [row]
   local script="$1" prefix="$2" persona="$3" row="${4:-}"
-  local log="${prefix}.log" snap="${prefix}.snap" out="${prefix}.out"
+  local log="${prefix}.log" snap="${prefix}.snap" out="${prefix}.out" rc=0
   mkdir -p "${snap}"
   : > "${log}"
+  # Supply explicit git author/committer identity for run.sh's user and
+  # contributor fixture commits (and the origin/master baseline copy): Linux CI
+  # runners have no global git user.name/user.email and no GECOS/FQDN fallback,
+  # so bare `git commit` exits 128 before docker is ever invoked.
   if [ -n "${row}" ]; then
     PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${log}" STUB_DOCKER_SNAP="${snap}" \
-      PROBE_CMD="exit 0" bash "${script}" "${persona}" "${row}" > "${out}" 2>&1
+      GIT_AUTHOR_NAME="Test Author" GIT_AUTHOR_EMAIL="test@example.local" \
+      GIT_COMMITTER_NAME="Test Author" GIT_COMMITTER_EMAIL="test@example.local" \
+      GIT_CONFIG_COUNT=2 \
+      GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+      PROBE_CMD="exit 0" bash "${script}" "${persona}" "${row}" > "${out}" 2>&1 || rc=$?
   else
     PATH="${T}/bin:${PATH}" STUB_DOCKER_LOG="${log}" STUB_DOCKER_SNAP="${snap}" \
-      PROBE_CMD="exit 0" bash "${script}" "${persona}" > "${out}" 2>&1
+      GIT_AUTHOR_NAME="Test Author" GIT_AUTHOR_EMAIL="test@example.local" \
+      GIT_COMMITTER_NAME="Test Author" GIT_COMMITTER_EMAIL="test@example.local" \
+      GIT_CONFIG_COUNT=2 \
+      GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+      PROBE_CMD="exit 0" bash "${script}" "${persona}" > "${out}" 2>&1 || rc=$?
+  fi
+  printf '%s\n' "${rc}" > "${prefix}.rc"
+  if [ "${rc}" -ne 0 ]; then
+    printf 'run_and_normalize: %s %s %s exited %s\n' "${script}" "${persona}" "${row}" "${rc}" >&2
+    cat "${out}" >&2
   fi
   sed -E 's#-v [^ ]+/work:/work#-v <STAGE>/work:/work#g' "${log}" > "${prefix}.norm"
   sed -E 's#[^ ]+/work/CARD\.md#<STAGE>/work/CARD.md#g' "${out}" > "${prefix}.out.norm"
-  (cd "${snap}/work" && find . -maxdepth 2 | LC_ALL=C sort) > "${prefix}.tree"
+  if [ -d "${snap}/work" ]; then
+    (cd "${snap}/work" && find . -maxdepth 2 | LC_ALL=C sort) > "${prefix}.tree"
+  else
+    : > "${prefix}.tree"
+  fi
 }
 
 run_and_normalize "${KIT_DIR}/tests/gauntlet/cleanroom/run.sh" "${T}/new-user" user doorway
@@ -337,14 +371,23 @@ check "user stages kit.tar.gz" test -f "${T}/new-user.snap/work/kit.tar.gz"
 check "user stages fixture-repo/.git" test -d "${T}/new-user.snap/work/fixture-repo/.git"
 check "user stages CARD.md" test -f "${T}/new-user.snap/work/CARD.md"
 check "user stages check-submission-user.sh" test -f "${T}/new-user.snap/work/checks/check-submission-user.sh"
-if ! tar -tzf "${T}/new-user.snap/work/kit.tar.gz" | grep -q 'tests/gauntlet'; then
-  ok "user rule-7 excludes tests/gauntlet from kit.tar.gz"
+kit_tar_list=""
+if [ -f "${T}/new-user.snap/work/kit.tar.gz" ] \
+   && kit_tar_list="$(tar -tzf "${T}/new-user.snap/work/kit.tar.gz")"; then
+  case "${kit_tar_list}" in
+    *tests/gauntlet*) bad "user rule-7 excludes tests/gauntlet from kit.tar.gz" ;;
+    *)                ok "user rule-7 excludes tests/gauntlet from kit.tar.gz" ;;
+  esac
 else
-  bad "user rule-7 excludes tests/gauntlet from kit.tar.gz"
+  bad "user rule-7 excludes tests/gauntlet from kit.tar.gz (kit.tar.gz missing or unreadable)"
 fi
 check "contributor stages kit/.git" test -d "${T}/new-contrib.snap/work/kit/.git"
 check "contributor stages kit.tar.gz" test -f "${T}/new-contrib.snap/work/kit.tar.gz"
-check "contributor strips kit/tests/gauntlet" test ! -e "${T}/new-contrib.snap/work/kit/tests/gauntlet"
+if [ -d "${T}/new-contrib.snap/work/kit" ] && [ ! -e "${T}/new-contrib.snap/work/kit/tests/gauntlet" ]; then
+  ok "contributor strips kit/tests/gauntlet"
+else
+  bad "contributor strips kit/tests/gauntlet"
+fi
 check "contributor stages check-submission-contributor.sh" test -f "${T}/new-contrib.snap/work/checks/check-submission-contributor.sh"
 
 if git -C "${KIT_DIR}" cat-file -e origin/master:tests/gauntlet/cleanroom/run.sh 2>/dev/null; then
@@ -357,14 +400,14 @@ if git -C "${KIT_DIR}" cat-file -e origin/master:tests/gauntlet/cleanroom/run.sh
   run_and_normalize "${T}/old-run.sh" "${T}/old-user-j4" user J4
   run_and_normalize "${T}/old-run.sh" "${T}/old-contrib" contributor
 
-  check "user doorway docker commands byte-identical before/after" cmp -s "${T}/old-user.norm" "${T}/new-user.norm"
-  check "user doorway stdout byte-identical before/after" cmp -s "${T}/old-user.out.norm" "${T}/new-user.out.norm"
-  check "user doorway staged /work tree byte-identical before/after" cmp -s "${T}/old-user.tree" "${T}/new-user.tree"
-  check "user J4 docker commands byte-identical before/after" cmp -s "${T}/old-user-j4.norm" "${T}/new-user-j4.norm"
-  check "user J4 staged /work tree byte-identical before/after" cmp -s "${T}/old-user-j4.tree" "${T}/new-user-j4.tree"
-  check "contributor docker commands byte-identical before/after" cmp -s "${T}/old-contrib.norm" "${T}/new-contrib.norm"
-  check "contributor stdout byte-identical before/after" cmp -s "${T}/old-contrib.out.norm" "${T}/new-contrib.out.norm"
-  check "contributor staged /work tree byte-identical before/after" cmp -s "${T}/old-contrib.tree" "${T}/new-contrib.tree"
+  assert_parity "user doorway docker commands byte-identical before/after" "${T}/old-user" "${T}/new-user" norm
+  assert_parity "user doorway stdout byte-identical before/after" "${T}/old-user" "${T}/new-user" out.norm
+  assert_parity "user doorway staged /work tree byte-identical before/after" "${T}/old-user" "${T}/new-user" tree
+  assert_parity "user J4 docker commands byte-identical before/after" "${T}/old-user-j4" "${T}/new-user-j4" norm
+  assert_parity "user J4 staged /work tree byte-identical before/after" "${T}/old-user-j4" "${T}/new-user-j4" tree
+  assert_parity "contributor docker commands byte-identical before/after" "${T}/old-contrib" "${T}/new-contrib" norm
+  assert_parity "contributor stdout byte-identical before/after" "${T}/old-contrib" "${T}/new-contrib" out.norm
+  assert_parity "contributor staged /work tree byte-identical before/after" "${T}/old-contrib" "${T}/new-contrib" tree
 
   # Negative control: deliberately alter one flag in a scratch copy of run.sh and prove cmp catches it.
   sed 's|-u node -e HOME=/tmp/probe-home|-u node -e HOME=/tmp/probe-home -e DRIFT_CANARY=1|' \
@@ -373,7 +416,9 @@ if git -C "${KIT_DIR}" cat-file -e origin/master:tests/gauntlet/cleanroom/run.sh
     > "${T}/mutated-run.sh"
   chmod +x "${T}/mutated-run.sh"
   run_and_normalize "${T}/mutated-run.sh" "${T}/mut-user" user doorway
-  if ! cmp -s "${T}/old-user.norm" "${T}/mut-user.norm"; then
+  if [ "$(cat "${T}/old-user.rc")" = "0" ] && [ "$(cat "${T}/mut-user.rc")" = "0" ] \
+     && [ -s "${T}/old-user.norm" ] && [ -s "${T}/mut-user.norm" ] \
+     && ! cmp -s "${T}/old-user.norm" "${T}/mut-user.norm"; then
     ok "negative control: mutated user docker command is caught"
   else
     bad "negative control: mutated user docker command is caught"

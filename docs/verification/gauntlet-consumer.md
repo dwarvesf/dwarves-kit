@@ -131,6 +131,85 @@ Output:
 Verdict: PASS
 ```
 
+## Linux CI fix (ubuntu-latest)
+
+On `ubuntu-latest` CI, `tests/test-gauntlet-consumer.sh` failed 51/59 (8 failures in section 4 plus `cd: .../mut-user.snap/work: No such file or directory`), while `macos-latest` passed 59/59.
+
+- **Cause:** `tests/gauntlet/cleanroom/run.sh` passes `-c user.name=... -c user.email=...` only in the `consumer` arm; the `user` and `contributor` arms call bare `git commit -qm`. Neither `actions/checkout` nor the runner configures global `user.name`/`user.email`. On `macos-latest`, git falls back to OpenDirectory GECOS and the `.local` hostname, so bare `git commit` exits 0. On `ubuntu-latest`, git cannot auto-detect an identity and exits 128 (`Author identity unknown`) under `set -euo pipefail` before `docker build` or `docker run` is called. Because `run_and_normalize` ignored `run.sh`'s exit status and `cmp -s` compared empty `.norm`/`.tree` files, 8 parity checks and 2 exclusion checks false-passed while the 7 staged-file checks and the negative control failed.
+- **Fix (in `tests/test-gauntlet-consumer.sh` only; `run.sh` untouched):** `run_and_normalize` now supplies explicit `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`, and disables host `commit.gpgsign`/`core.hooksPath` via `GIT_CONFIG_COUNT=2` for both the current `run.sh` and the `origin/master` baseline copy. It records `run.sh`'s exit code in `<prefix>.rc`, reports non-zero exits with captured output, guards `cd "${snap}/work"`, replaces `tar -tzf ... | grep -q` with capture + `case` (preventing missing-tar and `pipefail` SIGPIPE false-passes), and requires exit 0 plus non-empty files in `assert_parity` and the negative control.
+- **GNU tool coverage on this host:** Homebrew `gnubin` directories were prepended to `PATH` for `coreutils`, `gnu-tar`, `gnu-sed`, and `gawk`; `findutils` is not installed on this host (system `find` was used). No BSD-vs-GNU flag incompatibility was found in the test, stub `docker`, or `run.sh`.
+
+```text
+Command: shellcheck -x tests/gauntlet/cleanroom/run.sh tests/test-gauntlet-consumer.sh && bash tests/test-gauntlet-consumer.sh
+Exit: 0
+Output:
+== 4. user and contributor personas: rule-7 intact and byte-identical commands ==
+  PASS  user stages kit.tar.gz
+  PASS  user stages fixture-repo/.git
+  PASS  user stages CARD.md
+  PASS  user stages check-submission-user.sh
+  PASS  user rule-7 excludes tests/gauntlet from kit.tar.gz
+  PASS  contributor stages kit/.git
+  PASS  contributor stages kit.tar.gz
+  PASS  contributor strips kit/tests/gauntlet
+  PASS  contributor stages check-submission-contributor.sh
+  PASS  user doorway docker commands byte-identical before/after
+  PASS  user doorway stdout byte-identical before/after
+  PASS  user doorway staged /work tree byte-identical before/after
+  PASS  user J4 docker commands byte-identical before/after
+  PASS  user J4 staged /work tree byte-identical before/after
+  PASS  contributor docker commands byte-identical before/after
+  PASS  contributor stdout byte-identical before/after
+  PASS  contributor staged /work tree byte-identical before/after
+  PASS  negative control: mutated user docker command is caught
+
+== 59 passed, 0 failed ==
+Verdict: PASS
+```
+
+```text
+Command: PATH="<BREW_PREFIX>/opt/coreutils/libexec/gnubin:<BREW_PREFIX>/opt/gnu-tar/libexec/gnubin:<BREW_PREFIX>/opt/gnu-sed/libexec/gnubin:<BREW_PREFIX>/opt/gawk/libexec/gnubin:$PATH" GIT_CONFIG_PARAMETERS="'user.useConfigOnly=true'" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 bash tests/test-gauntlet-consumer.sh
+Exit: 0
+Output:
+  PASS  contributor docker commands byte-identical before/after
+  PASS  contributor stdout byte-identical before/after
+  PASS  contributor staged /work tree byte-identical before/after
+  PASS  negative control: mutated user docker command is caught
+
+== 59 passed, 0 failed ==
+Verdict: PASS
+```
+
+### 3. Missing git identity negative control (red before fix, green after)
+
+Running the pre-fix test under Homebrew GNU tools (`coreutils`, `gnu-tar`, `gnu-sed`, `gawk`) with `GIT_CONFIG_PARAMETERS="'user.useConfigOnly=true'" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1` reproduced the exact Ubuntu CI failure (51 passed, 8 failed, `cd: .../mut-user.snap/work: No such file or directory`). Running a scratch copy of the fixed test with `GIT_AUTHOR_*`/`GIT_COMMITTER_*` stripped under the same environment fails all 18 section-4 checks (`Author identity unknown`, exit 128) with zero false-passes.
+
+```text
+Command: pre-fix tests/test-gauntlet-consumer.sh with GNU gnubin PATH + user.useConfigOnly=true + empty global/system git config
+Exit: 1
+Output:
+  FAIL  user stages kit.tar.gz
+  FAIL  user stages fixture-repo/.git
+  FAIL  user stages CARD.md
+  FAIL  user stages check-submission-user.sh
+  FAIL  contributor stages kit/.git
+  FAIL  contributor stages kit.tar.gz
+  FAIL  contributor stages check-submission-contributor.sh
+  tests/test-gauntlet-consumer.sh: line 329: cd: <TMP>/mut-user.snap/work: No such file or directory
+  FAIL  negative control: mutated user docker command is caught
+== 51 passed, 8 failed ==
+
+Command: post-fix scratch copy with GIT_AUTHOR_*/GIT_COMMITTER_* stripped, same GNU + no-identity env
+Exit: 1
+Output:
+  run_and_normalize: <TMP>/mutated-run.sh user doorway exited 128
+  Author identity unknown
+  fatal: no email was given and auto-detection is disabled
+  FAIL  negative control: mutated user docker command is caught
+== 41 passed, 18 failed ==
+Verdict: PASS
+```
+
 ## Rollback
 
 Revert the branch commits (`git revert <sha>`). The change is additive to `tests/gauntlet/cleanroom/run.sh`, its tests, and docs; it writes no persistent host state, touches no hooks or gates, and leaves `user` and `contributor` commands and base image `kit-gauntlet-room` unchanged.
