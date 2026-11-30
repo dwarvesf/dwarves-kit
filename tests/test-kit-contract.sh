@@ -145,6 +145,10 @@ echo "== C2 wiring: every module executable is reachable from an operator surfac
 # only the session family (dispatched by lib/session/session.sh, asserted below) and
 # add-backlog (called by board.sh).
 WIRING_EXEMPT='session-observe|session-report|session-semantic|session-intel|session-recall|session-audit|add-backlog'
+c2_wired() {  # c2_wired <name> <paths...>: true when name appears in code outside comments
+  local name="${1:-}"; [ -n "$name" ] || return 1; shift
+  grep -rqF -- "$name" "$@" 2>/dev/null
+}
 unwired=""
 while IFS= read -r exe; do
   base="$(basename "$exe")"
@@ -155,7 +159,7 @@ while IFS= read -r exe; do
   # it exists so an old call-site keeps working. Requiring a bin/ shim for the shim is silly.
   grep -q 'is deprecated, use' "$exe" 2>/dev/null && continue
   # reachable if a bin/ entry mentions it, a lib/*/*.sh dispatcher execs it, or a hook calls it
-  if ! grep -rqF "$base" bin lib/*/*.sh hooks 2>/dev/null; then unwired="$unwired$exe\n"; fi
+  if ! c2_wired "$base" bin lib/*/*.sh hooks; then unwired="$unwired$exe\n"; fi
 done < <(find lib -path '*/bin/*' -type f -perm -u+x -not -path '*/.venv/*' -not -path '*/target/*' 2>/dev/null | sort)
 chk "no module executable is unreachable from bin/ or a dispatcher" "$(printf "%b" "$unwired")"
 
@@ -377,7 +381,13 @@ rm -f "$TMP/nc/plant.py" "$TMP/nc/plant.sh" "$TMP/nc/plant2.sh"
 
 # C2: an unwired executable in a module bin/ (the session-audit / skill-improve shape)
 printf '#!/usr/bin/env bash\necho hi\n' > "$TMP/nc/bin/totally-unwired"; chmod +x "$TMP/nc/bin/totally-unwired"
-if ! grep -rqF "totally-unwired" bin lib/*/*.sh hooks 2>/dev/null; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
+if ! c2_wired "totally-unwired" bin lib/*/*.sh hooks; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
+mkdir -p "$TMP/nc/c2"
+printf '# c2-whole-comment\necho ok # c2-trail-comment\nexec bar-c2-tail-only\nexec "$DIR/c2-real-call" "$@"\n' > "$TMP/nc/c2/disp.sh"
+! c2_wired "c2-whole-comment" "$TMP/nc/c2" && ok "C2 flags exe named only in a whole-line comment" || bad "C2 missed whole-line comment"
+! c2_wired "c2-trail-comment" "$TMP/nc/c2" && ok "C2 flags exe named only in a trailing comment" || bad "C2 missed trailing comment"
+! c2_wired "c2-tail-only" "$TMP/nc/c2" && ok "C2 flags exe named only as tail of longer name" || bad "C2 missed tail-of-name"
+c2_wired "c2-real-call" "$TMP/nc/c2" && ok "C2 accepts exe that is really called" || bad "C2 rejected real call"
 
 # C5: a bespoke writer that name-drops the renderer IN A COMMENT (the evasion that passed)
 printf '# uses staging-format.py conventions\nprint("## [staged] forged")\n' > "$TMP/nc/lib/bespoke.py"
