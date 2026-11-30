@@ -1,6 +1,6 @@
 # Verification: repo outline (`chore/repo-outline`)
 
-Before/after proof for the repository outline cleanup on `chore/repo-outline` off `origin/master` (`05221e85`). Scope: table 3.5 folds (`docs/releases/`, `docs/HISTORY.md`, `docs/reference/lifecycle.md`, `docs/reference/project-structure.md` slim, `docs/guides/rename-to-devkit.md`, `lib/skill-curator/MANUAL.md`, `docs/briefs/` to `README.md` + `TEMPLATE.md`), table 3.6 deletes (keeping `bin/learn` and `lib/skill-curator/bin/cc-improve` until `2.4.0`), 6-bucket `docs/README.md` router, `docs/guides/runtimes.md` + `docs/reference/agent-runtimes.md`, `AGENTS.md` 4-runtime hook-entry update (< 7 KB), and `docs/reference/FEATURES.md` regeneration. `install.sh`, `lib/adopt.sh`, `hooks/`, and `lib/gate/` were not modified.
+Before/after proof for the repository outline cleanup on `chore/repo-outline` rebased cleanly onto `origin/master` (`de38da2f`, before baseline measured on `05221e85`). Scope: table 3.5 folds (`docs/releases/`, `docs/HISTORY.md`, `docs/reference/lifecycle.md`, `docs/reference/project-structure.md` slim, `docs/guides/rename-to-devkit.md`, `lib/skill-curator/MANUAL.md`, `docs/briefs/` to `README.md` + `TEMPLATE.md`), table 3.6 deletes (keeping `bin/learn` and `lib/skill-curator/bin/cc-improve` until `2.4.0`), 6-bucket `docs/README.md` router, `docs/guides/runtimes.md` + `docs/reference/agent-runtimes.md`, `AGENTS.md` 4-runtime hook-entry update (< 7 KB) plus its `lib/adopt/agents-known.sha256` entry, and `docs/reference/FEATURES.md` regeneration. `install.sh`, `lib/adopt.sh`, `hooks/`, and `lib/gate/` were not modified.
 
 ## Summary (Before on `origin/master` vs After on `chore/repo-outline`)
 
@@ -18,7 +18,8 @@ Before/after proof for the repository outline cleanup on `chore/repo-outline` of
 | `tests/test-no-personal-paths.sh` | `3 / 3` (`EXIT=0`) | `3 / 3` (`EXIT=0`) |
 | `tests/test-no-scattered-ids.sh` | `9 / 9` (`EXIT=0`) | `9 / 9` (`EXIT=0`) |
 | `AGENTS.md` size and `$K` paths | `6948` bytes | `6987` bytes (< 7 KB); all 12 `$K` paths exist and are executable |
-| Throwaway `HOME` install + adopt + uninstall | `install=0`, `8752 KB`, `adopt=0`, `check=0`, `uninstall=0`, `dangling=0` | `install=0`, `8716 KB`, `adopt=0`, `check=0`, `idempotent=0`, `uninstall=0`, `dangling=0` |
+| `tests/test-adopt.sh` | `88 / 88` (`de38da2f`) | `88 / 88` (`EXIT=0`, after recording new `AGENTS.md` sha256 in `lib/adopt/agents-known.sha256`) |
+| Throwaway `HOME` install + adopt + uninstall | `install=0`, `8752 KB`, `adopt=0`, `check=0`, `uninstall=0`, `dangling=0` | `install=0`, `8728 KB`, `has_settings_json=yes`, `repo_has_settings=yes`, `adopt=0`, `check=0`, `idempotent=0`, `uninstall=0`, `dangling=0` |
 
 ## Green runs (After on `chore/repo-outline`)
 
@@ -174,15 +175,28 @@ Verdict: PASS
 Output:
 ```text
 install_exit=0
-installed_kb=8716
+installed_kb=8728
+has_settings_json=yes
 skills_count=14
 has_board_shim=yes
 deleted_playbooks_absent=yes
 adopt_exit=0
+repo_has_settings=yes
 adopt_check_exit=0
 adopt_second_exit=0
 uninstall_exit=0
 dangling_links=0
+```
+
+Command:
+```bash
+bash tests/test-adopt.sh
+```
+Exit: `0`
+Verdict: PASS
+Output:
+```text
+PASS=88 FAIL=0
 ```
 
 ## Negative controls
