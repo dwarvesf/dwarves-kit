@@ -29,8 +29,7 @@ Stated plainly, because a contract that over-claims is worse than one that admit
 
 - **C1** checks env-var *references* and *executable names*. It does not check TOML keys,
   function names, directory names, or a name inside a string that is later `eval`'d.
-- **C2** checks that a tool's basename is *mentioned* in an operator surface. A comment
-  mentioning it satisfies the grep as well as a real dispatch does.
+- **C2** checks that a tool's basename appears as a whole token in non-comment code of an operator surface, not that the dispatch actually runs.
 - **C3/C4** check that artifacts *exist*. They cannot tell a real README from a stub, and
   known pre-existing gaps live in `tests/kit-contract-known-gaps.txt` (visible IOUs, and the
   lint fails on any gap NOT listed there, so no new debt can land).
