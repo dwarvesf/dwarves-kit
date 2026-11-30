@@ -37,17 +37,22 @@ RC=0
 run_hook() {
   local cwd="$1"
   local payload="$2"
+  local extra_path="${3:-}"
   : > "$OUT_FILE"
   : > "$ERR_FILE"
   (
     cd "$cwd" || exit 1
-    unset KIT_LEDGER_DIR DWARVES_KIT_LOG_DIR
+    unset KIT_LEDGER_DIR DWARVES_KIT_LOG_DIR KIT_CONFIG_OPERATOR KIT_CONFIG_ROOT KIT_PROJECT_ROOT DWARVES_KIT
+    if [ -n "$extra_path" ]; then
+      PATH="$extra_path:$PATH"
+      export PATH
+    fi
     printf '%s' "$payload" | kit_timeout 10 "$BASH_BIN" "$HOOK"
   ) >"$OUT_FILE" 2>"$ERR_FILE"
   RC=$?
 }
 
-# Verify exit 0, valid JSON (when non-empty), and absence of permission keys anywhere in the tree.
+# Verify exit 0, valid single JSON object (when non-empty), and absence of permission keys anywhere.
 assert_no_permission_keys() {
   local label="$1"
   if [ "$RC" -ne 0 ]; then
@@ -58,15 +63,19 @@ assert_no_permission_keys() {
     pass "$label"
     return
   fi
-  if ! jq -e . "$OUT_FILE" >/dev/null 2>&1; then
-    fail "$label (invalid JSON)"
+  if ! jq -s -e 'length == 1 and (.[0] | type == "object")' "$OUT_FILE" >/dev/null 2>&1; then
+    fail "$label (invalid or non-single-object JSON)"
     return
   fi
-  if ! jq -e '([.. | objects | has("permissionDecision")] | any) == false' "$OUT_FILE" >/dev/null 2>&1; then
+  if ! jq -s -e '([.. | objects | has("permissionDecision")] | any) == false' "$OUT_FILE" >/dev/null 2>&1; then
     fail "$label (output contains permissionDecision)"
     return
   fi
-  if ! jq -e '([.. | objects | has("decision")] | any) == false' "$OUT_FILE" >/dev/null 2>&1; then
+  if ! jq -s -e '([.. | objects | has("permissionDecisionReason")] | any) == false' "$OUT_FILE" >/dev/null 2>&1; then
+    fail "$label (output contains permissionDecisionReason)"
+    return
+  fi
+  if ! jq -s -e '([.. | objects | has("decision")] | any) == false' "$OUT_FILE" >/dev/null 2>&1; then
     fail "$label (output contains decision)"
     return
   fi
@@ -82,7 +91,7 @@ assert_drift_note() {
     fail "$label (empty stdout)"
     return
   fi
-  if ! jq -e --arg want "$want" '.additionalContext == $want and .hookSpecificOutput.hookEventName == "PreToolUse"' "$OUT_FILE" >/dev/null 2>&1; then
+  if ! jq -s -e --arg want "$want" 'length == 1 and .[0].additionalContext == $want and .[0].hookSpecificOutput.hookEventName == "PreToolUse"' "$OUT_FILE" >/dev/null 2>&1; then
     fail "$label (unexpected note or event: $(cat "$OUT_FILE"))"
     return
   fi
@@ -96,6 +105,45 @@ assert_silent() {
   else
     fail "$label (rc=$RC, stdout=$(cat "$OUT_FILE"))"
   fi
+}
+
+log_line_count() {
+  local f="$1"
+  if [ -f "$f" ]; then
+    awk 'END { print NR + 0 }' "$f"
+  else
+    printf '0\n'
+  fi
+}
+
+# Parse the newly appended pipe-delimited drift log entry into its four structured fields.
+assert_drift_logged() {
+  local label="$1"
+  local log_file="$2"
+  local before_count="$3"
+  local file="$4"
+  local cwd="$5"
+  local after_count cwd_log cwd_phys last_line
+  after_count="$(log_line_count "$log_file")"
+  if [ "$after_count" -ne $((before_count + 1)) ]; then
+    fail "$label (expected $((before_count + 1)) log lines, got $after_count)"
+    return
+  fi
+  cwd_log="$(cd "$cwd" && pwd)"
+  cwd_phys="$(cd "$cwd" && pwd -P)"
+  last_line="$(tail -n 1 "$log_file")"
+  if ! printf '%s\n' "$last_line" | jq -e -R --arg f "$file" --arg d1 "$cwd_log" --arg d2 "$cwd_phys" '
+    split(" | ") as $c
+    | ($c | length) == 4
+    and ($c[0] | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+    and $c[1] == "DRIFT"
+    and $c[2] == $f
+    and ($c[3] == $d1 or $c[3] == $d2)
+  ' >/dev/null 2>&1; then
+    fail "$label (unexpected log entry: $last_line)"
+    return
+  fi
+  pass "$label"
 }
 
 # Fixture 1: repo with one active spec naming pkg/known.ts.
@@ -114,6 +162,31 @@ git -C "$REPO_EMPTY" init -q -b main
 OUTSIDE_DIR="$SB/outside"
 mkdir -p "$OUTSIDE_DIR"
 OUTSIDE_FILE="$OUTSIDE_DIR/external.py"
+
+# Fixture 4: repo using .gsd/ with no docs/specs/.
+REPO_GSD="$SB/repo-gsd"
+mkdir -p "$REPO_GSD/.gsd"
+git -C "$REPO_GSD" init -q -b main
+printf 'Planned file: gsdpkg/listed.ts\n' > "$REPO_GSD/.gsd/plan.md"
+
+# Stub jq that fails only on the second invocation (the output-emitting call).
+REAL_JQ="$(command -v jq)"
+STUB_BIN="$SB/stub-bin"
+JQ_COUNT_FILE="$SB/jq-count"
+mkdir -p "$STUB_BIN"
+cat > "$STUB_BIN/jq" <<EOF
+#!/bin/sh
+count=\$(cat "$JQ_COUNT_FILE" 2>/dev/null || printf '0')
+count=\$((count + 1))
+printf '%s' "\$count" > "$JQ_COUNT_FILE"
+if [ "\$count" -eq 2 ]; then
+  exit 3
+fi
+exec "$REAL_JQ" "\$@"
+EOF
+chmod +x "$STUB_BIN/jq"
+
+DRIFT_LOG="$XDG_STATE_HOME/dwarves-kit/logs/hooks/spec-drift-guard.log"
 
 printf '=== spec-drift-guard.sh ===\n'
 
@@ -172,10 +245,29 @@ assert_silent "Non-object JSON on stdin: exit 0 and empty output"
 run_hook "$REPO_SPEC" ''
 assert_silent "Empty stdin: exit 0 and empty output"
 
-# 8. Non-source file early return preserved.
-P="$(jq -cn --arg f "README.md" '{tool_name:"Write",tool_input:{file_path:$f}}')"
-run_hook "$REPO_SPEC" "$P"
-assert_silent "Non-source file (.md): exit 0 and empty output"
+# 8. Skipped non-source extensions: one case per extension pattern named in the hook.
+SKIP_EXT_CASES=(
+  ".md:other/notes.md"
+  ".json:other/config.json"
+  ".yaml:other/service.yaml"
+  ".yml:other/pipeline.yml"
+  ".toml:other/settings.toml"
+  ".lock:other/deps.lock"
+  ".log:other/runtime.log"
+  ".txt:other/readme.txt"
+  ".env:other/.env"
+  ".env*:other/.env.local"
+  ".gitignore:other/.gitignore"
+  ".cfg:other/setup.cfg"
+  ".ini:other/defaults.ini"
+)
+for entry in "${SKIP_EXT_CASES[@]}"; do
+  ext_label="${entry%%:*}"
+  ext_path="${entry#*:}"
+  P="$(jq -cn --arg f "$ext_path" '{tool_name:"Write",tool_input:{file_path:$f}}')"
+  run_hook "$REPO_SPEC" "$P"
+  assert_silent "Skipped extension (${ext_label}): exit 0 and empty output"
+done
 
 # 9. File path with quotes and backslashes still emits valid JSON without permission keys.
 SPECIAL_FILE='special/quote"slash\item.ts'
@@ -183,6 +275,57 @@ P="$(jq -cn --arg f "$SPECIAL_FILE" '{tool_name:"Write",tool_input:{file_path:$f
 run_hook "$REPO_SPEC" "$P"
 assert_no_permission_keys "Special characters in file path: exit 0, valid JSON, no permission keys"
 assert_drift_note "Special characters in file path: preserves note text" "$SPECIAL_FILE" "$SPEC_REL"
+
+# 10. Skipped directories: one case per directory pattern named in the hook.
+SKIP_DIR_CASES=(
+  "node_modules/:node_modules/unlisted_pkg/index.ts"
+  "vendor/:vendor/unlisted_lib/helper.go"
+  "dist/:dist/unlisted_out/bundle.js"
+  "build/:build/unlisted_art/app.py"
+  ".git/:.git/unlisted_dir/script.sh"
+  ".claude/:.claude/unlisted_dir/tool.sh"
+)
+for entry in "${SKIP_DIR_CASES[@]}"; do
+  dir_label="${entry%%:*}"
+  dir_path="${entry#*:}"
+  P="$(jq -cn --arg f "$dir_path" '{tool_name:"Write",tool_input:{file_path:$f}}')"
+  run_hook "$REPO_SPEC" "$P"
+  assert_silent "Skipped directory (${dir_label}): exit 0 and empty output"
+done
+
+# 11. .gsd folder path: unlisted file emits valid JSON without permission keys; listed file stays silent.
+P="$(jq -cn --arg f "other/gsd_unlisted.ts" '{tool_name:"Write",tool_input:{file_path:$f}}')"
+run_hook "$REPO_GSD" "$P"
+assert_no_permission_keys ".gsd unlisted file: exit 0, valid JSON, no permission keys"
+assert_drift_note ".gsd unlisted file: preserves note text and PreToolUse event" "other/gsd_unlisted.ts" ".gsd"
+
+P="$(jq -cn --arg f "gsdpkg/listed.ts" '{tool_name:"Write",tool_input:{file_path:$f}}')"
+run_hook "$REPO_GSD" "$P"
+assert_silent ".gsd listed file: exit 0 and empty output"
+
+# 12. Drift detection appends a structured DRIFT line to the hook log.
+DRIFT_BEFORE="$(log_line_count "$DRIFT_LOG")"
+P="$(jq -cn --arg f "other/logged_drift.ts" '{tool_name:"Write",tool_input:{file_path:$f}}')"
+run_hook "$REPO_SPEC" "$P"
+assert_no_permission_keys "Drift log case: exit 0, valid JSON, no permission keys"
+assert_drift_logged "Drift log case: appends structured DRIFT entry" "$DRIFT_LOG" "$DRIFT_BEFORE" "other/logged_drift.ts" "$REPO_SPEC"
+
+# 13. Failing last jq call: hook still exits 0 and prints nothing or valid JSON without permission keys.
+printf '0' > "$JQ_COUNT_FILE"
+P="$(jq -cn --arg f "other/jq_fail_check.ts" '{tool_name:"Write",tool_input:{file_path:$f}}')"
+run_hook "$REPO_SPEC" "$P" "$STUB_BIN"
+JQ_CALLS="$(cat "$JQ_COUNT_FILE" 2>/dev/null || printf '0')"
+if [ "$JQ_CALLS" -ge 2 ]; then
+  pass "Last jq failure stub: reached output jq call (calls=$JQ_CALLS)"
+else
+  fail "Last jq failure stub: output jq call not reached (calls=$JQ_CALLS)"
+fi
+if [ "$RC" -eq 0 ]; then
+  pass "Last jq fails: hook exits 0 without propagating jq status"
+else
+  fail "Last jq fails: hook propagated non-zero exit status ($RC)"
+fi
+assert_no_permission_keys "Last jq fails: empty or valid JSON without permission keys, exit 0"
 
 printf '\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
