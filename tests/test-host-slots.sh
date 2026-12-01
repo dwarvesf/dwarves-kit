@@ -120,6 +120,37 @@ chmod +x "$BIN7/mkdir"
 OUT7="$(PATH="$BIN7:$PATH" KIT_TEST_HOST_SLOTS=1 KIT_TEST_SLOT_DIR="$D7" bash -c '. "$1"; host_slot_acquire; [ -n "$HOST_SLOT_HELD" ] && echo held; host_slot_release' _ "$LIB")"
 assert "a racing mkdir -p does not skip the gate" "$([ "$OUT7" = held ] && echo 0 || echo 1)"
 
+echo "=== a racing non-recursive mkdir EEXIST exit 0 (uutils 0.10.0) still caps concurrency ==="
+D8="$T/slots8"; EV8="$T/events8"; : >"$EV8"; BIN8="$T/bin8"; mkdir -p "$BIN8"
+cat >"$BIN8/mkdir" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "-p" ]; then
+  exec "$REAL_MKDIR" "\$@"
+fi
+p="\${1:-}"
+if [ -e "\$p" ]; then
+  exec "$REAL_MKDIR" "\$@"
+fi
+sleep 0.05
+if "$REAL_MKDIR" "\$@" 2>/dev/null; then
+  exit 0
+fi
+[ -d "\$p" ] && exit 0
+exit 1
+EOF
+chmod +x "$BIN8/mkdir"
+for _ in 1 2 3 4 5; do
+  PATH="$BIN8:$PATH" KIT_TEST_HOST_SLOTS=2 KIT_TEST_SLOT_DIR="$D8" bash "$T/holder.sh" "$LIB" "$EV8" 1 &
+done
+wait
+MAXC8="$(awk '{ print $2, ($1 == "leave" ? 0 : 1), $1 }' "$EV8" | sort -k1,1n -k2,2n \
+  | awk '{ if ($3 == "enter") c++; else c--; if (c > m) m = c } END { print m + 0 }')"
+NENTER8="$(grep -c '^enter ' "$EV8")"; NLEAVE8="$(grep -c '^leave ' "$EV8")"
+LEFT8="$(find "$D8" -mindepth 1 -maxdepth 1 -name 'slot-*' | wc -l | tr -d ' ')"
+assert "all 5 holders finished under racing mkdir (enter $NENTER8, leave $NLEAVE8)" "$([ "$NENTER8" = 5 ] && [ "$NLEAVE8" = 5 ] && echo 0 || echo 1)"
+assert "max concurrency stays exactly 2 under racing mkdir (saw $MAXC8)" "$([ "$MAXC8" = 2 ] && echo 0 || echo 1)"
+assert "every slot released after racing mkdir (left: $LEFT8)" "$([ "$LEFT8" = 0 ] && echo 0 || echo 1)"
+
 echo ""
 echo "=== $PASS/$((PASS+FAIL)) passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
