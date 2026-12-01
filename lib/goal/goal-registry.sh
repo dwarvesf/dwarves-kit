@@ -92,46 +92,72 @@ reg_get() {
   echo "REFUSED: goal-registry: cannot read record '$file'" >&2; return 1
 }
 
-# --- disjointness against active goals --------------------------------------
-
-# Do raw glob list $1 and raw glob list $2 overlap? Overlap if any cross pair of
-# normalized prefixes overlaps, OR either side has an unprovable glob (conservative).
-_reg_overlap() {
-  local a_raw="$1" b_raw="$2" a b na nb
-  # Split on whitespace WITHOUT pathname expansion: the globs contain `**`, and with
-  # nullglob set an unquoted `for a in $a_raw` would glob-expand them to nothing.
-  local -a alist blist
-  IFS=' ' read -r -a alist <<< "$a_raw"
-  IFS=' ' read -r -a blist <<< "$b_raw"
-  for a in "${alist[@]}"; do
-    [ -n "$a" ] || continue
-    na="$(gate_normalize_glob "$a")"
-    case "$na" in '?'*) return 0;; esac
-    for b in "${blist[@]+"${blist[@]}"}"; do
-      [ -n "$b" ] || continue
-      nb="$(gate_normalize_glob "$b")"
-      case "$nb" in '?'*) return 0;; esac
-      if prefix_overlap "$na" "$nb"; then
-        return 0
-      fi
-    done
-  done
+# Read slug and touches from one .goal record in-process (zero subshells).
+# Sets _REG_SLUG and _REG_TOUCHES; returns 2 if vanished mid-scan, 1 if unreadable.
+_reg_read_record() {
+  local file="$1" line got_s=0 got_t=0
+  _REG_SLUG="" _REG_TOUCHES=""
+  [ -e "$file" ] || [ -L "$file" ] || return 2
+  if [ -f "$file" ] && [ -r "$file" ] && {
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        slug=*)    [ "$got_s" -eq 0 ] && { _REG_SLUG="${line#*=}"; got_s=1; } ;;
+        touches=*) [ "$got_t" -eq 0 ] && { _REG_TOUCHES="${line#*=}"; got_t=1; } ;;
+      esac
+      [ "$got_s" -eq 1 ] && [ "$got_t" -eq 1 ] && break
+    done < "$file"
+  } 2>/dev/null; then
+    return 0
+  fi
+  [ -e "$file" ] || [ -L "$file" ] || return 2
+  echo "REFUSED: goal-registry: cannot read record '$file'" >&2
   return 1
 }
 
-# Name the first ACTIVE goal (other than $1) whose stored globs overlap $2 (raw globs).
-# Empty output = no collision.
-_reg_first_collision() {
-  local self="$1" raw="$2" dir f other ot
-  dir="$(registry_dir)" || return $?
+# --- disjointness against active goals --------------------------------------
+
+# Scan $dir/*.goal for the first ACTIVE goal (other than $self) overlapping the
+# pre-normalized incoming prefixes. Uses _REG_VERIFIED (newline-delimited
+# "<file><tab><touches>") so the post-write re-read skips re-normalizing records
+# already verified disjoint in pass 1 while still checking any new or changed
+# record. Sets _REG_COLLISION (empty = no collision); returns 1 on read error.
+_reg_scan_collision() {
+  local self="$1" dir="$2" unprovable="$3"
+  shift 3
+  local -a self_norm=()
+  [ "$#" -gt 0 ] && self_norm=("$@")
+  local f rrc b nb na
+  local -a blist
+  _REG_COLLISION=""
   for f in "$dir"/*.goal; do
-    other="$(reg_get "$f" slug)" || return $?
-    [ "$other" = "$self" ] && continue
-    ot="$(reg_get "$f" touches)" || return $?
-    if _reg_overlap "$raw" "$ot"; then
-      printf '%s\n' "$other"
+    rrc=0
+    _reg_read_record "$f" || rrc=$?
+    [ "$rrc" -eq 2 ] && continue
+    [ "$rrc" -ne 0 ] && return "$rrc"
+    [ "$_REG_SLUG" = "$self" ] && continue
+    case "$_REG_VERIFIED" in
+      *$'\n'"${f}"$'\t'"${_REG_TOUCHES}"$'\n'*) continue ;;
+    esac
+    if [ "$unprovable" -eq 1 ]; then
+      _REG_COLLISION="$_REG_SLUG"
       return 0
     fi
+    if [ "${#self_norm[@]}" -gt 0 ]; then
+      blist=()
+      IFS=' ' read -r -a blist <<< "$_REG_TOUCHES"
+      for b in "${blist[@]+"${blist[@]}"}"; do
+        [ -n "$b" ] || continue
+        nb="$(gate_normalize_glob "$b")"
+        case "$nb" in '?'*) _REG_COLLISION="$_REG_SLUG"; return 0 ;; esac
+        for na in "${self_norm[@]}"; do
+          if prefix_overlap "$na" "$nb"; then
+            _REG_COLLISION="$_REG_SLUG"
+            return 0
+          fi
+        done
+      done
+    fi
+    _REG_VERIFIED="${_REG_VERIFIED}${f}"$'\t'"${_REG_TOUCHES}"$'\n'
   done
   return 0
 }
@@ -148,21 +174,37 @@ reg_claim() {
   fi
   _reg_check_slug "$slug" || return $?
   local dir; dir="$(registry_dir)" || return $?
+
+  # Resolve lock-independent inputs (git metadata and normalized caller globs)
+  # before acquiring the lock so the critical section stays minimal.
+  local branch worktree
+  branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
+  worktree="$(git rev-parse --show-toplevel 2>/dev/null || echo '?')"
+  local -a self_raw=() self_norm=()
+  IFS=' ' read -r -a self_raw <<< "${globs[*]}"
+  local self_unprovable=0 g ng
+  for g in "${self_raw[@]+"${self_raw[@]}"}"; do
+    [ -n "$g" ] || continue
+    ng="$(gate_normalize_glob "$g")"
+    case "$ng" in
+      '?'*) self_unprovable=1; break ;;
+      *)    self_norm+=("$ng") ;;
+    esac
+  done
+
   goal_lock "$dir/.claim.lock" || return $?
 
   # Gate this goal's declared globs against every active registered goal.
-  local collision
-  collision="$(_reg_first_collision "$slug" "${globs[*]}")" || return $?
-  if [ -n "$collision" ]; then
-    echo "REFUSED: goal '$slug' overlaps running goal '$collision' (declared globs not disjoint). Serialize or repick." >&2
+  _REG_VERIFIED=$'\n'
+  _reg_scan_collision "$slug" "$dir" "$self_unprovable" "${self_norm[@]+"${self_norm[@]}"}" || return $?
+  if [ -n "$_REG_COLLISION" ]; then
+    echo "REFUSED: goal '$slug' overlaps running goal '$_REG_COLLISION' (declared globs not disjoint). Serialize or repick." >&2
     return 1
   fi
 
   # Write my record. Single-writer: only this session writes <slug>.goal.
-  local now branch worktree tmp="$dir/.$slug.tmp.$$"
+  local now tmp="$dir/.$slug.tmp.$$"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-  worktree="$(git rev-parse --show-toplevel 2>/dev/null || echo '?')"
   {
     printf 'slug=%s\n' "$slug"
     printf 'lane=%s\n' "$lane"
@@ -175,10 +217,10 @@ reg_claim() {
 
   # Last-writer-loud re-read (edge case 1): if a conflicting active goal
   # appeared between the gate and the write, back out and fail loud.
-  collision="$(_reg_first_collision "$slug" "${globs[*]}")" || { rm -f "$dir/$slug.goal"; return 1; }
-  if [ -n "$collision" ]; then
+  _reg_scan_collision "$slug" "$dir" "$self_unprovable" "${self_norm[@]+"${self_norm[@]}"}" || { rm -f "$dir/$slug.goal"; return 1; }
+  if [ -n "$_REG_COLLISION" ]; then
     rm -f "$dir/$slug.goal"
-    echo "REFUSED (race): goal '$slug' overlaps '$collision' on re-read; re-run." >&2
+    echo "REFUSED (race): goal '$slug' overlaps '$_REG_COLLISION' on re-read; re-run." >&2
     return 1
   fi
 

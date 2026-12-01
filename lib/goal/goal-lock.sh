@@ -11,19 +11,31 @@ goal_lock() {
   if [ -z "$lf" ] || [ -d "$lf" ] || ! { exec 9>>"$lf"; } 2>/dev/null; then
     echo "REFUSED: goal-lock: cannot open '$lf'" >&2; return 1
   fi
-  start="$SECONDS"
-  while :; do
+  if [ "$tool" = perl ]; then
     rc=0
-    if [ "$tool" = flock ]; then
-      flock -n 9 2>/dev/null || rc=$?
-    else
-      perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 3; exit(flock($f, LOCK_EX|LOCK_NB) ? 0 : 1)' 2>/dev/null || rc=$?
-    fi
+    perl -MFcntl=:flock -MPOSIX=sigaction,SIGALRM,_exit -MErrno=EINTR -e '
+      open(my $f, ">&=", 9) or exit 3;
+      my $lim = $ARGV[0];
+      if ($lim <= 0) { exit(flock($f, LOCK_EX|LOCK_NB) ? 0 : 1); }
+      sigaction(SIGALRM, POSIX::SigAction->new(sub { _exit(1) })) or exit 3;
+      alarm($lim);
+      my $ok;
+      until ($ok = flock($f, LOCK_EX)) { last unless $! == EINTR; }
+      alarm(0);
+      exit($ok ? 0 : 1);
+    ' "$limit" 2>/dev/null || rc=$?
     [ "$rc" -eq 0 ] && return 0
-    [ "$rc" -ne 1 ] && break
-    if [ "$limit" -eq 0 ] || [ $((SECONDS - start)) -gt "$limit" ]; then break; fi
-    sleep 0.1
-  done
+  else
+    start="$SECONDS"
+    while :; do
+      rc=0
+      flock -n 9 2>/dev/null || rc=$?
+      [ "$rc" -eq 0 ] && return 0
+      [ "$rc" -ne 1 ] && break
+      if [ "$limit" -eq 0 ] || [ $((SECONDS - start)) -gt "$limit" ]; then break; fi
+      sleep 0.1
+    done
+  fi
   exec 9>&- || true
   echo "REFUSED: goal-lock: could not lock '$lf' (rc=$rc)" >&2
   return 1
