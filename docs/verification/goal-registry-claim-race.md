@@ -24,14 +24,15 @@ Baseline measurements on `origin/master` (`e640d96f`):
 ## Fix
 
 1. `lib/goal/goal-lock.sh`: on the `perl` path, block in kernel `flock($f, LOCK_EX)` with `POSIX::sigaction(SIGALRM, ...)` (`_exit(1)`) and `EINTR` retry instead of polling `LOCK_NB` every 0.1s (`limit <= 0` stays `LOCK_EX|LOCK_NB`). Keeps the `flock -n 9` loop unchanged when `flock(1)` is present.
-2. `lib/goal/goal-registry.sh`: compute `branch`, `worktree`, and normalized caller globs via `gate_normalize_glob` before acquiring `.claim.lock`; read `slug` and `touches` in one in-process pass (`_reg_read_record`) with identical unreadable-record refusal; skip re-normalizing records already verified disjoint in pass 1 during the post-write re-read (`_reg_scan_collision`) while still checking any new or changed record.
+2. `lib/goal/goal-registry.sh`: compute `branch`, `worktree`, and normalized caller globs via `gate_normalize_glob` before acquiring `.claim.lock`; read `slug` and `touches` in one in-process pass (`_reg_read_record`) with identical unreadable-record refusal and an explicit `if [ "$got_s" -eq 1 ] && [ "$got_t" -eq 1 ]; then break; fi` exit so legacy records missing `slug=` or `touches=` keep exit 0; skip re-normalizing records already verified disjoint in pass 1 during the post-write re-read (`_reg_scan_collision`) while still checking any new or changed record.
+3. `tests/test-goal-registry-race.sh`: add a legacy-record test in section 8 (temp registry with records missing `slug=` or `touches=`) so missing-key records stay pinned.
 
 ## Green runs
 
 ### 1. Shellcheck and section-4 latency (after fix)
 
 ```text
-Command: shellcheck -S warning lib/goal/goal-lock.sh lib/goal/goal-registry.sh
+Command: shellcheck -S warning lib/goal/goal-lock.sh lib/goal/goal-registry.sh tests/test-goal-registry-race.sh
 Exit: 0
 Output:
 (no warnings or errors)
@@ -119,6 +120,37 @@ All no-personal-paths tests passed.
 Verdict: PASS
 ```
 
+### 4. Legacy-record regression fix (red before fix, green loaded after fix)
+
+Before replacing `[ "$got_s" -eq 1 ] && [ "$got_t" -eq 1 ] && break` with `if [ "$got_s" -eq 1 ] && [ "$got_t" -eq 1 ]; then break; fi`, the new section 8 legacy-record test failed as expected:
+
+```text
+Command: bash tests/test-goal-registry-race.sh
+Exit: 1
+Output:
+=== 8. unreadable existing record refuses claim ===
+  PASS non-regular directory .goal record refuses claim and writes nothing
+  PASS unreadable (chmod 000) .goal record refuses claim and writes nothing
+  FAIL legacy .goal records missing slug= or touches= do not block disjoint claims
+test-goal-registry-race: 17 passed, 1 FAILED of 18
+Verdict: RED, as expected
+```
+
+After applying the `_reg_read_record` fix, `test-goal-lock.sh`, `test-goal-dispatch.sh`, and a bounded loaded run of `tests/test-goal-registry-race.sh` all pass:
+
+```text
+Command: bash tests/test-goal-lock.sh && bash tests/test-goal-dispatch.sh && perl stress-race.pl 1 1 240 after-fix-loaded-1 14
+Exit: 0
+Output:
+test-goal-lock: all cases passed
+  TOTAL: 20   PASS: 20   FAIL: 0   SKIP: 0
+run 01: PASS (86.8s)
+SUMMARY: 1/1 passed, 0 failed (0 timed out), parallel=1, load=14, cap=240s
+  PASS legacy .goal records missing slug= or touches= do not block disjoint claims
+test-goal-registry-race: all 18 passed
+Verdict: PASS
+```
+
 ## Negative control
 
 Removing the `goal_lock` call from `lib/goal/goal-registry.sh` disables kernel lock serialization for registry claims; `tests/test-goal-registry-race.sh` turns RED (`9 passed, 8 FAILED of 17`) and returns GREEN after restore.
@@ -149,7 +181,7 @@ Broke via `bash scripts/negctl.sh "bash tests/test-goal-registry-race.sh" "perl 
 
 ## Rollback
 
-Revert the branch or merge commit (restoring `lib/goal/goal-lock.sh` and `lib/goal/goal-registry.sh` to `e640d96f`):
+Revert the branch or merge commit (restoring `lib/goal/goal-lock.sh`, `lib/goal/goal-registry.sh`, and `tests/test-goal-registry-race.sh` to `57439b11`):
 
 ```bash
 git revert <merge-sha>

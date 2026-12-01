@@ -104,7 +104,7 @@ _reg_read_record() {
         slug=*)    [ "$got_s" -eq 0 ] && { _REG_SLUG="${line#*=}"; got_s=1; } ;;
         touches=*) [ "$got_t" -eq 0 ] && { _REG_TOUCHES="${line#*=}"; got_t=1; } ;;
       esac
-      [ "$got_s" -eq 1 ] && [ "$got_t" -eq 1 ] && break
+      if [ "$got_s" -eq 1 ] && [ "$got_t" -eq 1 ]; then break; fi
     done < "$file"
   } 2>/dev/null; then
     return 0
