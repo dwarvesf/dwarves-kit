@@ -351,6 +351,17 @@ else
   chk "unreadable (chmod 000) .goal record refuses claim and writes nothing" "$rc"
 fi
 
+rdir="$SANDBOX/legacy"; odir="$SANDBOX/out-legacy"
+mkdir -p "$rdir" "$odir"
+printf 'slug=legacy-no-touches\nlane=normal\n' > "$rdir/legacy-no-touches.goal"
+printf 'lane=normal\ntouches=legacy-ns/**\n' > "$rdir/legacy-no-slug.goal"
+spawn_timed "$odir/leg1" 10 env GOAL_REGISTRY_DIR="$rdir" "$BASH_BIN" "$REG" claim newcomer-leg normal "fresh-leg/**"
+wait "$SPAWN_PID" 2>/dev/null || true
+rc_leg="$(cat "$odir/leg1.rc" 2>/dev/null || echo 99)"
+if [ "$rc_leg" -eq 0 ] && [ -f "$rdir/newcomer-leg.goal" ] \
+   && grep -qx 'CLAIMED newcomer-leg (lane=normal)' "$odir/leg1.out"; then rc=0; else rc=1; fi
+chk "legacy .goal records missing slug= or touches= do not block disjoint claims" "$rc"
+
 echo
 echo "=== 9. TERM, INT, HUP, KILL at 200 random moments (plain, no stub) ==="
 sigs=(TERM INT HUP KILL)
