@@ -20,12 +20,13 @@
 #                                    inherits it, and that nested acquire returns at once: waiting for
 #                                    a second slot while holding one could deadlock the whole host.
 #
-# A slot is the directory <dir>/slot-<i>, taken with an atomic mkdir; the holder writes its pid to
-# slot-<i>/pid. A slot whose pid is dead, or that has no pid file and is over 60 s old, is reclaimed
-# (under a short per-slot lock, so two reclaimers cannot remove a slot a third just took). A slot
-# whose pid is alive is never reclaimed. Waiting polls every 0.5 s with no timeout: the suite's own
-# time limit starts only once it runs. Nothing prints while waiting except one line, appended to the
-# logfile argument the first time the caller has to wait, so a slow run is explainable.
+# A slot is the directory <dir>/slot-<i>, claimed by creating <dir>/slot-<i> and atomically writing
+# the holder's pid to slot-<i>/pid with bash noclobber (O_CREAT|O_EXCL). A slot whose pid is dead,
+# or that has no pid file and is over 60 s old, is reclaimed (under a short per-slot noclobber lock,
+# so two reclaimers cannot remove a slot a third just took). A slot whose pid is alive is never
+# reclaimed. Waiting polls every 0.5 s with no timeout: the suite's own time limit starts only once
+# it runs. Nothing prints while waiting except one line, appended to the logfile argument the first
+# time the caller has to wait, so a slow run is explainable.
 
 _hs_cores() {
   if command -v _cores >/dev/null 2>&1; then _cores
@@ -69,20 +70,38 @@ _hs_stale() {
   _hs_pid_dead "$pid"
 }
 
-# _hs_reclaim <slotdir>: remove the slot if it is stale. 0 when it was removed (retry the mkdir).
+# _hs_claim_file <path> <value>: atomically create <path> with O_CREAT|O_EXCL via bash noclobber.
+# External mkdir(1) is not atomic under uutils coreutils 0.10.0 on Ubuntu 26.04 (uutils/coreutils#16344):
+# a concurrent non-recursive mkdir exits 0 on EEXIST after statx sees the winner's directory.
+# Bash noclobber calls open(O_WRONLY|O_CREAT|O_EXCL) directly in the shell, so at most one caller
+# creates the file.
+_hs_claim_file() {
+  local path="$1" val="$2" had_c=0 rc=0
+  case "$-" in *C*) had_c=1 ;; esac
+  set -C
+  { printf '%s\n' "$val" >"$path"; } 2>/dev/null || rc=1
+  if [ "$had_c" -eq 0 ]; then set +C; fi
+  return "$rc"
+}
+
+# _hs_reclaim <slotdir>: remove the slot if it is stale. 0 when it was removed (retry the acquire).
 _hs_reclaim() {
   local slot="$1" lock="$1.lock" rc=1
   _hs_stale "$slot" || return 1
-  if ! mkdir "$lock" 2>/dev/null; then
+  if ! _hs_claim_file "$lock" "$$"; then
     # A reclaimer that died would leave its lock; one over a minute old is that.
-    [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$lock" 2>/dev/null
+    if [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      rm -f "$lock" 2>/dev/null || rmdir "$lock" 2>/dev/null
+    fi
     return 1
   fi
   if _hs_stale "$slot"; then
     rm -f "$slot/pid" 2>/dev/null
     rmdir "$slot" 2>/dev/null && rc=0
   fi
-  rmdir "$lock" 2>/dev/null
+  if [ "$(cat "$lock" 2>/dev/null)" = "$$" ]; then
+    rm -f "$lock" 2>/dev/null
+  fi
   return "$rc"
 }
 
@@ -121,8 +140,7 @@ host_slot_acquire() {
   while :; do
     i=0
     while [ "$i" -lt "$n" ]; do
-      if mkdir "$dir/slot-$i" 2>/dev/null; then
-        echo "$$" >"$dir/slot-$i/pid"
+      if mkdir "$dir/slot-$i" 2>/dev/null && _hs_claim_file "$dir/slot-$i/pid" "$$"; then
         HOST_SLOT_HELD="$dir/slot-$i"
         export KIT_TEST_HOST_SLOT_HELD=1
         return 0
