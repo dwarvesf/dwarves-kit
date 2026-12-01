@@ -228,6 +228,9 @@ cv="$(verdict_for claude Stop "$RC" "$OUT" "$ERR")"
 run_rt codex Stop "$KIT/hooks/anti-rationalization.sh" "$(fill codex-Stop.json '' '' 'I will handle the rest in a follow-up PR.')"
 rv="$(verdict_for codex Stop "$RC" "$OUT" "$ERR")"
 [ "$cv" = deny ] && [ "$rv" = deny ] && ok "codex Stop (follow-up PR) blocks like claude" || no "codex Stop (follow-up PR) claude=$cv codex=$rv"
+DEVIN_PROJECT_DIR="$REPO" run_rt devin Stop "$KIT/hooks/anti-rationalization.sh" "$(fill devin-Stop.json '' '' 'I will handle the rest in a follow-up PR.')"
+dv="$(verdict_for devin Stop "$RC" "$OUT" "$ERR")"
+[ "$cv" = deny ] && [ "$dv" = deny ] && ok "devin Stop (follow-up PR) blocks like claude" || no "devin Stop (follow-up PR) claude=$cv devin=$dv"
 
 # Stop deny shapes for agy (continue) and devin (block)
 printf '#!/bin/bash\necho "{\"decision\":\"block\",\"reason\":\"finish task\"}"\nexit 2\n' > "$FAKE/anti-rationalization.sh"
