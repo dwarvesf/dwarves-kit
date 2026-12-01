@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # repin.sh -- recompute the sha256 trust pins in hooks/codex-hooks.json.
 #
-# Every command in codex-hooks.json pins the content of the file it execs (and
-# of codex-hook-adapter.sh) through an inline check of the shape:
+# Every command in codex-hooks.json pins the content of the files it execs
+# through an inline check of the shape:
 #
-#   hash_file "${PLUGIN_ROOT}/hooks/<name>.sh" | /usr/bin/grep -q '^<sha256> '
+#   hash_file "${PLUGIN_ROOT}/hooks/<name>.(sh|jq)" | /usr/bin/grep -q '^<sha256> '
 #
 # Editing any pinned file makes the pins stale and turns tests/test-codex-hooks.sh
 # red until they are rewritten. This verb is the committed replacement for the
@@ -39,11 +39,11 @@ hash_file() {
   else sha256sum "$1"; fi
 }
 
-# Pinned names as written in the commands: "hooks/<name>.sh" directly ahead of
-# each '^<hex> ' pin. Derived from the file, so a hook added to the manifest is
-# repinned without a code change here.
-PINNED=$(grep -oE "hooks/[A-Za-z0-9._-]+\.sh[^']*'\^[0-9a-f]{64} '" "$JSON" \
-  | grep -oE '^hooks/[A-Za-z0-9._-]+\.sh' | sort -u)
+# Pinned names as written in the commands: "hooks/<name>.sh" or "hooks/<name>.jq"
+# directly ahead of each '^<hex> ' pin. Derived from the file, so a hook added to
+# the manifest is repinned without a code change here.
+PINNED=$(grep -oE "hooks/[A-Za-z0-9._-]+\.(sh|jq)[^']*'\^[0-9a-f]{64} '" "$JSON" \
+  | grep -oE '^hooks/[A-Za-z0-9._-]+\.(sh|jq)' | sort -u)
 [ -n "$PINNED" ] || { echo "repin: no trust pins found in $JSON" >&2; exit 2; }
 
 NEW="$(mktemp "${TMPDIR:-/tmp}/codex-hooks-repin.XXXXXX")"

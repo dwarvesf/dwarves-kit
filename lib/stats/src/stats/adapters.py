@@ -120,7 +120,7 @@ def _outcome_kv(field: str) -> dict[str, str]:
 def read_kit_gates(runs_dir: Path | None = None):
     """One row per `| GATE |` ledger line: `(rid, gate, outcome, caught, reason, start_ts,
     end_ts, cost)`. A direct line-level parse of the SAME run-ledger files lane-telemetry.sh's
-    `_rows()` aggregates (kit grammar: `TS | GATE | <phase> | ran|skipped|override |
+    `_rows()` aggregates (kit grammar: `TS | GATE | <phase> | ran|skipped|rejected|override |
     <reason>`); `_rows()` has no per-line output mode, so this is a NEW small parser, not a
     second copy of an existing one (see impl-notes).
 
@@ -618,8 +618,7 @@ def _safe_int(v) -> int:
 
 def _parse_session_file(path: Path) -> list | None:
     """Parse ONE session `*.jsonl` file into one row of NUMBERS/timestamps/short-slugs ONLY --
-    the field whitelist named in the Technical Design and copied verbatim into
-    `_meta/megagoals/harness-observatory/DECISIONS.md` for review. Per line, this function reads
+    the field whitelist enforced at parse time below. Per line, this function reads
     ONLY: `type`, `subtype` (system lines), `timestamp`, `message.usage.{input_tokens,
     output_tokens,cache_read_input_tokens,cache_creation_input_tokens}`, `message.stop_reason`,
     `message.content[].type`, `message.content[].is_error` (tool_result items),

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# requires: timeout
+# requires: perl
 # run-all.sh must report a per-suite TIMEOUT as a DIFFERENT fact from a red assertion.
 #
 # Both still exit 1, but they mean different things: a ceiling hit under load is not a broken
@@ -10,20 +10,24 @@
 # Each case builds a throwaway kit dir (tests/run-all.sh plus fixture suites) and runs the
 # REAL script against it, so nothing here touches the repo's own tests/.
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RA="$DIR/tests/run-all.sh"
+# The macOS CI job exports a floor; every case here sets its own ceilings, so a leaked one would mask them.
+unset RUN_ALL_TIMEOUT_FLOOR_SECS
 pass=0; fail=0
 ok(){ echo "  ok: $*"; pass=$((pass+1)); }
 no(){ echo "  FAIL: $*" >&2; fail=$((fail+1)); }
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 # Pin the kit log root so no case can write into the operator's real one.
 export DWARVES_KIT_LOG_DIR="$TMP/default-logs"
 
 mkkit() {  # $1 = dir ; a kit-shaped tree holding the real run-all.sh
   mkdir -p "$1/tests/lib"
-  cp "$RA" "$1/tests/run-all.sh"; cp "$DIR/tests/lib/job-count.sh" "$1/tests/lib/"
+  cp "$RA" "$1/tests/run-all.sh"; cp "$DIR/tests/lib/job-count.sh" "$DIR/tests/lib/suites.sh" "$DIR/tests/lib/timeout.sh" "$DIR/tests/lib/run-lock.sh" "$1/tests/lib/"
 }
 slow() { printf '#!/usr/bin/env bash\nsleep 30\n' > "$1/tests/test-slowpoke.sh"; }
 red()  { printf '#!/usr/bin/env bash\necho "FAIL: a real assertion"\nexit 1\n' > "$1/tests/test-redherring.sh"; }
@@ -81,7 +85,7 @@ K5="$TMP/k5"; mkkit "$K5"; mkdir -p "$K5/bin"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$K5/tests/test-heavy.sh"; green "$K5"
 printf '# header\ntest-heavy 900\n' > "$K5/bin/test-affected.timeouts"
 lim() { # $1 = suite ; $2 = RUN_ALL_TIMEOUT_SECS or empty ; prints the ceiling the worker applied
-  local od; od="$(mktemp -d "$TMP/od.XXXXXX")"
+  local od; od="$(mktemp -d "$TMP/od.XXXXXX")" || exit 1
   ( cd "$K5" && if [ -n "$2" ]; then RUN_ALL_TIMEOUT_SECS="$2"; export RUN_ALL_TIMEOUT_SECS; else unset RUN_ALL_TIMEOUT_SECS; fi
     bash tests/run-all.sh --run-one "tests/$1.sh" "$od" >/dev/null 2>&1 )
   cat "$od/$1.limit" 2>/dev/null
@@ -90,6 +94,21 @@ if [ "$(lim test-heavy "")" = 900 ] && [ "$(lim test-allgood "")" = 300 ] \
    && [ "$(lim test-heavy 7)" = 7 ] && [ "$(lim test-allgood 7)" = 7 ]; then
   ok "listed suite 900, unlisted 300, explicit RUN_ALL_TIMEOUT_SECS wins for all"
 else no "heavy=$(lim test-heavy "") allgood=$(lim test-allgood "") heavy+env=$(lim test-heavy 7) allgood+env=$(lim test-allgood 7)"; fi
+
+echo "[7b] RUN_ALL_TIMEOUT_FLOOR_SECS raises a low listed ceiling, never lowers a high one; empty or junk is ignored; the explicit override still wins"
+printf '# header\ntest-heavy 900\ntest-light 60\n' > "$K5/bin/test-affected.timeouts"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$K5/tests/test-light.sh"
+limf() { # $1 = suite ; $2 = RUN_ALL_TIMEOUT_FLOOR_SECS ; $3 = RUN_ALL_TIMEOUT_SECS (optional)
+  local od; od="$(mktemp -d "$TMP/od.XXXXXX")" || exit 1
+  ( cd "$K5" && unset RUN_ALL_TIMEOUT_SECS RUN_ALL_TIMEOUT_FLOOR_SECS
+    [ -z "$2" ] || export RUN_ALL_TIMEOUT_FLOOR_SECS="$2"; [ -z "${3:-}" ] || export RUN_ALL_TIMEOUT_SECS="$3"
+    bash tests/run-all.sh --run-one "tests/$1.sh" "$od" >/dev/null 2>&1 )
+  cat "$od/$1.limit" 2>/dev/null
+}
+if [ "$(limf test-light 300)" = 300 ] && [ "$(limf test-heavy 300)" = 900 ] && [ "$(limf test-allgood 200)" = 300 ] \
+   && [ "$(limf test-light "")" = 60 ] && [ "$(limf test-light abc)" = 60 ] && [ "$(limf test-light 300 7)" = 7 ]; then
+  ok "floor 300: light 60 -> 300, heavy 900 stays, unlisted 300 stays; empty and junk leave 60; explicit 7 wins"
+else no "light=$(limf test-light 300) heavy=$(limf test-heavy 300) unlisted=$(limf test-allgood 200) empty=$(limf test-light "") junk=$(limf test-light abc) explicit=$(limf test-light 300 7)"; fi
 
 echo "[8] a suite over its listed ceiling prints TIMEOUT with that limit, not the global one"
 K6="$TMP/k6"; mkkit "$K6"; mkdir -p "$K6/bin"; slow "$K6"
@@ -122,6 +141,30 @@ OUT8="$(DWARVES_KIT_LOG_DIR="$LOG8" bash "$K7/tests/run-all.sh" --only quiet 2>&
 if [ "$RC8" -eq 0 ] && [ ! -e "$LOG8/run-all" ] && ! grep -q 'full output' <<<"$OUT8"; then
   ok "green run leaves the log root untouched"
 else no "rc=$RC8 out=$OUT8 ls=$(ls -A "$LOG8" 2>&1)"; fi
+
+echo "[11] the perl fallback of tests/lib/timeout.sh (forced, so it runs where GNU timeout exists too)"
+FB() { ( export KIT_TIMEOUT_FORCE_PERL=1; . "$DIR/tests/lib/timeout.sh"; kit_timeout "$@" ); }
+# the command stays in the caller's process group: a new group once hung two suites on a stock macOS runner
+MYG="$(ps -o pgid= -p $$ | tr -d ' ')"
+KIDG="$(FB 5 bash -c 'ps -o pgid= -p $$' | tr -d ' ')"
+if [ -n "$MYG" ] && [ "$MYG" = "$KIDG" ]; then ok "the command runs in the caller's process group"; else no "caller=$MYG command=$KIDG"; fi
+# stdin and the exit status pass straight through
+if [ "$(printf 'via stdin' | FB 5 cat)" = "via stdin" ]; then ok "stdin reaches the command"; else no "stdin lost"; fi
+FB 5 bash -c 'exit 7'; RCX=$?
+FB 5 bash -c 'kill -9 $$'; RCK=$?
+if [ "$RCX" = 7 ] && [ "$RCK" = 137 ]; then ok "exit 7 stays 7, a SIGKILL death is 137"; else no "rc=$RCX killed=$RCK"; fi
+# a command over its limit: 124, the diagnostic names what was still running, and the whole tree is gone
+T11="$(mktemp -d "$TMP/t11.XXXXXX")" || exit 1
+FB 1 bash -c 'sleep 23 & sleep 24' 2>"$T11/err"; RCT=$?
+sleep 0.3
+LEFT="$(pgrep -f 'sleep 2[34]' | wc -l | tr -d ' ')"
+if [ "$RCT" = 124 ] && grep -q 'timeout: 1s reached' "$T11/err" && grep -q 'sleep 23' "$T11/err" && [ "$LEFT" = 0 ]; then
+  ok "124 on a timeout, the live process tree is printed, no descendant survives"
+else no "rc=$RCT left=$LEFT err=$(cat "$T11/err")"; fi
+# a command that ignores TERM is still ended (KILL follows) and the run does not wait out the sleep
+T0="$(date +%s)"; FB 1 bash -c 'trap "" TERM; sleep 25' 2>/dev/null; RCI=$?; TOOK=$(( $(date +%s) - T0 ))
+pkill -f 'sleep 25' 2>/dev/null
+if [ "$RCI" = 124 ] && [ "$TOOK" -lt 15 ]; then ok "a TERM-ignoring command is killed after the grace period (${TOOK}s)"; else no "rc=$RCI took=${TOOK}s"; fi
 
 if [ "$fail" -gt 0 ]; then echo "test-run-all-timeout: $pass passed, $fail FAILED" >&2; exit 1; fi
 echo "test-run-all-timeout: all $pass passed"

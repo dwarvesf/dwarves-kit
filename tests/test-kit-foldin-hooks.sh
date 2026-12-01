@@ -9,7 +9,7 @@
 # Exit 0 = all tests pass. Exit 1 = failures found.
 
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-TD="$(mktemp -d "${TMPDIR:-/tmp}/kit-foldin-hooks-test.XXXXXX")"
+TD="$(mktemp -d "${TMPDIR:-/tmp}/kit-foldin-hooks-test.XXXXXX")" || exit 1
 trap 'rm -rf "${TD:?}"' EXIT
 
 # Pin a neutral operator/kit-root config and a marker-free harvest state dir: the harvest
@@ -107,15 +107,15 @@ assert_exit "row 1: skill hint fires on keyword match" 0 $RC
 assert_contains "row 1: hint names the mapped skill" "local-ocr-skill (keyword: ocr)" "$OUT"
 
 # NC: empty stdin never crashes / never blocks.
-RC=0; echo '' | bash "$KIT_DIR/hooks/context-hints.sh" >/dev/null 2>&1 || RC=$?
+RC=0; echo '' | CONTEXT_HINTS_STATE="$STATE" bash "$KIT_DIR/hooks/context-hints.sh" >/dev/null 2>&1 || RC=$?
 assert_exit "NC: empty stdin exits 0" 0 $RC
 
 # NC: malformed JSON never crashes / never blocks.
-RC=0; echo 'not json' | bash "$KIT_DIR/hooks/context-hints.sh" >/dev/null 2>&1 || RC=$?
+RC=0; echo 'not json' | CONTEXT_HINTS_STATE="$STATE" bash "$KIT_DIR/hooks/context-hints.sh" >/dev/null 2>&1 || RC=$?
 assert_exit "NC: malformed JSON exits 0" 0 $RC
 
 # ID-269: session-age cache-hygiene nudge. Threshold is NUDGE_THRESHOLD_SECONDS in
-# context-hints.py (6h = 21600s). Each row primes a session's "start" at t=BASE via a
+# context-hints.sh (6h = 21600s). Each row primes a session's "start" at t=BASE via a
 # first hook call, then re-invokes at t=BASE+ELAPSED to control the elapsed value the
 # hook computes (same CONTEXT_HINTS_NOW seam the row-1 test above already relies on).
 NUDGE_STATE="$TD/ch-nudge-state"
@@ -312,7 +312,7 @@ STAGED_SYNC=$(cat "$TD/bs-repo-syncslow/_meta/backlog-staging.md" 2>/dev/null)
 assert_contains "row 3d: candidate already present immediately (proves it ran inline, not async)" "slow extractor proof" "$STAGED_SYNC"
 
 # row 3e: the detached child must be reparented into its OWN process group
-# (start_new_session=True) -- the literal OS-level mechanism the whole fix's
+# (bash job control, `set -m`; the Python used start_new_session) -- the OS-level mechanism the whole fix's
 # "survives SessionEnd's process teardown" claim rests on. Rows 3b/3c only prove the
 # hook returns fast and the work eventually lands; neither proves the child is actually
 # isolated from the invoking process group. Verified via `pgrep`/`ps`, not a kill/signal
@@ -350,14 +350,12 @@ fi
 wait_for_file_contains "row 3e: candidate still lands after the pgid check" \
   "pgid probe" "$TD/bs-repo-pgid/_meta/backlog-staging.md"
 
-# row 3f: a CORRUPT payload handoff file must never leak on disk. cmd_staged_run's read
-# step (json.load) can fail on a truncated/malformed file; the fix wraps BOTH the read
-# and the work in one outer finally so the payload file is always removed, not just when
-# the read succeeds.
+# row 3f: a CORRUPT payload handoff file must never leak on disk. The --staged-run child
+# removes its payload file whether or not the read and the work succeed.
 mkdir -p "$TD/bs-state-corrupt"
 echo 'not valid json{{{' > "$TD/bs-state-corrupt/payload-corrupt.json"
 RC=0
-python3 "$KIT_DIR/hooks/backlog-stage.py" --staged-run "$TD/bs-state-corrupt/payload-corrupt.json" >/dev/null 2>&1 || RC=$?
+bash "$KIT_DIR/hooks/backlog-stage.sh" --staged-run "$TD/bs-state-corrupt/payload-corrupt.json" >/dev/null 2>&1 || RC=$?
 assert_exit "row 3f: --staged-run on a corrupt payload exits 0" 0 $RC
 TOTAL=$((TOTAL + 1))
 if [ ! -f "$TD/bs-state-corrupt/payload-corrupt.json" ]; then
@@ -368,40 +366,23 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# row 3g: stage_from_text() unit-tested directly (no subprocess, no transcript file,
-# no detach plumbing) -- proving its dedup-skip and empty-candidates branches, which no
-# full-hook-invocation test exercises (every existing row uses one new, non-duplicate
-# candidate). Mirrors the ID-202 race harness's importlib.util pattern already used
-# later in this same file.
-cat > "$TD/bs-unit-test.py" <<PYEOF
-import importlib.util, os, sys
-
-KIT_DIR = "$KIT_DIR"
-TD = "$TD"
-
-spec = importlib.util.spec_from_file_location("backlog_stage_under_test", os.path.join(KIT_DIR, "hooks", "backlog-stage.py"))
-bs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(bs)
-
-backlog = os.path.join(TD, "bs-unit-backlog.md")
-staging = os.path.join(TD, "bs-unit-staging.md")
-
-with open(backlog, "w") as fh:
-    fh.write("| ID | Item | Notes | Status |\n|---|---|---|---|\n| ID-1 | Fix flaky deploy script | already tracked | queued |\n")
-
-bs.run_extractor = lambda prompt: '[{"title":"Fix flaky deploy script","intent":"dup","approach":"","u":"hi","f":"mid","home":""}]'
-bs.stage_from_text("dummy transcript text", "2026-07-30", backlog, staging)
-dedup_ok = not os.path.exists(staging)
-print("dedup_skip_ok=" + str(dedup_ok))
-
-bs.run_extractor = lambda prompt: '[]'
-bs.stage_from_text("dummy transcript text", "2026-07-30", backlog, staging)
-empty_ok = not os.path.exists(staging)
-print("empty_candidates_ok=" + str(empty_ok))
-PYEOF
-UNIT_OUT=$(python3 "$TD/bs-unit-test.py" 2>&1)
-assert_contains "row 3g: stage_from_text skips a candidate whose title already exists on the board" "dedup_skip_ok=True" "$UNIT_OUT"
-assert_contains "row 3g: stage_from_text writes nothing for an empty candidate list" "empty_candidates_ok=True" "$UNIT_OUT"
+# row 3g: the --staged-run child driven directly (no transcript file, no detach plumbing):
+# its dedup-skip and empty-candidates branches, which no full-hook-invocation test exercises
+# (every existing row uses one new, non-duplicate candidate).
+printf '| ID | Item | Notes | Status |\n|---|---|---|---|\n| ID-1 | Fix flaky deploy script | already tracked | queued |\n' > "$TD/bs-unit-backlog.md"
+mkdir -p "$TD/bs-unit-state"
+printf '{"text":"dummy transcript text","date":"2026-07-30","backlog":"%s","staging":"%s"}' "$TD/bs-unit-backlog.md" "$TD/bs-unit-staging.md" > "$TD/bs-unit-state/payload-dup.json"
+printf '#!/bin/sh\ncat >/dev/null\nprintf %%s '"'"'[{"title":"Fix flaky deploy script","intent":"dup","approach":"","u":"hi","f":"mid","home":""}]'"'"'\n' > "$TD/bs-unit-dup-extractor.sh"
+chmod +x "$TD/bs-unit-dup-extractor.sh"
+BACKLOG_STAGE_EXTRACTOR="$TD/bs-unit-dup-extractor.sh" bash "$KIT_DIR/hooks/backlog-stage.sh" --staged-run "$TD/bs-unit-state/payload-dup.json" >/dev/null 2>&1
+DEDUP_OK=0; [ ! -e "$TD/bs-unit-staging.md" ] && DEDUP_OK=1
+assert_eq "row 3g: --staged-run skips a candidate whose title already exists on the board" "1" "$DEDUP_OK"
+printf '{"text":"dummy transcript text","date":"2026-07-30","backlog":"%s","staging":"%s"}' "$TD/bs-unit-backlog.md" "$TD/bs-unit-staging.md" > "$TD/bs-unit-state/payload-empty.json"
+printf '#!/bin/sh\ncat >/dev/null\nprintf %%s '"'"'[]'"'"'\n' > "$TD/bs-unit-empty-extractor.sh"
+chmod +x "$TD/bs-unit-empty-extractor.sh"
+BACKLOG_STAGE_EXTRACTOR="$TD/bs-unit-empty-extractor.sh" bash "$KIT_DIR/hooks/backlog-stage.sh" --staged-run "$TD/bs-unit-state/payload-empty.json" >/dev/null 2>&1
+EMPTY_OK=0; [ ! -e "$TD/bs-unit-staging.md" ] && EMPTY_OK=1
+assert_eq "row 3g: --staged-run writes nothing for an empty candidate list" "1" "$EMPTY_OK"
 
 # NC: empty stdin never blocks a session end.
 RC=0; echo '' | bash "$KIT_DIR/hooks/backlog-stage.sh" >/dev/null 2>&1 || RC=$?
@@ -607,8 +588,14 @@ INVOKER_PGID=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
 RC=0
 REPO_ROOT="$TD/hv-repo-pgid" HARVEST_EXTRACTOR="$TD/hv-pgid-extractor.sh" HARVEST_MIN_INTERVAL=0 \
   bash -c "echo '{\"transcript_path\":\"$HV_TRANS\"}' | bash '$KIT_DIR/hooks/harvest.sh'" >/dev/null 2>&1 || RC=$?
-sleep 0.3
-CHILD_PID=$(pgrep -f "hv-pgid-extractor.sh" | head -1)
+# Poll, not one fixed sleep: under host load the detached spawn can take longer than any
+# single wait, and the extractor stays alive 2s once it starts.
+CHILD_PID=""
+for _ in $(seq 1 50); do
+  CHILD_PID=$(pgrep -f "hv-pgid-extractor.sh" | head -1)
+  [ -n "$CHILD_PID" ] && break
+  sleep 0.1
+done
 TOTAL=$((TOTAL + 1))
 if [ -n "$CHILD_PID" ]; then
   CHILD_PGID=$(ps -o pgid= -p "$CHILD_PID" 2>/dev/null | tr -d ' ')
@@ -635,7 +622,7 @@ for MODE in harvest-run lab-log-run stop-harvest; do
   PF="$TD/hv-state-corrupt/payload-$MODE.json"
   echo 'not valid json{{{' > "$PF"
   RC=0
-  python3 "$KIT_DIR/hooks/harvest.py" "--$MODE" "$PF" >/dev/null 2>&1 || RC=$?
+  bash "$KIT_DIR/hooks/harvest.sh" "--$MODE" "$PF" >/dev/null 2>&1 || RC=$?
   assert_exit "row 4j-l: --$MODE on a corrupt payload exits 0" 0 $RC
   TOTAL=$((TOTAL + 1))
   if [ ! -f "$PF" ]; then
@@ -648,82 +635,40 @@ for MODE in harvest-run lab-log-run stop-harvest; do
 done
 
 # ID-202: dedup-on-append must survive CONCURRENT invocations sharing one ledger
-# (e.g. parallel subagent sessions each firing PreCompact). Pre-fix, existing_slugs()
-# (read) and append_rows() (write) were two unlocked steps: several concurrent
-# harvest.py processes could each read the ledger before any had appended and all
-# decide the same slug was new, observed as up to 6x duplicates in production.
+# (e.g. parallel subagent sessions each firing PreCompact). Pre-fix, the read of the known slugs
+# and the append were two unlocked steps: several concurrent harvests could each read the ledger
+# before any had appended and all decide the same slug was new, observed as up to 6x duplicates.
 #
-# A real subprocess-timing race (N processes + a sleeping fake extractor) is what
-# actually happens in production, but proved too flaky to assert on in THIS test
-# under a loaded dev/CI box: pre-fix failure rate ranged 30-90% run-to-run because
-# process-spawn jitter alone was often enough to scatter arrivals outside the
-# window. So this drives the SAME code path (_harvest_payload) in-process via
-# Python threads with a threading.Barrier forcing simultaneous arrival at the
-# critical section, plus a deterministic sleep inside existing_slugs() standing in
-# for "the write hasn't landed yet" -- this reproduces the exact race 8/8 times
-# pre-fix (dup_count=8) and 8/8 times post-fix (dup_count=1) in manual verification.
+# Eight real harvest processes share one ledger. Each one's fake extractor checks in at a rendezvous
+# directory and waits (up to 10 s) until all eight have, so every process reaches the dedup and the
+# append together; the ledger's lock is the only thing that makes the second to eighth see the first's row.
 cat >"$TD/hv-race-transcript.jsonl" <<'EOF'
 {"type":"assistant","message":{"content":[{"type":"text","text":"harvest append needs a lock"}]}}
 EOF
 RACE_LEDGER="$TD/hv-race-repo/_meta/learned-ledger.md"
-mkdir -p "$TD/hv-race-repo"
-cat >"$TD/hv-race-test.py" <<PYEOF
-import importlib.util, threading, os, sys, time
-
-KIT_DIR = "$KIT_DIR"
-LEDGER = "$RACE_LEDGER"
-TRANSCRIPT = "$TD/hv-race-transcript.jsonl"
-N = 8
-
-os.environ["HARVEST_LEDGER"] = LEDGER
-os.environ["HARVEST_GLOSSARIES"] = ""
-os.environ["HARVEST_MIN_INTERVAL"] = "0"
-
-spec = importlib.util.spec_from_file_location("harvest_under_test", os.path.join(KIT_DIR, "hooks", "harvest.py"))
-harvest = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(harvest)
-
-barrier = threading.Barrier(N)
-real_extract = harvest.extract_json_array
-real_existing_slugs = harvest.existing_slugs
-
-def patched_extract(text):
-    barrier.wait()  # force all N threads into the vulnerable section at the same instant
-    return real_extract(text)
-
-def patched_existing_slugs(ledger, glossaries):
-    # Stand-in for "no other process has appended yet": widen the read-then-decide
-    # window past any GIL scheduling quantum, so an unlocked caller reliably lets
-    # ALL N threads read a pre-append ledger state.
-    result = real_existing_slugs(ledger, glossaries)
-    time.sleep(0.05)
-    return result
-
-def fake_run_extractor(prompt):
-    return '[{"item":"harvest-dedup-race","kind":"insight","home":"drop","why":"append has no lock"}]'
-
-harvest.extract_json_array = patched_extract
-harvest.existing_slugs = patched_existing_slugs
-harvest.run_extractor = fake_run_extractor
-
-payload = {"transcript_path": TRANSCRIPT}
-
-def worker():
-    harvest._harvest_payload(payload)
-
-threads = [threading.Thread(target=worker) for _ in range(N)]
-for t in threads:
-    t.start()
-for t in threads:
-    t.join()
-
-content = open(LEDGER, encoding="utf-8").read() if os.path.exists(LEDGER) else ""
-print(content.count("harvest-dedup-race"))
-print(content.count("| date | item"))
-PYEOF
-RACE_OUT=$(python3 "$TD/hv-race-test.py" 2>/dev/null)
-DUP_COUNT=$(echo "$RACE_OUT" | sed -n '1p')
-HEADER_COUNT=$(echo "$RACE_OUT" | sed -n '2p')
+mkdir -p "$TD/hv-race-repo" "$TD/hv-race-rendezvous"
+cat >"$TD/hv-race-extractor.sh" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+: > "$RACE_DIR/in.$$"
+for _ in $(seq 1 100); do
+  [ "$(ls "$RACE_DIR" | wc -l | tr -d ' ')" -ge 8 ] && break
+  sleep 0.1
+done
+printf '[{"item":"harvest-dedup-race","kind":"insight","home":"drop","why":"append has no lock"}]'
+EOF
+chmod +x "$TD/hv-race-extractor.sh"
+RACE_PIDS=""
+for _ in 1 2 3 4 5 6 7 8; do
+  echo "{\"transcript_path\":\"$TD/hv-race-transcript.jsonl\"}" | RACE_DIR="$TD/hv-race-rendezvous" \
+    HARVEST_LEDGER="$RACE_LEDGER" HARVEST_GLOSSARIES="" HARVEST_MIN_INTERVAL=0 HARVEST_SYNC=1 \
+    HARVEST_EXTRACTOR="$TD/hv-race-extractor.sh" HARVEST_STATE_DIR="$TD/hv-race-state" \
+    bash "$KIT_DIR/hooks/harvest.sh" >/dev/null 2>&1 &
+  RACE_PIDS="$RACE_PIDS $!"
+done
+wait $RACE_PIDS
+DUP_COUNT=$(grep -c "harvest-dedup-race" "$RACE_LEDGER" 2>/dev/null || true)
+HEADER_COUNT=$(grep -c "| date | item" "$RACE_LEDGER" 2>/dev/null || true)
 assert_eq "row 4c: 8 concurrent harvests of the same insight stage exactly once (ID-202)" "1" "$DUP_COUNT"
 assert_eq "row 4c: concurrent harvests never duplicate the ledger header" "1" "$HEADER_COUNT"
 
@@ -767,14 +712,20 @@ if HOME="$INSTALL_HOME" bash "$KIT_DIR/install.sh" --with board,session,advisor 
     RC=0; [ -x "$DEST/${NAME}.sh" ] || RC=1
     assert_exit "install.sh materializes hooks/${NAME}.sh executable" 0 $RC
   done
-  # citation-guard.sh is a pure bash+jq port with no .py companion; the other
-  # three still ship one.
-  for NAME in backlog-stage context-hints harvest; do
+  # citation-guard.sh, context-hints.sh, backlog-stage.sh, and harvest.sh are pure bash+jq ports with no
+  # same-named .py; harvest.sh ships the sweep's Python library and the sweep beside it.
+  for NAME in harvest_lib harvest_sweep; do
     RC=0; [ -f "$DEST/${NAME}.py" ] || RC=1
     assert_exit "install.sh materializes hooks/${NAME}.py (companion)" 0 $RC
   done
+  RC=0; [ -f "$DEST/harvest.py" ] && RC=1
+  assert_exit "install.sh does NOT materialize a harvest.py" 0 $RC
   RC=0; [ -f "$DEST/citation-guard.py" ] && RC=1
   assert_exit "install.sh does NOT materialize a citation-guard.py" 0 $RC
+  RC=0; [ -f "$DEST/context-hints.py" ] && RC=1
+  assert_exit "install.sh does NOT materialize a context-hints.py" 0 $RC
+  RC=0; [ -f "$DEST/backlog-stage.py" ] && RC=1
+  assert_exit "install.sh does NOT materialize a backlog-stage.py" 0 $RC
   RC=0; [ -f "$DEST/context-hints-skills-map.json" ] || RC=1
   assert_exit "install.sh materializes context-hints-skills-map.json (companion)" 0 $RC
 
@@ -813,15 +764,16 @@ fi
 
 # ============================================================
 echo ""
-echo "=== Done gate: no ops-toolkit path leaked into the new files ==="
+echo "=== Done gate: no operator workspace path leaked into the new files ==="
 # ============================================================
-LEAK=$(grep -rln 'workspace/tieubao' \
-  "$KIT_DIR/hooks/backlog-stage.sh" "$KIT_DIR/hooks/backlog-stage.py" \
+OPERATOR_HANDLE="tie""ubao"
+LEAK=$(grep -rln "workspace/$OPERATOR_HANDLE" \
+  "$KIT_DIR/hooks/backlog-stage.sh" \
   "$KIT_DIR/hooks/citation-guard.sh" \
-  "$KIT_DIR/hooks/context-hints.sh" "$KIT_DIR/hooks/context-hints.py" \
+  "$KIT_DIR/hooks/context-hints.sh" \
   "$KIT_DIR/hooks/context-hints-skills-map.json" \
-  "$KIT_DIR/hooks/harvest.sh" "$KIT_DIR/hooks/harvest.py" 2>/dev/null || true)
-assert_eq "no 'workspace/tieubao' in any new file" "" "$LEAK"
+  "$KIT_DIR/hooks/harvest.sh" "$KIT_DIR/hooks/harvest_lib.py" 2>/dev/null || true)
+assert_eq "no operator workspace path in any new file" "" "$LEAK"
 
 # ============================================================
 echo ""

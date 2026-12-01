@@ -1,14 +1,23 @@
 #!/usr/bin/env bash
 # wrap.sh -- the landing step after ship. One pass over every repo a session
-# touched, with fourteen verbs:
+# touched, with sixteen verbs:
 #
 #   wrap.sh scan  [--under <root>]... <repo> [<repo>...]    report only, exit 0
-#   wrap.sh apply [--apply] [--worktrees] [--archive-unmerged] [--pull-only|--no-pull] [--own <path>]... [--under <root>]... <repo> [...]  dry-run by default
+#   wrap.sh session --json [--follow-mode lanes|all] <repo> [<repo>...]   one read-only session gather, schema wrap-session/1
+#   wrap.sh session --writers [--since <epoch>] [--check-mark <state>] [--mark <state>] [--self <worktree>]... [--text] <repo>   live per-worktree foreign-writer facts, schema wrap-writers/1
+#   wrap.sh apply [--apply] [--worktrees] [--archive-unmerged] [--archive-worktrees] [--pull-only|--no-pull] [--own <path>]... [--under <root>]... <repo> [...]  dry-run by default
+#   wrap.sh sweep [--apply] [--worktrees] [--json] [--no-fetch] [<root>...]  sweep repos under roots (or wrap.sweep_roots), dry-run default
 #   wrap.sh apply --pull-only [--apply] <repo> [...]        fetch + pull stage alone, no worktree/branch/stray write
 #   wrap.sh apply --no-pull [--apply] [--own <path>]... <repo> [...]  tidy without the pull or the stray-commits move (a step 0 stop)
-#   wrap.sh merge [--apply] [--no-pull] [--pr N] [--with-ci] [--verify C] <repo>   merges ONE own green PR (--pr: a named draft)
+#   wrap.sh merge [--apply] [--no-pull] [--pr N [--rebase-stacked]] [--with-ci] [--verify C] <repo>|--repo <owner>/<name>   merges ONE own green PR (--pr: a named draft; --repo: no checkout, gh-only, local steps skipped); --apply --pr N exits 4 when N was not merged
 #   wrap.sh land  <worktree> [--title T] [--body-file F] [--with-ci] [--no-pull] [--verify C]   one hand-made worktree, landed
-#   wrap.sh start <repo> <branch> [--carry [<path>...]]     one hand-made worktree, started
+#   wrap.sh land  <worktree> <worktree>... [--with-ci] [--no-pull] [--verify C]   several, one at a time in order, stopping at the first failure; --title, --body-file and --draft refuse (64)
+#   wrap.sh land  <worktree> --draft [--title T] [--body-file F]   push, open a draft PR, stop: no merge, no tidy
+#   wrap.sh start <repo> <branch> [--existing] [--pick <branch>]... [--carry [<path>...]]  one hand-made worktree, started
+#       --existing starts on a branch already on origin (an open PR's), tracking origin/<branch> at its tip, instead of refusing it
+#       --pick <branch> (repeatable) cherry-picks that branch's commits past origin/<default> into it, in order, before any --carry; a conflict aborts, keeps earlier picks, exits 2
+#   wrap.sh ship  <repo> <branch> --carry <path>... --message-file F [--title T] [--body-file F] [--proof-override "<reason>"] [--no-pull]   start --carry, commit the named paths, land
+#       an override is logged only when --proof-override gives the reason; every refusal start and land make still stops it, with their exit code
 #   wrap.sh log   "<slug>: <one sentence>" [--date YYYY-MM-DD]
 #   wrap.sh default-branch <repo>                           prints the detected name
 #   wrap.sh knowledge-root <repo>                           the fenced knowledge dir
@@ -33,9 +42,20 @@
 #
 #   apply --archive-unmerged (opt-in, never under --own) pushes every local branch that is
 #   not current/default/worktree-held and carries at least one commit patch origin/<default>
-#   lacks (git cherry origin/<default> <branch> shows a `+`) to origin archive/<slug>-<date>,
-#   then deletes the local branch once that push lands. No force; an existing archive ref
+#   lacks (git cherry origin/<default> <branch> shows a `+`) to origin refs/archive/<slug>-<date>,
+#   then deletes the local branch once that push lands. The ref lives under refs/archive/, not
+#   refs/heads/, so it stays out of GitHub's branch list; restore one with
+#   `git fetch origin refs/archive/<name>:refs/heads/<name>`. No force; an existing archive ref
 #   refuses the push. A branch with no unique patch is left for the merged-branch sweep above.
+#
+#   apply --archive-worktrees (opt-in, never under --own or --no-pull) archives each stale
+#   worktree --worktrees never removes: its branch unmerged, its detached HEAD ahead of origin,
+#   or its files dirty. Stale is idle at least wrap.archive_worktree_min_age_hours (root-only,
+#   default 72). A live lock pid, an lsof holder, an embedded repo, a submodule, a secret-shaped
+#   uncommitted path, or an ignored path a removal would lose skips it; no lsof skips the whole
+#   section. The tip (dirty: a snapshot commit from a temp index) goes to origin
+#   refs/archive/<slug>-<date> under a create-only lease, is read back, then the worktree is removed
+#   and its branch deleted, leased to the HEAD read before the push.
 #
 #   internal, a test seam: apply --tips-file <path> replaces the run's own tip snapshot
 #   internal, a test seam: WRAP_ORIGIN_DELETE_CHUNK sets the names per origin delete push
@@ -44,10 +64,23 @@
 #   uncommitted changes, tracked and untracked, into the worktree `start` just created, via a
 #   named `git stash push -u`, applied by identity, never by index. Nothing dirty in scope is
 #   not a refusal; an index.lock held by another writer is, and leaves the worktree in place.
+#   start's --existing fetches origin/<branch> and creates the worktree on a local <branch>
+#   tracking it, so commits pushed from there extend that branch. A branch absent on origin,
+#   an existing local branch or path, a held index.lock and a failed fetch still refuse by name.
+#   start's --pick <branch> (repeatable, argument order) cherry-picks the commits that branch
+#   carries past its merge base with origin/<default> into the new worktree. A branch found
+#   neither locally nor on origin refuses by name before any pick; one with no commits to pick
+#   prints a note and continues; a conflict aborts that cherry-pick, names the files and the
+#   commits already picked, keeps the earlier picks, and exits 2. Conflicts are never resolved.
+#   With --carry the picks run first, whatever the flag order (carry onto a picked tree is
+#   safe, a pick onto carried dirt is not); a failed pick skips the carry. Success prints
+#   `picked <branch>: <n> commits` per branch on stderr; stdout stays the worktree path.
 #
 # Verify a change in the shape commands/wrap.md runs it: step 5 passes `--own` on a shared
 # repo, so a test or real-repo run of the bare form alone misses that path. The first origin
 # sweep shipped skipping `--own` and every shared repo kept its merged heads.
+# Under `--own` the origin sweep now covers only the branches the named worktrees held (the
+# session's own); plain `apply` and `--worktrees` sweep origin repo-wide.
 #
 # The write set is closed: branch delete under three proofs, `apply`'s origin delete of
 # merged branches, each leased to the tip it read (knob wrap.delete_merged_remote_branches),
@@ -63,7 +96,8 @@
 # `merge`'s squash-equivalent fallback for a conflicting own PR whose head already holds
 # the base (one commit-tree, one <branch>-squash push with a single scratch-ref delete and
 # repush, one replacement `gh pr create`), `land`'s own named push, PR create, squash
-# merge, worktree remove and branch delete, `apply`'s stray-line carry (per dirty
+# merge, worktree remove and branch delete (`land --draft` stops after one push and one `pr create --draft`),
+# `apply`'s stray-line carry (per dirty
 # union-marked file, one scratch detached worktree at origin/<default>, one commit, one push
 # of a new wrap/stray-* branch, knob wrap.carry_stray_lines), `apply`'s stray-commit carry
 # (the main checkout on the default branch and ahead of origin: one local and pushed
@@ -72,21 +106,31 @@
 # wrap.autoland_carry (default false) one `gh pr create --head` per carry branch with no open
 # PR plus one `merge --apply --pr` of it, with every write that verb owns,
 # `apply --archive-unmerged`'s one push per qualifying branch to a new origin
-# archive/<slug>-<date> ref, never forced, followed by one local `branch -D` only once that
+# refs/archive/<slug>-<date> ref, never forced, followed by one local `branch -D` only once that
 # push lands,
+# `apply --archive-worktrees`' object writes for a dirty worktree (a temp-index `add -A`, one
+# snapshot commit and at most one staged commit, the worktree's own index never touched), one
+# create-only leased push per archived worktree to a new origin refs/archive/<slug>-<date> ref, and,
+# once that ref reads back, one `worktree remove -f -f`, one leased `update-ref -d` of its
+# branch and one `config --remove-section branch.<name>`,
 # `start`'s one worktree add under `.claude/worktrees` on a new local branch, and `start
 # --carry`'s one named `git stash push -u` in the main checkout, one `stash apply` in the
 # new worktree, and, on a clean apply, one `stash drop` of that same named entry.
 # `adopt`'s one `git add -A` and one commit in the worktree `start` created, one
 # override log append per repo, and every write `start` and `land` own; `adopt.sh`'s
 # own file writes happen in that worktree.
+# `ship`'s one `git add -- <named paths>` and one commit in the worktree `start` created, one
+# override log append only when --proof-override is given, and every write `start` and `land` own.
 # `rebase` rewrites its worktree's own local branch (one `git rebase origin/<default>`,
 # `--continue` per resolved stop, `--abort` on any refusal) and, once no rebase is stopped,
 # at most one regenerate commit there; it never pushes.
 # Every other action is a report line. The
-# verbs never switch a branch and never force a push or a pull. The one force is
+# verbs never switch a branch and never force a push or a pull. The forces are
 # `worktree remove -f -f`: it overrides a LOCK, never a dirty, detached, checked-out or
-# unproven worktree, and the removal counts only once a postcondition finds the path gone.
+# unproven worktree, and the removal counts only once a postcondition finds the path gone;
+# and `merge --pr N --rebase-stacked --apply`, opt-in: one rebase of the named PR's own head
+# onto origin/<default> past a squash-merged parent, pushed `--force-with-lease` to that
+# branch alone (the lease names the head the gates read), a conflict aborting untouched.
 #
 # Ported from the operator's repo-wrapup scripts. The default branch is DETECTED, never
 # assumed to be main.
@@ -94,6 +138,9 @@
 # itself, reports the failure once and sets FAILURES; under `-e` the shell would exit at
 # the first failed write and the remaining repos would never report.
 set -uo pipefail
+
+# Capture caller working directory before any subcommand changes directories.
+[ -n "${_WRAP_CALLER_PWD:-}" ] || _WRAP_CALLER_PWD="$(pwd -P 2>/dev/null || pwd)"
 
 # A git call must never block on a credential prompt inside an unattended wrap.
 export GIT_TERMINAL_PROMPT=0
@@ -132,23 +179,45 @@ GATE_LEDGER_SH="$LIB_ROOT/gate/gate-ledger.sh"
 PROOF_LEDGER_SH="$LIB_ROOT/gate/proof-ledger.sh"
 # shellcheck source=lib/config/kit-config.sh
 source "$LIB_ROOT/config/kit-config.sh" || { echo "FATAL: lib/config/kit-config.sh missing or unreadable" >&2; exit 1; }
+# shellcheck source=lib/config/merge-command.sh
+source "$LIB_ROOT/config/merge-command.sh" || { echo "FATAL: lib/config/merge-command.sh missing or unreadable" >&2; exit 1; }
 # shellcheck source=lib/gate/default-branch-warn.sh
 source "$LIB_ROOT/gate/default-branch-warn.sh" || { echo "FATAL: lib/gate/default-branch-warn.sh missing or unreadable" >&2; exit 1; }
-for _m in common scan apply pull carry ci merge land start log deploy rebase adopt flick; do source "$SELF_DIR/wrap-$_m.sh" || { echo "FATAL: lib/wrap/wrap-$_m.sh missing or unreadable" >&2; exit 1; }; done; unset _m
+for _m in common scan session apply sweep pull carry ci merge land start ship log deploy rebase adopt flick; do source "$SELF_DIR/wrap-$_m.sh" || { echo "FATAL: lib/wrap/wrap-$_m.sh missing or unreadable" >&2; exit 1; }; done; unset _m
 
-_usage() { sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+_usage() { sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+# _verb_usage <verb> -- the usage lines that start `wrap.sh <verb>`; the whole usage when none do.
+_verb_usage() {
+  local lines
+  lines="$(_usage | awk -v v="$1" '$1=="wrap.sh" && $2==v')"
+  if [ -n "$lines" ]; then printf '%s\n' "$lines"; else _usage; fi
+}
 
 # --------------------------------------------------------------------------- entry
 
 main() {
   local verb="${1:-}"
   [ $# -gt 0 ] && shift
+  # `wrap <verb> -h|--help` is a usage request for every verb, answered here once so no verb
+  # parser can read the flag as an argument (`log` would write it as an entry, the rest refuse it).
+  case "$verb:${1:-}" in
+    scan:-h|scan:--help|session:-h|session:--help|apply:-h|apply:--help|sweep:-h|sweep:--help|merge:-h|merge:--help|land:-h|land:--help|\
+    start:-h|start:--help|ship:-h|ship:--help|log:-h|log:--help|\
+    default-branch:-h|default-branch:--help|knowledge-root:-h|knowledge-root:--help|\
+    follow-mode:-h|follow-mode:--help|deploy-wait:-h|deploy-wait:--help|stage:-h|stage:--help|\
+    rebase:-h|rebase:--help|adopt:-h|adopt:--help|flick-7b:-h|flick-7b:--help)
+      _verb_usage "$verb"; return 0 ;;
+  esac
   case "$verb" in
     scan)           cmd_scan "$@" ;;
+    session)        cmd_session "$@" ;;
     apply)          cmd_apply "$@" ;;
+    sweep)          cmd_sweep "$@" ;;
     merge)          cmd_merge "$@" ;;
     land)           cmd_land "$@" ;;
     start)          cmd_start "$@" ;;
+    ship)           cmd_ship "$@" ;;
     log)            cmd_log "$@" ;;
     default-branch) cmd_default_branch "$@" ;;
     knowledge-root) cmd_knowledge_root "$@" ;;

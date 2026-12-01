@@ -2,13 +2,15 @@
 # TASK-009: fully-async negative control. A reviewer that sleeps a long time must NOT delay the
 # hook return (the interactive turn is never blocked). Run: bash tests/test-async.sh
 set -uo pipefail
+export SKILL_CURATOR_SIGNAL_GATE=false   # tests the reviewer pipeline on marker-free fixtures; the gate itself is test-signal-gate.sh
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="$DIR/hooks/skill-review.sh"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
 ok(){ echo "  ok: $*"; pass=$((pass+1)); }
 no(){ echo "  FAIL: $*" >&2; fail=$((fail+1)); }
 export SKILL_CURATOR_STATE_DIR="$TMP/state" SKILL_CURATOR_PROPOSALS_DIR="$TMP/proposals"
+export KIT_LEDGER_DIR="$TMP/ledger"   # a failed model call is ledgered (lib/telemetry/egress-fail.sh); keep it in the sandbox
 PAY="$TMP/pay.json"; jq -n --arg tp "$DIR/tests/fixtures/sample-transcript.jsonl" '{session_id:"a",transcript_path:$tp}' > "$PAY"
 
 echo "[1] a slow (sleep 30) reviewer does not delay the hook return (<1.5s)"

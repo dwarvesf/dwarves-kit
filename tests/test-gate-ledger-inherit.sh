@@ -9,6 +9,8 @@
 # Run: bash tests/test-gate-ledger-inherit.sh   (exit 0 = all AC green)
 
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 GL="$KIT_DIR/lib/gate/gate-ledger.sh"
 
@@ -18,7 +20,7 @@ assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ]; then echo -e "  ${GREEN}PASS${
 ok() { if eval "$2"; then assert "$1" 0; else assert "$1 (out: ${OUT:-} err: ${ERR:-})" 1; fi; }
 
 TMPS=()
-_mk() { local d; d="$(mktemp -d)"; TMPS+=("$d"); printf '%s' "$d"; }
+_mk() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; TMPS+=("$d"); printf '%s' "$d"; }
 cleanup() { local d; for d in "${TMPS[@]:-}"; do [ -n "$d" ] && rm -rf "$d" 2>/dev/null; done; }
 trap cleanup EXIT
 
@@ -49,8 +51,8 @@ run inherit c full --from p
 ok "AC-1 exits 0" '[ "$RC" -eq 0 ]'
 ok "AC-1 writes exactly seven GATE lines" '[ "$(n_gate c)" -eq 7 ]'
 ok "AC-1 every line is an override" '[ "$(ledger_of c | grep -c "| GATE | [a-z-]* | override | ")" -eq 7 ]'
-ok "AC-1 reason is exact for think" 'ledger_of c | grep -qxE "[0-9T:Z-]+ \| GATE \| think \| override \| inherited from p: think ran there at 2026-10-01T00:00:01Z"'
-ok "AC-1 reason is exact for test-plan" 'ledger_of c | grep -qxE "[0-9T:Z-]+ \| GATE \| test-plan \| override \| inherited from p: test-plan ran there at 2026-10-01T00:00:07Z"'
+ok "AC-1 reason is exact for think" 'ledger_of c | grep -qxE "[0-9T:Z-]+ \| GATE \| think \| override \| inherited from p: think ran there at 2026-10-01T00:00:01Z \| via=inherit"'
+ok "AC-1 reason is exact for test-plan" 'ledger_of c | grep -qxE "[0-9T:Z-]+ \| GATE \| test-plan \| override \| inherited from p: test-plan ran there at 2026-10-01T00:00:07Z \| via=inherit"'
 ok "AC-1 one stdout line per phase" '[ "$(printf "%s\n" "$OUT" | grep -c " inherited from p$")" -eq 7 ]'
 
 # Ledger root: the verb's write and `show` read one file under DWARVES_KIT_LOG_DIR.

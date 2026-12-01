@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# run-all.sh -- run every tests/test-*.sh and report each.
+# run-all.sh -- run every suite and report each: tests/test-*.sh plus the module suites under
+# lib/<m>/tests/ (test-*.sh and smoke.sh). tests/lib/suites.sh defines the collection, shared
+# with bin/test-affected; a module suite goes by its path-derived id (lib-stats-test-feedback).
 #
 # CI used to list one step per suite by hand. That list drifted to 74 of 131 files, so 57
 # suites never ran anywhere and four of them had been red on master for some time. A green
@@ -10,7 +12,9 @@
 # is sub-second, and the wall clock was the sum of 146 of them. Output stays deterministic
 # because results are collated in glob order after the run, not as each suite finishes.
 #
-# Usage: bash tests/run-all.sh [--all | --only <pattern> | --changed [<base>] | --failed] [--time]
+# Usage: bash tests/run-all.sh [--all | --only <pattern> | --changed [<base>] | --failed] [--shard <k>/<n>] [--list] [--time]
+#        Any other mode or flag is refused (exit 64, one usage line on stderr) before the host lock
+#        is taken and before any suite starts. -h and --help print this header and exit 0.
 #        Bare (no argument) is --changed: only the suites the diff against <base> touches
 #        (default base: the merge-base with origin/master), plus the always-on lints. The
 #        local check. --all is the full glob, what CI and the nightly job run; it refuses
@@ -20,6 +24,12 @@
 #        and never runs a suite to find failures, so run it after a red run, in a fix loop. A suite
 #        that failed and later passed is not rerun; a suite no longer on disk is dropped. No history,
 #        or no failed suite: it prints one line and exits 0 with nothing run.
+#        --shard <k>/<n> runs only shard k of n (1 <= k <= n), balanced by recorded seconds in
+#        tests/run-all.timings (longest-first greedy bin-packing). Every suite lands in exactly one
+#        shard; a suite absent from the timing file gets a default weight and still lands in a shard.
+#        Serial suites stay serial inside their shard.
+#        --list prints the selected suite paths (after any mode and --shard filter), one per line,
+#        and exits 0 without taking the host lock or running any suite.
 #        --time appends each suite's elapsed seconds to its report line and prints a
 #        slowest-10 block after the report. It may appear before or after the mode
 #        argument, and combines with --all, --only and --changed.
@@ -29,8 +39,17 @@
 #        tests/lib/suite-times.sh. A write failure there never changes this script's exit code.
 # Env:   KIT_RUN_ALL=1             allow --all outside CI (the nightly job sets it)
 #        RUN_ALL_JOBS=<n>         parallel suites (default: auto on macOS, 1 elsewhere)
+#        RUN_ALL_TIMINGS_FILE=<f> per-suite seconds for --shard balancing (default tests/run-all.timings)
 #        RUN_ALL_TIMEOUT_SECS=<n>  per-suite ceiling (default: 300; bin/test-affected.timeouts lists the
 #                                  per-suite values). When set it applies to every suite.
+#        RUN_ALL_TIMEOUT_FLOOR_SECS=<n>  a minimum for every suite's ceiling: a suite listed lower runs
+#                                  under <n>, one listed higher keeps its own. For a runner far slower
+#                                  than the host the file was measured on. Empty or non-numeric: unset.
+#                                  RUN_ALL_TIMEOUT_SECS, when set, still wins over both.
+#        KIT_TEST_HOST_SLOTS=<n>  suites running at once across EVERY run on the host (tests/lib/host-slots.sh;
+#                                  each suite worker takes a slot, serial suites too). Default: cores / 2,
+#                                  minimum 2; 0 turns the gate off. RUN_ALL_JOBS only caps this one run.
+#        KIT_TEST_SLOT_DIR=<dir>  where the slots live (default dwarves-kit-test-slots under the per-user temp dir, else ${TMPDIR:-/tmp})
 #        DWARVES_KIT_LOG_DIR / KIT_LEDGER_DIR  the kit log root (lib/telemetry/kit-log-dir.sh); a failed
 #                                  suite's full output is kept under <root>/run-all/<stamp>/<suite>.out
 # Exit:  0 all green, 1 one or more failed (every failure is listed at the end).
@@ -44,27 +63,99 @@ if [ "${1:-}" = "--times" ]; then
   shift; exec bash "$KIT_DIR/tests/lib/suite-times.sh" "${@:-p95}"
 fi
 
+# An unknown mode or flag used to fall through to the full glob, so `--help` started the 25 minute
+# run under the host lock. Refuse it (exit 64) before the lock and before any suite. --time,
+# --list and --shard <k>/<n> are order-free, so they are pulled out first; --times is handled above,
+# and --run-one is the xargs worker this script starts on itself.
+_m=()
+_shard=""
+_list=0
+_ok=1
+_i=1
+while [ "$_i" -le "$#" ]; do
+  _a="${!_i}"
+  case "$_a" in
+    --time) ;;
+    --list) _list=1 ;;
+    --shard)
+      if [ -n "$_shard" ] || [ "$_i" -ge "$#" ]; then _ok=0; break; fi
+      _i=$((_i + 1)); _shard="${!_i}"
+      ;;
+    --shard=*)
+      if [ -n "$_shard" ]; then _ok=0; break; fi
+      _shard="${_a#--shard=}"
+      ;;
+    *) _m+=("$_a") ;;
+  esac
+  _i=$((_i + 1))
+done
+if [ "$_ok" -eq 1 ] && [ -n "$_shard" ]; then
+  case "$_shard" in
+    *[!0-9/]*|*/*/*) _ok=0 ;;
+    */*)
+      _sk="${_shard%/*}"; _sn="${_shard#*/}"
+      case "$_sk:$_sn" in
+        :*|*:|0*:*|*:0*) _ok=0 ;;
+        *) [ "$_sk" -ge 1 ] && [ "$_sn" -ge 1 ] && [ "$_sk" -le "$_sn" ] || _ok=0 ;;
+      esac
+      ;;
+    *) _ok=0 ;;
+  esac
+fi
+if [ "$_ok" -eq 1 ]; then
+  case "${_m[0]:-}" in
+    -h|--help)
+      if [ "${#_m[@]}" -eq 1 ] && [ -z "$_shard" ] && [ "$_list" -eq 0 ]; then
+        sed -n '2,/^set -uo/p' "$0" | sed '$d;s/^# \{0,1\}//'; exit 0
+      fi
+      _ok=0 ;;
+    --run-one) ;;
+    ""|--all|--failed) _ok=$(( ${#_m[@]} <= 1 )) ;;
+    --changed) _ok=$(( ${#_m[@]} <= 2 )) ;;
+    --only) _ok=$(( ${#_m[@]} == 2 )) ;;
+    *) _ok=0 ;;
+  esac
+  # A flag where a base or a pattern belongs (`--changed --bogus`, `--only --bogus`) is a typo too.
+  case "${_m[0]:-}:${_m[1]:-x}" in --changed:-*|--only:-*) _ok=0 ;; esac
+fi
+if [ "${_ok:-1}" -ne 1 ]; then
+  echo "run-all: unknown or misplaced argument; usage: bash tests/run-all.sh [--all | --only <pattern> | --changed [<base>] | --failed] [--shard <k>/<n>] [--list] [--time] | --times <verb> | --help" >&2
+  exit 64
+fi
+
 # --all is the ~25 minute full glob, and it holds the per-host test lock below for all of it,
 # so one session's --all queued every other session's run behind it. A README line saying
 # "release only" did not stop that; this refusal does. GitHub Actions sets CI=true, the
 # nightly job sets KIT_RUN_ALL=1. Checked before the lock, so a refused run never waits on it.
-for _a in "$@"; do
-  if [ "$_a" = "--all" ] && [ -z "${CI:-}" ] && [ "${KIT_RUN_ALL:-}" != "1" ]; then
-    echo "run-all: --all is for CI and the nightly job (KIT_RUN_ALL=1); locally run: bash tests/run-all.sh --changed --time" >&2
-    exit 64
-  fi
-done
+# --list runs no suites and takes no lock.
+if [ "$_list" -ne 1 ]; then
+  for _a in ${_m[@]+"${_m[@]}"}; do
+    if [ "$_a" = "--all" ] && [ -z "${CI:-}" ] && [ "${KIT_RUN_ALL:-}" != "1" ]; then
+      echo "run-all: --all is for CI and the nightly job (KIT_RUN_ALL=1); locally run: bash tests/run-all.sh --changed --time" >&2
+      exit 64
+    fi
+  done
 
-# One heavy run at a time per host (tests/lib/run-lock.sh); re-execs this script under the lock.
-source "$KIT_DIR/tests/lib/run-lock.sh"; run_lock_exec "$KIT_DIR/tests/run-all.sh" "$@"
+  # One heavy run at a time per host (tests/lib/run-lock.sh); re-execs this script under the lock.
+  source "$KIT_DIR/tests/lib/run-lock.sh"; run_lock_exec "$KIT_DIR/tests/run-all.sh" "$@"
+fi
 
-# --time is order-free, so it is pulled out of the argument list before the positional
-# parsing below ($1 is the mode, $2 is --only's pattern or --changed's base) rather than
-# being threaded through it.
+# Order-free options are pulled out of the argument list before the positional parsing below
+# ($1 is the mode, $2 is --only's pattern or --changed's base) rather than being threaded through it.
 TIME=0
+LIST=0
+SHARD_K=""
+SHARD_N=""
 _args=()
-for _a in "$@"; do
-  if [ "$_a" = "--time" ]; then TIME=1; else _args+=("$_a"); fi
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --time) TIME=1 ;;
+    --list) LIST=1 ;;
+    --shard) shift; SHARD_K="${1%/*}"; SHARD_N="${1#*/}" ;;
+    --shard=*) _sv="${1#--shard=}"; SHARD_K="${_sv%/*}"; SHARD_N="${_sv#*/}" ;;
+    *) _args+=("$1") ;;
+  esac
+  shift
 done
 set -- ${_args[@]+"${_args[@]}"}
 
@@ -80,9 +171,18 @@ suite_timeout() {
   if [ -r "$KIT_DIR/bin/test-affected.timeouts" ]; then
     listed="$(awk -v n="$1" '$1 == n && $2 ~ /^[0-9]+$/ { print $2; exit }' "$KIT_DIR/bin/test-affected.timeouts")"
   fi
-  echo "${listed:-$TIMEOUT_SECS}"
+  local limit="${listed:-$TIMEOUT_SECS}"
+  case "${RUN_ALL_TIMEOUT_FLOOR_SECS:-}" in
+    ''|*[!0-9]*) ;;
+    *) [ "$limit" -ge "$RUN_ALL_TIMEOUT_FLOOR_SECS" ] || limit="$RUN_ALL_TIMEOUT_FLOOR_SECS" ;;
+  esac
+  echo "$limit"
 }
-_timeout() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shift; "$@"; fi; }
+# kit_timeout: GNU timeout, else a perl one, so a stock macOS enforces the limits too.
+source "$KIT_DIR/tests/lib/timeout.sh"
+_timeout() { kit_timeout "$@"; }
+# suite_list / suite_id / suite_path: what counts as a suite, shared with bin/test-affected.
+source "$KIT_DIR/tests/lib/suites.sh"
 
 # --- worker mode -------------------------------------------------------------
 # The script re-invokes ITSELF as the xargs worker, so the parallel runner needs
@@ -91,14 +191,29 @@ _timeout() { if command -v timeout >/dev/null 2>&1; then timeout "$@"; else shif
 # path per runner, which two concurrent suites would interleave into nonsense.
 if [ "${1:-}" = "--run-one" ]; then
   suite="$2"; outdir="$3"
-  name="$(basename "$suite" .sh)"
+  name="$(suite_id "$suite")"
+  # Take a host-wide slot first (tests/lib/host-slots.sh): RUN_ALL_JOBS caps this run only, so
+  # concurrent runs would otherwise add up. Released by the EXIT trap. The clock starts after the wait.
+  # A fixture kit that lacks the helper runs ungated.
+  if [ -f "$KIT_DIR/tests/lib/host-slots.sh" ]; then
+    source "$KIT_DIR/tests/lib/host-slots.sh"
+    trap host_slot_release EXIT
+    host_slot_acquire "$outdir/$name.log"
+  fi
   # Whole seconds via date, not EPOCHREALTIME: Apple ships bash 3.2, which has neither
   # that variable nor the arithmetic to make sub-second numbers worth the trouble. The
   # stamp is written unconditionally; only the collate loop cares whether --time was given.
   _t0="$(date +%s)"
   _limit="$(suite_timeout "$name")"
   echo "$_limit" >"$outdir/$name.limit"
-  if _timeout "$_limit" bash "$suite" >"$outdir/$name.log" 2>&1; then
+  # The host operator kit.toml never reaches a suite (tests/test-operator-pin.sh). A suite that needs
+  # its own operator file sets the variable itself.
+  export KIT_CONFIG_OPERATOR="$outdir/no-operator-config"
+  # A suite that pins only HOME would still resolve kit data through a real host's XDG dirs (the
+  # data-path resolver honors them) and write there. Take them away from every suite; a suite that
+  # tests the resolver sets what it needs itself.
+  unset XDG_STATE_HOME XDG_CACHE_HOME XDG_CONFIG_HOME KIT_DATA_ROOT
+  if _timeout "$_limit" bash "$suite" >>"$outdir/$name.log" 2>&1; then
     echo "ok" >"$outdir/$name.status"
     mark="."
   else
@@ -163,10 +278,12 @@ if [ "$MODE" = "--changed" ]; then
     echo "run-all: --changed found no diff against $(git rev-parse --short "$base"); running everything"
   else
     PICKED="$OUTDIR/picked"
-    awk '$1 ~ /^tests\/test-.*\.sh$/ {print $1}' "$listing" | sort -u >"$PICKED"
-    named=$(awk '$1 ~ /^tests\/test-.*\.sh$/ && $0 !~ /\(always\)/ {print $1}' "$listing" | sort -u | wc -l | tr -d ' ')
+    # A picked path is a suite when it has a suite's shape: tests/test-*.sh or a module suite.
+    suite_re='^(tests/test-[^/]*|lib/([^/]+/){1,2}tests/(test-[^/]*|smoke))\.sh$'
+    awk -v re="$suite_re" '$1 ~ re {print $1}' "$listing" | sort -u >"$PICKED"
+    named=$(awk -v re="$suite_re" '$1 ~ re && $0 !~ /\(always\)/ {print $1}' "$listing" | sort -u | wc -l | tr -d ' ')
     nchanged=$(sed -n 's/^test-affected: \([0-9]*\) changed files.*/\1/p' "$listing")
-    grep -l '^# always:' tests/test-*.sh >>"$PICKED" 2>/dev/null
+    suite_list | xargs grep -l '^# always:' >>"$PICKED" 2>/dev/null
     sort -u -o "$PICKED" "$PICKED"
     # A picked `# runner:` file only relays sibling suites; the runner itself is
     # skipped below, so a pick naming it (bin/test-affected's meta_input picks
@@ -182,11 +299,13 @@ if [ "$MODE" = "--changed" ]; then
       else printf '%s\n' "${t%.sh}"-*.sh >>"$PICKED"; fi
       sort -u -o "$PICKED" "$PICKED"
     done <"$PICKED"
-    echo "run-all: --changed against $(git rev-parse --short "$base"): ${nchanged:-0} changed files -> $(wc -l <"$PICKED" | tr -d ' ') suites ($named named, the rest always-on)"
-    sed 's/^/  /' "$PICKED"
-    if [ "$named" -eq 0 ]; then
-      echo "run-all: no suite names any of the changed files; only the always-on lints run"
-      sed -n 's/^  UNCOVERED //p' "$listing" | sed 's/^/  /'
+    if [ "$LIST" != 1 ]; then
+      echo "run-all: --changed against $(git rev-parse --short "$base"): ${nchanged:-0} changed files -> $(wc -l <"$PICKED" | tr -d ' ') suites ($named named, the rest always-on)"
+      sed 's/^/  /' "$PICKED"
+      if [ "$named" -eq 0 ]; then
+        echo "run-all: no suite names any of the changed files; only the always-on lints run"
+        sed -n 's/^  UNCOVERED //p' "$listing" | sed 's/^/  /'
+      fi
     fi
     [ -s "$PICKED" ] || exit 0
   fi
@@ -209,7 +328,7 @@ if [ "$MODE" = "--failed" ]; then
   : >"$PICKED"
   _dropped=""
   for _n in $_failed_all; do
-    if [ -f "tests/$_n.sh" ]; then printf 'tests/%s.sh\n' "$_n" >>"$PICKED"; else _dropped="$_dropped $_n"; fi
+    if _p="$(suite_path "$_n")"; then printf '%s\n' "$_p" >>"$PICKED"; else _dropped="$_dropped $_n"; fi
   done
   if [ ! -s "$PICKED" ]; then
     if [ -s "$_failed_err" ]; then echo "run-all: --failed: $(sed 's/^suite-times: //' "$_failed_err" | head -1); nothing run"
@@ -217,10 +336,12 @@ if [ "$MODE" = "--failed" ]; then
     exit 0
   fi
   _nfailed="$(wc -l <"$PICKED" | tr -d ' ')"
-  grep -l '^# always:' tests/test-*.sh >>"$PICKED" 2>/dev/null
+  suite_list | xargs grep -l '^# always:' >>"$PICKED" 2>/dev/null
   sort -u -o "$PICKED" "$PICKED"
-  echo "run-all: --failed: $_nfailed suites whose latest run did not pass${_dropped:+ (gone from disk, skipped:$_dropped)}, $(( $(wc -l <"$PICKED" | tr -d ' ') - _nfailed )) always-on added"
-  sed 's/^/  /' "$PICKED"
+  if [ "$LIST" != 1 ]; then
+    echo "run-all: --failed: $_nfailed suites whose latest run did not pass${_dropped:+ (gone from disk, skipped:$_dropped)}, $(( $(wc -l <"$PICKED" | tr -d ' ') - _nfailed )) always-on added"
+    sed 's/^/  /' "$PICKED"
+  fi
 fi
 
 # --- phase 1: decide what runs, sequentially and cheaply ---------------------
@@ -230,19 +351,84 @@ fi
 # CLIs that exist on an operator's machine and never on a CI runner; globbing everything
 # without this turns "cannot run here" into "broken", which is how a green suite gets
 # deleted for being noisy.
+candidates="$OUTDIR/candidates"
+_cand_ids="$OUTDIR/cand-ids"
+_runners="$OUTDIR/runners"
+suite_list >"$OUTDIR/all-suites"
+: >"$_runners"
+[ -s "$OUTDIR/all-suites" ] && xargs grep -l '^# runner:' <"$OUTDIR/all-suites" >"$_runners" 2>/dev/null || true
+_picked_f="${PICKED:-/dev/null}"
+awk -v only="$ONLY" -v use_picked="${PICKED:+1}" '
+  FILENAME == ARGV[1] { runner[$0] = 1 }
+  FILENAME == ARGV[2] { picked[$0] = 1 }
+  FILENAME == ARGV[3] {
+    t = $0
+    if (!(t in runner) && (!use_picked || (t in picked))) {
+      p = t; sub(/\.sh$/, "", p)
+      if (index(p, "tests/") == 1) {
+        id = substr(p, 7)
+      } else {
+        sub(/\/tests\//, "/", p)
+        gsub(/\//, "-", p)
+        id = p
+      }
+      if (only == "" || index(id, only) > 0) {
+        idx++
+        printf "%d\t%s\t%s\n", idx, id, t
+      }
+    }
+  }' "$_runners" "$_picked_f" "$OUTDIR/all-suites" >"$_cand_ids"
+
+# Shard assignment runs BEFORE `# requires:` skips so every shard owns the same suite set
+# across OSes regardless of optional local tooling, and a skipped suite reports once instead
+# of once per shard. Longest-first greedy bin-packing over recorded seconds keeps shard wall
+# times close; suites missing from the timing file get a default weight and still land in one shard.
+if [ -n "$SHARD_N" ] && [ -s "$_cand_ids" ]; then
+  _timings="${RUN_ALL_TIMINGS_FILE:-$KIT_DIR/tests/run-all.timings}"
+  [ -r "$_timings" ] || _timings="/dev/null"
+  _tab="$(printf '\t')"
+  _idx="$(wc -l <"$_cand_ids" | tr -d ' ')"
+  awk -F'\t' -v def_w=10 '
+    FILENAME == ARGV[1] {
+      if ($0 !~ /^[[:space:]]*#/ && $0 !~ /^[[:space:]]*$/) {
+        split($0, f, /[[:space:]]+/)
+        if (f[1] != "" && f[2] ~ /^[0-9]+$/) rec[f[1]] = f[2] + 0
+      }
+    }
+    FILENAME == ARGV[2] {
+      w = ($2 in rec) ? (rec[$2] > 0 ? rec[$2] : 1) : def_w
+      printf "%d\t%s\t%s\t%s\n", w, $2, $1, $3
+    }' "$_timings" "$_cand_ids" \
+    | LC_ALL=C sort -t "$_tab" -k1,1nr -k2,2 \
+    | awk -F'\t' -v k="$SHARD_K" -v n="$SHARD_N" -v total="$_idx" '
+      BEGIN { for (b = 1; b <= n; b++) load[b] = 0 }
+      {
+        w = $1 + 0; idx = $3 + 0; p = $4
+        best = 1
+        for (b = 2; b <= n; b++) if (load[b] < load[best]) best = b
+        load[best] += w
+        if (best == k) keep[idx] = p
+      }
+      END {
+        for (i = 1; i <= total; i++) if (i in keep) print keep[i]
+      }' >"$candidates"
+else
+  awk -F'\t' '{ print $3 }' "$_cand_ids" >"$candidates"
+fi
+
+if [ "$LIST" -eq 1 ]; then
+  cat "$candidates"
+  exit 0
+fi
+
 runlist="$OUTDIR/runlist"
 parallellist="$OUTDIR/parallel"
 seriallist="$OUTDIR/serial"
 : >"$runlist"; : >"$parallellist"; : >"$seriallist"
 skipped=0
-for t in tests/test-*.sh; do
-  [ -f "$t" ] || continue
-  name="$(basename "$t" .sh)"
-  [ -n "$ONLY" ] && case "$name" in *"$ONLY"*) : ;; *) continue ;; esac
-  [ -n "$PICKED" ] && ! grep -qxF -- "$t" "$PICKED" && continue
-  # A `# runner:` file only relays sibling suites, which the same glob already
-  # schedules one by one; running it too would count every assert twice.
-  grep -q '^# runner:' "$t" && continue
+while IFS= read -r t; do
+  [ -n "$t" ] || continue
+  name="$(suite_id "$t")"
   reqs="$(sed -n 's/^# requires:[[:space:]]*//p' "$t" | head -1)"
   missing=""
   for r in $reqs; do command -v "$r" >/dev/null 2>&1 || missing="$missing $r"; done
@@ -262,7 +448,7 @@ for t in tests/test-*.sh; do
   else
     printf '%s\n' "$t" >>"$parallellist"
   fi
-done
+done <"$candidates"
 count=$(wc -l <"$runlist" | tr -d ' ')
 n_serial=$(wc -l <"$seriallist" | tr -d ' ')
 
@@ -271,11 +457,15 @@ n_serial=$(wc -l <"$seriallist" | tr -d ' ')
 
 # --- phase 2: run them, JOBS at a time ---------------------------------------
 _run_t0="$(date +%s)"
-echo "run-all: $count suites, $JOBS at a time${n_serial:+, $n_serial serial}"
+if [ -n "$SHARD_N" ]; then
+  echo "run-all: shard $SHARD_K/$SHARD_N, $count suites, $JOBS at a time${n_serial:+, $n_serial serial}"
+else
+  echo "run-all: $count suites, $JOBS at a time${n_serial:+, $n_serial serial}"
+fi
 # --all outside CI is the expensive run; say how long the history expects it to take.
 # Silent without a history (or without the helper), never a failure.
 if [ "$MODE" = "--all" ] && [ -z "${CI:-}" ] && [ "${KIT_RUN_ALL:-}" = "1" ] && [ -f "$KIT_DIR/tests/lib/suite-times.sh" ]; then
-  sed 's|.*/||; s|\.sh$||' "$runlist" | bash "$KIT_DIR/tests/lib/suite-times.sh" expected "$JOBS" 2>/dev/null || true
+  while IFS= read -r t; do suite_id "$t"; done <"$runlist" | bash "$KIT_DIR/tests/lib/suite-times.sh" expected "$JOBS" 2>/dev/null || true
 fi
 _load_start="$(sysctl -n vm.loadavg 2>/dev/null | tr -d '{}' | awk '{print $1}')"
 [ -n "$_load_start" ] || _load_start="$(awk '{print $1}' /proc/loadavg 2>/dev/null)"
@@ -321,7 +511,7 @@ keep_failed_log() {  # $1 = suite name, $2 = its captured log
   return 0
 }
 while IFS= read -r t; do
-  name="$(basename "$t" .sh)"
+  name="$(suite_id "$t")"
   log="$OUTDIR/$name.log"
   rc="$(cat "$OUTDIR/$name.status" 2>/dev/null || echo "missing")"
   # One history row per suite (suite, seconds, exit); suite-times.sh adds the time, sha and load.
@@ -382,7 +572,7 @@ if [ "$TIME" = 1 ]; then
   echo ""
   echo "run-all: slowest:"
   while IFS= read -r t; do
-    name="$(basename "$t" .sh)"
+    name="$(suite_id "$t")"
     printf '%s %s\n' "$(cat "$OUTDIR/$name.time" 2>/dev/null || echo 0)" "$name"
   done <"$runlist" | sort -rn | head -10 | while read -r s n; do printf '  %ss %s\n' "$s" "$n"; done
 fi

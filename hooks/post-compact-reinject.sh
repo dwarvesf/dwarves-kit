@@ -12,9 +12,11 @@ set -euo pipefail
 ESSENTIALS=""
 
 # Project identity
-if [ -f "CLAUDE.md" ]; then
+PROJECT_SRC=""
+if [ -f "CLAUDE.md" ]; then PROJECT_SRC="CLAUDE.md"; elif [ -f "AGENTS.md" ]; then PROJECT_SRC="AGENTS.md"; fi
+if [ -n "$PROJECT_SRC" ]; then
   # Extract just the ## Project section (first paragraph)
-  PROJECT=$(sed -n '/^## Project/,/^##/p' CLAUDE.md | head -5 | tail -4)
+  PROJECT=$(sed -n '/^## Project/,/^##/p' "$PROJECT_SRC" | head -5 | tail -4)
   [ -n "$PROJECT" ] && ESSENTIALS+="PROJECT: ${PROJECT}"$'\n'
 fi
 
@@ -22,11 +24,17 @@ fi
 BRANCH=$(git branch --show-current 2>/dev/null || echo "unknown")
 ESSENTIALS+="BRANCH: ${BRANCH}"$'\n'
 
-# Active spec: docs/specs/SPEC-NNN (highest non-SHIPPED/PARKED).
-SPEC=""
-for F in $(ls docs/specs/SPEC-*.md 2>/dev/null | sort -r || true); do
-  grep -qiE '^Status:[[:space:]]*(SHIPPED|PARKED)' "$F" || { SPEC="$F"; break; }
-done
+# Active spec: one lookup (lib/spec/spec-active.sh): the branch's own spec, the lone open spec, or
+# ambiguous. A spec with no Status header counts as open. Without the lib no spec is resolved.
+SPEC=""; AMBIG=""
+SPEC_ACTIVE_SH="$(dirname "${BASH_SOURCE[0]}")/../lib/spec/spec-active.sh"
+if [ -r "$SPEC_ACTIVE_SH" ] && . "$SPEC_ACTIVE_SH" 2>/dev/null; then
+  OUT=$(spec_active --live --branch "$(git branch --show-current 2>/dev/null || true)" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" 2>/dev/null || true)
+  SPEC=$(printf '%s\n' "$OUT" | awk -F'\t' '$1 != "ambiguous" && $2 != "" { print $2; exit }')
+  AMBIG=$(printf '%s\n' "$OUT" | awk -F'\t' '$1 == "ambiguous" { n = split($2, p, "/"); f = p[n]; if (match(f, /^SPEC-[0-9]+/)) f = substr(f, 1, RLENGTH); printf "%s%s", sep, f; sep = ", " }')
+  SPEC="${SPEC#"$(pwd -P)"/}"
+fi
+[ -z "$AMBIG" ] || ESSENTIALS+="SPEC: ambiguous (${AMBIG}); state which spec before implementing"$'\n'
 if [ -n "$SPEC" ]; then
   ESSENTIALS+="SPEC: ${SPEC} (read before implementing)"$'\n'
   # Refocus: first paragraph under ## Problem (else ## Intent, ## Goal), one line, 400 chars.
@@ -59,7 +67,7 @@ RULES (compaction may have dropped these):
 - Write tests alongside implementation.
 - No phantom features. No premature abstraction.
 - Finish what you started before declaring done.
-- If unsure about architecture, check docs/architecture.md and docs/decisions/.
+- If unsure about architecture, check docs/reference/architecture.md and docs/decisions/.
 "
 
 # SessionStart(compact) output: hookSpecificOutput.additionalContext, built by json.dumps (safe for quotes, backslashes, newlines).

@@ -37,8 +37,10 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "config"))
+import kit_data  # noqa: E402
 from report import run_summary  # noqa: E402
-from events import expected_plan  # noqa: E402
+from events import expected_plan, split_via  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 UTC = dtm.timezone.utc
@@ -106,6 +108,7 @@ def collect_runs(log_dir):
             continue
         lane = r["meta"].get("lane")
         conf = None
+        req = []
         if lane:
             if lane not in plans:
                 plans[lane] = [p for p, lvl in expected_plan(lane) if "required" in lvl]
@@ -114,6 +117,10 @@ def collect_runs(log_dir):
                 seen = sum(1 for p in req if r["gates"].get(p, ("",))[0] in ("pass", "override"))
                 conf = (seen, len(req))
         r["conformance"] = conf
+        # A hand override of a gate the lane requires: the alert signal. Bulk writers (plan,
+        # batch, inherit, lane-lower) and light phases are not a person skipping a required gate.
+        r["hand_required_overrides"] = sum(
+            1 for p in req if r["gates"].get(p, ("",))[0] == "override" and r["via"].get(p) == "hand")
         r["misfire"] = bool(lane and r["meta"].get("classified") and lane != r["meta"]["classified"])
         out.append(r)
     return sorted(out, key=lambda r: r["t1"], reverse=True)
@@ -133,10 +140,19 @@ def collect_events(log_dir):
                 except ValueError:
                     continue
                 status, _, reason = parts[3].partition(" | ")
-                evs.append({"ts": ts, "rid": rid, "phase": parts[2],
-                            "status": status.strip(), "reason": reason.strip()})
+                reason, tag = split_via(reason.strip())
+                status = status.strip()
+                evs.append({"ts": ts, "rid": rid, "phase": parts[2], "status": status,
+                            "reason": reason,
+                            "via": (tag or "hand") if status == "override" else ""})
     evs.sort(key=lambda e: e["ts"], reverse=True)
     return evs
+
+
+# Ledger rows stored before the rename carry `wave` for both the verdict (now `log`) and the
+# response (now `accept`). Readers fold the old word into the new one; stored rows stay as written.
+_DEBT_VERDICT_WORDS = {"wave": "log"}
+_DEBT_RESPONSE_WORDS = {"wave": "accept"}
 
 
 def collect_debt(log_dir):
@@ -153,7 +169,8 @@ def collect_debt(log_dir):
                 kv = dict(t.partition("=")[::2] for t in parts[2].split() if "=" in t)
                 reason = parts[2].partition("reason=")[2].replace("-", " ").strip()
                 out.append({"ts": ts, "rid": f.stem, "significance": kv.get("significance", "?"),
-                            "verdict": kv.get("verdict", "?"), "response": kv.get("response", ""),
+                            "verdict": _DEBT_VERDICT_WORDS.get(kv.get("verdict", "?"), kv.get("verdict", "?")),
+                            "response": _DEBT_RESPONSE_WORDS.get(kv.get("response", ""), kv.get("response", "")),
                             "reason": reason[:400]})
     return sorted(out, key=lambda d: d["ts"])
 
@@ -181,7 +198,7 @@ def debt_metrics(debt):
             "paydowns": len(paydowns)}
 
 
-def collect_sessions(tdir, max_files=25):
+def collect_sessions(tdir, max_files=25, repos=None):
     """COUNTS ONLY from Claude Code transcripts: tool names, models, timing.
     Message content is never read into the output (privacy rule in the design
     doc); a transcript contributes only aggregates."""
@@ -190,13 +207,15 @@ def collect_sessions(tdir, max_files=25):
         return []
     files = sorted(root.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
     sessions = []
-    for f in files[:max_files]:
+    for f in (files[:max_files] if repos is None else files):
+        if len(sessions) >= max_files: break
         tools, models, tiers, versions = Counter(), Counter(), Counter(), Counter()
         tok = Counter()          # token totals by kind, whole session
         per_model = {}           # model -> token Counter, for per-model costing
         side = Counter()         # main-thread vs subagent (isSidechain) message split
         branches = Counter()
         t0 = t1 = None
+        cwds = []
         try:
             with f.open() as fh:
                 for line in fh:
@@ -209,6 +228,7 @@ def collect_sessions(tdir, max_files=25):
                     ts = d.get("timestamp")
                     if isinstance(ts, str):
                         t0, t1 = t0 or ts, ts
+                    if "cwd" in d and d["cwd"] not in cwds: cwds.append(d["cwd"])
                     if d.get("gitBranch"):
                         branches[d["gitBranch"]] += 1
                     msg = d.get("message") or {}
@@ -238,6 +258,7 @@ def collect_sessions(tdir, max_files=25):
             continue
         if not tools and not tok:
             continue
+        if repos is not None and not _in_team_repos(cwds, repos): continue
         mins = 0
         try:
             if t0 and t1:
@@ -248,6 +269,7 @@ def collect_sessions(tdir, max_files=25):
         cost = sum(model_cost(m, c) for m, c in per_model.items())
         sessions.append({
             "session": f.stem[:8], "project": "-".join(f.parent.name.split("-")[-2:]),
+            "cwd": cwds[0] if cwds else None, "cwds": cwds,
             "models": models, "tools": tools, "mins": round(mins),
             "day": (t1 or "")[:10], "tok": tok, "per_model": per_model, "cost": cost,
             "tiers": tiers, "versions": versions, "side": side, "branches": branches,
@@ -272,6 +294,7 @@ def fleet_metrics(runs, events, window_days=30):
     ev_w = [e for e in events if e["ts"] >= cut]
     gates = [s for r in w for s, _ in r["gates"].values()]
     n_g = len(gates) or 1
+    hand = sum(r["hand_required_overrides"] for r in w)
     confs = [r["conformance"] for r in w if r["conformance"]]
     m = {
         "window_days": window_days,
@@ -279,8 +302,11 @@ def fleet_metrics(runs, events, window_days=30):
         "repos": len({r["meta"].get("repo", "?") for r in w if r["meta"].get("repo")}),
         "gate_records": len(gates),
         "ran": gates.count("pass"), "skipped": gates.count("skip"),
+        "rejected": gates.count("fail"),
         "overridden": gates.count("override"),
         "override_rate": round(gates.count("override") / n_g, 3),
+        "hand_overridden": hand,
+        "hand_override_rate": round(hand / n_g, 3),
         "skip_rate": round(gates.count("skip") / n_g, 3),
         "misfires": sum(1 for r in w if r["misfire"]),
         "misfire_rate": round(sum(1 for r in w if r["misfire"]) / (len(w) or 1), 3),
@@ -299,7 +325,7 @@ def fleet_metrics(runs, events, window_days=30):
         mix.setdefault(e["phase"], Counter())[e["status"]] += 1
     phases = [p for p in PHASE_ORDER if p in mix] + sorted(set(mix) - set(PHASE_ORDER))
     m["phase_mix"] = [(p, mix[p].get("ran", 0), mix[p].get("skipped", 0),
-                       mix[p].get("override", 0)) for p in phases]
+                       mix[p].get("override", 0), mix[p].get("rejected", 0)) for p in phases]
     m["repo_counts"] = Counter(r["meta"].get("repo") for r in w if r["meta"].get("repo")).most_common(8)
     lane_min = Counter()
     for r in w:
@@ -455,8 +481,9 @@ def efficiency_rankings(sessions, min_cost=1.0):
 
 
 DEFAULT_ALERTS = [
-    {"id": "override-rate", "metric": "override_rate", "op": ">", "threshold": 0.15,
-     "severity": "warn", "note": "gates being overridden too often; check reasons in the stream"},
+    {"id": "override-rate", "metric": "hand_override_rate", "op": ">", "threshold": 0.15,
+     "severity": "warn", "note": "required gates being overridden by hand too often; "
+     "plan, batch, inherit and lane-lower overrides do not count; check reasons in the stream"},
     {"id": "misfire-rate", "metric": "misfire_rate", "op": ">", "threshold": 0.2,
      "severity": "warn", "note": "lane chosen disagrees with classifier too often (feed for keyword fixes)"},
     {"id": "skip-rate", "metric": "skip_rate", "op": ">", "threshold": 0.5,
@@ -760,13 +787,13 @@ def verdict_mix(phase_mix):
     secondary encoding (never color alone); 2px gaps between segments."""
     if not phase_mix:
         return ""
-    mx = max(r + s + o for _, r, s, o in phase_mix) or 1
+    mx = max(r + s + o + x for _, r, s, o, x in phase_mix) or 1
     rows = ""
-    for p, r, s, o in phase_mix:
-        tot = r + s + o
+    for p, r, s, o, x in phase_mix:
+        tot = r + s + o + x
         segs = ""
         for cls, v, glyph, name in (("ok", r, "●", "ran"), ("skip", s, "○", "skipped"),
-                                    ("ovr", o, "⚑", "override")):
+                                    ("rej", x, "✗", "rejected"), ("ovr", o, "⚑", "override")):
             if v:
                 segs += (f'<span class="seg {cls}" style="width:{100 * v / mx:.1f}%">'
                          f"<i>{glyph} {name} {v}</i></span>")
@@ -775,6 +802,7 @@ def verdict_mix(phase_mix):
                  f'<span class="val">{tot}</span></div>')
     legend = ('<div class="legend"><span><b class="sw ok"></b>● ran</span>'
               '<span><b class="sw skip"></b>○ skipped</span>'
+              '<span><b class="sw rej"></b>✗ rejected</span>'
               '<span><b class="sw ovr"></b>⚑ override</span></div>')
     return f'<figure class="chart"><figcaption>Verdict mix per gate</figcaption>{legend}{rows}</figure>'
 
@@ -922,6 +950,7 @@ margin-bottom:8px}
 .sw.ok,.seg.ok{background:var(--ok)}
 .sw.skip,.seg.skip{background:var(--ash);opacity:.55}
 .sw.ovr,.seg.ovr{background:var(--warn)}
+.sw.rej,.seg.rej{background:var(--bad)}
 .seg.one{background:var(--ember)}
 .seg.over{background:var(--bad)}
 .mixrow{display:grid;grid-template-columns:7.5rem 1fr 3.2rem;align-items:center;gap:8px;
@@ -1033,6 +1062,7 @@ color:var(--ash);position:sticky;top:0}
 td.mono,.mono{font-family:var(--mono);font-size:11.5px;white-space:nowrap}
 tr.s-missed td{background:color-mix(in srgb,var(--bad) 8%,var(--card))}
 tr.s-override td{background:color-mix(in srgb,var(--warn) 8%,var(--card))}
+tr.s-rejected td{background:color-mix(in srgb,var(--bad) 8%,var(--card))}
 tr:hover td{background:var(--glow)}
 .chip{display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.06em;
 padding:1px 8px;border:1px solid var(--rule-strong);white-space:nowrap}
@@ -1057,6 +1087,7 @@ color:var(--rule-strong);z-index:1;background:var(--card);line-height:1}
 .step .l{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--iron)}
 .step.ok .g{color:var(--ok)}
 .step.ovr .g{color:var(--warn)}
+.step.rej .g{color:var(--bad)}
 .step.skip .g{color:var(--ash)}
 .step.miss{background:color-mix(in srgb,var(--bad) 7%,var(--card))}
 .step.miss .g{color:var(--bad)}
@@ -1066,8 +1097,9 @@ color:var(--rule-strong);z-index:1;background:var(--card);line-height:1}
 
 
 def _chip(status):
-    cls = {"ran": "ok", "skipped": "dim", "override": "warn"}.get(status, "dim")
-    label = {"ran": "● OK", "skipped": "○ SKIP", "override": "⚑ OVERRIDE"}.get(status, status.upper())
+    cls = {"ran": "ok", "skipped": "dim", "rejected": "bad", "override": "warn"}.get(status, "dim")
+    label = {"ran": "● OK", "skipped": "○ SKIP", "rejected": "✗ REJECTED",
+             "override": "⚑ OVERRIDE"}.get(status, status.upper())
     return f'<span class="chip {cls}">{label}</span>'
 
 
@@ -1516,6 +1548,11 @@ so the open list below is the audit surface; the number is the glance.</p>
 </section>"""
 
 
+def _tool_policy_path():
+    """Where the tool-policy guard reads its file: the kit's data-path resolver."""
+    return kit_data.path("config", "tool-policy.json")
+
+
 def config_section(cfg, policy, runtimes=None):
     if cfg:
         mods = "".join(
@@ -1606,7 +1643,7 @@ are one adapter away (codex first: its rollout files are already JSONL on disk).
 rung, set allow / ask / deny per provider, add custom matches. The
 <span class=mono>tool-policy-guard</span> PreToolUse hook enforces it: <b>ask</b> warns
 with the preferred rung, <b>deny</b> blocks. Export and save where the hook reads it
-(<span class=mono>~/.claude/dwarves-kit/tool-policy.json</span>).</p>
+(<span class=mono>{H.escape(_tool_policy_path())}</span>).</p>
 {cap_html}
 <div class="seg-bar">
 <button id="policy-export">Export policy JSON</button>
@@ -1997,22 +2034,47 @@ def turn_stage(t):
 
 def observe_config(key, cli_value=None):
     """Config resolution for [observe] keys: CLI flag > ./.kit.toml (project
-    override) > the kit repo's kit.toml. Returns None when unset everywhere."""
-    if cli_value:
+    override) > the kit repo's kit.toml. Returns None when unset everywhere.
+    push_url names the host that receives FORGE_ADMIN_TOKEN, so it skips the
+    project file (it rides inside an untrusted PR) and reads the operator
+    kit.toml, then the kit root, like kit_config_get_root."""
+    if cli_value or (key == "repos" and cli_value is not None):
         return cli_value
     try:
         import tomllib
     except ImportError:
+        if key == "repos": raise ValueError("no TOML reader for observe.repos")
         return None
-    for p in (Path.cwd() / ".kit.toml",
-              Path(__file__).resolve().parents[2] / "kit.toml"):
+    kit_root = Path(__file__).resolve().parents[2] / "kit.toml"
+    if key == "push_url":
+        xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+        op_dir = os.environ.get("KIT_CONFIG_OPERATOR") or os.path.join(xdg, "dwarves-kit")
+        sources = (Path(op_dir) / "kit.toml", kit_root)
+    else:
+        sources = (Path.cwd() / ".kit.toml", kit_root)
+    for p in sources:
+        if not os.path.lexists(p): continue
         try:
-            v = tomllib.loads(p.read_text()).get("observe", {}).get(key)
-            if v:
-                return v
+            obs = tomllib.loads(p.read_text()).get("observe", {})
+            if not isinstance(obs, dict): raise ValueError("invalid [observe]")
+            if key in obs and (key == "repos" or obs[key]):
+                return None if (key == "repos" and p == kit_root and obs[key] == "") else obs[key]
         except (OSError, ValueError):
+            if key == "repos": raise ValueError(f"cannot read or parse {p}")
             continue
     return None
+
+
+def _in_team_repos(raw, repos):
+    normed = []
+    for p in (raw if isinstance(raw, (list, tuple)) else ()):
+        if not isinstance(p, str) or not p.strip(): return False
+        parts = (("/",) if (n := os.path.normpath(p.replace("\\", "/"))).startswith("/") else ()) + tuple(x for x in n.split("/") if x)
+        if not parts or ".." in parts or parts in (("/",), (".",)): return False
+        normed.append(parts)
+    return bool(normed) and any(
+        r and r[-1] in repos and all(q[:len(r)] == r for q in normed) for p in normed
+        for r in (next((p[:i] if i > 0 and p[i - 1] != "/" else None for i in range(len(p) - 2) if p[i:i + 2] == (".claude", "worktrees")), p),))
 
 
 def scope_filter(runs, events, sessions, repos_csv):
@@ -2020,13 +2082,14 @@ def scope_filter(runs, events, sessions, repos_csv):
     (transcript project dir contains the name). Personal mode = no filter, the
     whole host. The filter runs BEFORE any metric, so a team push can never
     leak another project's numbers, not even in an aggregate."""
-    repos = [r.strip() for r in (repos_csv or "").split(",") if r.strip()]
-    if not repos:
+    if repos_csv is None:
         return runs, events, sessions, {"mode": "personal"}
+    repos = isinstance(repos_csv, str) and [r.strip() for r in repos_csv.split(",") if r.strip()]
+    if not repos: raise ValueError("observe.repos must name at least one repository")
     runs = [r for r in runs if r["meta"].get("repo") in repos]
     keep = {r["rid"] for r in runs}
     events = [e for e in events if e["rid"] in keep]
-    sessions = [s for s in sessions if any(t in s["project"] for t in repos)]
+    sessions = [s for s in sessions if _in_team_repos(s["cwds"] if "cwds" in s else ([s["cwd"]] if "cwd" in s else []), repos)]
     return runs, events, sessions, {"mode": "team", "repos": repos}
 
 
@@ -2235,7 +2298,7 @@ def session_detail(rid, log_dir, dashboard_href="../index.html"):
         elif kind == "GATE" and len(parts) == 4:
             status, _, reason = parts[3].partition(" | ")
             timeline.append({"ts": ts, "phase": parts[2], "status": status.strip(),
-                             "reason": reason.strip()})
+                             "reason": split_via(reason.strip())[0]})
         elif kind == "OUTCOME" and len(parts) == 4:
             outcomes.append({"ts": ts, "phase": parts[2], "detail": parts[3]})
         elif kind == "DEBT":
@@ -2258,7 +2321,8 @@ def session_detail(rid, log_dir, dashboard_href="../index.html"):
     # run would walk through, decorated with what actually happened.
     stepper = ""
     if plan:
-        glyph = {"ran": ("ok", "●"), "override": ("ovr", "⚑"), "skipped": ("skip", "○")}
+        glyph = {"ran": ("ok", "●"), "override": ("ovr", "⚑"), "skipped": ("skip", "○"),
+                 "rejected": ("rej", "✗")}
         nodes = ""
         for ph, lvl in plan:
             st = seen_last.get(ph)
@@ -2270,7 +2334,7 @@ def session_detail(rid, log_dir, dashboard_href="../index.html"):
                       f'<span class="g">{g}</span><span class="l">{H.escape(ph)}</span></div>')
         stepper = f"""<h2>Lane plan · {H.escape(lane)}</h2>
 <p class="meta">The workflow this run was classified into, decorated with the record:
-● ran · ○ skipped with reason · ⚑ overridden with reason · ◌ expected but never
+● ran · ○ skipped with reason · ✗ rejected · ⚑ overridden with reason · ◌ expected but never
 recorded · <span class=dim>· optional, not exercised</span>.</p>
 <div class="stepper">{nodes}</div>"""
 
@@ -2298,6 +2362,7 @@ recorded · <span class=dim>· optional, not exercised</span>.</p>
                  if req else '<span class="chip dim">n/a</span>')
     ran = sum(1 for e in timeline if e["status"] == "ran")
     skipped = sum(1 for e in timeline if e["status"] == "skipped")
+    rejected = sum(1 for e in timeline if e["status"] == "rejected")
     over = sum(1 for e in timeline if e["status"] == "override")
 
     return f"""<!DOCTYPE html>
@@ -2325,7 +2390,7 @@ recorded · <span class=dim>· optional, not exercised</span>.</p>
 <div class="tile"><b>{H.escape(lane) or "?"}</b><span>lane
 {"(classifier said " + H.escape(meta.get("classified", "")) + ")" if misfire else "(classifier agreed)"}</span></div>
 <div class="tile"><b>{conf_chip}</b><span>required gates present</span></div>
-<div class="tile"><b>{ran} ● {skipped} ○ {over} ⚑</b><span>ran / skipped / overridden</span></div>
+<div class="tile"><b>{ran} ● {skipped} ○ {over} ⚑{f" {rejected} ✗" if rejected else ""}</b><span>ran / skipped / overridden{" / rejected" if rejected else ""}</span></div>
 <div class="tile"><b>{len(timeline)}</b><span>gate events</span></div>
 </div>
 
@@ -2530,7 +2595,7 @@ def render_sections(runs, events, sessions, bench_rows, metrics, alerts, money=N
             (f"runs / {m['window_days']}d", m["runs"]),
             ("repos active", m["repos"]),
             ("gate records", m["gate_records"]),
-            ("● ran", m["ran"]), ("○ skipped", m["skipped"]),
+            ("● ran", m["ran"]), ("○ skipped", m["skipped"]), ("✗ rejected", m["rejected"]),
             ("⚑ overridden", m["overridden"]),
             ("lane misfires", m["misfires"]),
             ("full conformance", f"{m['full_conformance']}/{m['conf_known']}"),
@@ -2554,7 +2619,10 @@ def render_sections(runs, events, sessions, bench_rows, metrics, alerts, money=N
         conf_html = (f'<span class="chip {"ok" if conf[0] == conf[1] else "bad"}">{conf[0]}/{conf[1]}</span>'
                      if conf else '<span class="chip dim">-</span>')
         g = r["gates"]
+        n_rejected = sum(1 for s, _ in g.values() if s == 'fail')
         counts = f"{sum(1 for s, _ in g.values() if s == 'pass')}● {sum(1 for s, _ in g.values() if s == 'skip')}○ {sum(1 for s, _ in g.values() if s == 'override')}⚑"
+        if n_rejected:
+            counts += f" {n_rejected}✗"
         mis = ' <span class="chip warn">misfire</span>' if r["misfire"] else ""
         mins = (r["t1"] - r["t0"]).total_seconds() / 60 if r["t0"] else 0
         tags = " ".join(filter(None, [
@@ -2729,7 +2797,7 @@ def main():
     b.add_argument("--monthly-budget", type=float, default=None,
                    help="USD budget for the pool-headroom gauge (operator input)")
     b.add_argument("--tool-policy", default=None,
-                   help="tool-policy JSON to render (default: ~/.claude/dwarves-kit/tool-policy.json)")
+                   help="tool-policy JSON to render (default: config data path config tool-policy.json)")
     b.add_argument("--out", default="sections.json")
     b.add_argument("--push", nargs="?", const="", default=None, metavar="API_URL",
                    help="also PUT the payload to <API_URL>/admin/observe "
@@ -2749,6 +2817,7 @@ def main():
     s.add_argument("--transcripts-dir", default=str(Path.home() / ".claude/projects"))
     s.add_argument("--max-transcripts", type=int, default=25)
     s.add_argument("--window-days", type=int, default=30)
+    s.add_argument("--repos", default=None, metavar="A,B")
     s.set_defaults(format="json")
     al = sub.add_parser("allocation", help="pool -> member -> feature report + plan")
     al.add_argument("--period", choices=("week", "month"), default="week")
@@ -2886,15 +2955,19 @@ def main():
                 print(f"  {d['ts'].date()} [{d['significance']}] {d['reason'][:120]}")
         return
 
+    try:
+        team = scope_filter([], [], [], repos_raw := observe_config("repos", getattr(a, "repos", None)))[3].get("repos")
+    except ValueError as e:
+        print(str(e).splitlines()[0], file=sys.stderr); sys.exit(2)
     runs = collect_runs(a.log_dir)
     events = collect_events(a.log_dir)
-    sessions = collect_sessions(a.transcripts_dir, a.max_transcripts)
+    sessions = collect_sessions(a.transcripts_dir, a.max_transcripts, team)
     runs, events, sessions, scope = scope_filter(
-        runs, events, sessions, observe_config("repos", getattr(a, "repos", None)))
-    bench_rows = collect_bench()
+        runs, events, sessions, repos_raw)
+    bench_rows = [b for b in collect_bench() if not team or b.get("repo") in team]
     metrics = fleet_metrics(runs, events, a.window_days)
     money = money_metrics(sessions, a.window_days, getattr(a, "monthly_budget", None))
-    dm = debt_metrics(collect_debt(a.log_dir))
+    dm = debt_metrics([d for d in collect_debt(a.log_dir) if not team or d["rid"] in {r["rid"] for r in runs}])
     rules = (json.loads(Path(a.alerts).read_text())
              if getattr(a, "alerts", None) else DEFAULT_ALERTS)
     alerts = eval_alerts({**metrics, **{f"cost_{k}": v for k, v in
@@ -2918,13 +2991,12 @@ def main():
                          default=str, indent=1))
         return
 
-    policy_path = Path(getattr(a, "tool_policy", "") or
-                       Path.home() / ".claude/dwarves-kit/tool-policy.json")
+    policy_path = Path(getattr(a, "tool_policy", "") or _tool_policy_path())
     policy = (json.loads(policy_path.read_text()) if policy_path.exists()
               else DEFAULT_TOOL_POLICY)
     payload = render_sections(runs, events, sessions, bench_rows, metrics, alerts, money,
                               debt=dm, config=collect_config(), policy=policy,
-                              runtimes=collect_runtimes(),
+                              runtimes=None if team else collect_runtimes(),
                               alloc=allocation_metrics(sessions, a.period, a.monthly_budget))
     payload["scope"] = scope
     body = json.dumps(payload)

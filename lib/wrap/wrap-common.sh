@@ -1,10 +1,43 @@
 # wrap-common.sh -- helpers and run-state shared by every wrap verb; sourced by lib/wrap/wrap.sh.
 
+# The merged-check helpers (branch_merged, _absorbed, _squash_*, _origin_url, _gh_state, _gh_note) live in one file
+# that wt.sh and the hooks can source without the wrap library.
+# shellcheck source=lib/gate/branch-merged.sh
+source "${BASH_SOURCE[0]%/*}/../gate/branch-merged.sh" || { echo "FATAL: lib/gate/branch-merged.sh missing or unreadable" >&2; exit 1; }
+
 # --------------------------------------------------------------------------- helpers
 
 _is_repo() { [ -e "$1/.git" ] || git -C "$1" rev-parse --git-dir >/dev/null 2>&1; }
 
-_origin_url() { git -C "$1" remote get-url origin 2>/dev/null; }
+# _hint_no_repo <verb> [<path>] -- the line after a usage refusal that got no <repo>: <repo>
+# never defaults to the current directory. Name the main repo that holds <path> (an --own
+# worktree), else the current directory's, so the hint never points at another repo.
+_hint_no_repo() {
+  local common where="This checkout's"
+  [ -n "${2:-}" ] && where="The --own worktree's"
+  common="$(git -C "${2:-.}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
+  case "$common" in
+    */.git) echo "wrap.sh $1: no <repo> given; it never defaults to the current directory. ${where} repo is ${common%/.git}" >&2 ;;
+    *) echo "wrap.sh $1: no <repo> given; it never defaults to the current directory" >&2 ;;
+  esac
+}
+
+# _hint_repo <verb> <arg> -- the line after "<arg> is not a git repo" when <arg> is a bare
+# name: <repo> is a path, so name the one checkout of that name under wrap.roots, if any.
+_hint_repo() {
+  local root hit="" n=0
+  case "$2" in */*|"") return 0 ;; esac
+  for root in $(kit_config_get_root wrap.roots ""); do
+    root="${root/#\~/$HOME}"
+    if [ -e "$root/$2/.git" ]; then hit="$root/$2"; n=$(( n + 1 )); fi
+  done
+  if [ "$n" -eq 1 ]; then
+    echo "wrap.sh $1: <repo> is a path, not a name; did you mean ${hit}?" >&2
+  else
+    echo "wrap.sh $1: <repo> is a path to a checkout, not a name" >&2
+  fi
+}
+
 
 _ref_exists() { git -C "$1" show-ref --verify --quiet "$2"; }
 
@@ -38,19 +71,6 @@ _reject_packed() {
   return 64
 }
 
-# _gh_state -- ok | unavailable | unauthenticated. Read once per verb run.
-_gh_state() {
-  command -v gh >/dev/null 2>&1 || { printf 'unavailable\n'; return 0; }
-  gh auth status >/dev/null 2>&1 || { printf 'unauthenticated\n'; return 0; }
-  printf 'ok\n'
-}
-
-_gh_note() {
-  case "$1" in
-    unavailable)     printf '(gh unavailable)\n' ;;
-    unauthenticated) printf '(gh unauthenticated)\n' ;;
-  esac
-}
 
 # _gh_merge_transient -- reads a captured `gh pr merge` error on stdin; exit 0
 # when the text reads transient (worth a retry), 1 for a real refusal. The
@@ -62,6 +82,54 @@ _gh_merge_transient() {
 '|service unavailable|executing (your )?query|went wrong|rate.?limit'\
 '|timed? ?out|connection reset|connection refused|TLS handshake|EOF'\
 '|temporar|failed to connect'
+}
+
+# _ship_gate_check <dir> <branch> <label> -- run hooks/ship-gate.sh on <dir>'s HEAD the way the
+# PreToolUse hook would on a push of that HEAD to <branch>. The hook only sees a literal push
+# in a Bash command, never the push (or merge) a wrap verb makes from inside its own script, so
+# each verb calls this before it pushes or merges. The command names HEAD as the source
+# (`HEAD:refs/heads/<branch>`): the gate's push parser resolves a bare branch name to the LOCAL
+# branch of that name, which in a detached scratch worktree is absent or stale. Fails closed: a missing gate or a non-zero
+# exit prints "<label>: ship-gate blocked the push" plus the gate's own reason on stderr and
+# returns 2. WRAP_LAND_SHIP_GATE overrides the gate path (tests only; announced when set).
+_ship_gate_check() {
+  local dir="$1" branch="$2" label="$3" gate gate_err gate_rc
+  gate="${WRAP_LAND_SHIP_GATE:-$SELF_DIR/../../hooks/ship-gate.sh}"
+  [ -z "${WRAP_LAND_SHIP_GATE:-}" ] || echo "     note: ship-gate path overridden by WRAP_LAND_SHIP_GATE (${gate})" >&2
+  if [ ! -f "$gate" ]; then
+    echo "     ${label}: ship-gate blocked the push" >&2
+    echo "     ship-gate hook not found: ${gate}" >&2
+    return 2
+  fi
+  # Stdout is dropped (a hook can print a JSON systemMessage there); stderr is the reason.
+  gate_err="$(jq -n --arg cwd "$dir" --arg cmd "git push origin HEAD:refs/heads/${branch}" '{cwd: $cwd, tool_input: {command: $cmd}}' \
+    | CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-$(cd "$SELF_DIR/../.." && pwd)}" bash "$gate" 2>&1 >/dev/null)"; gate_rc=$?
+  if [ "$gate_rc" -ne 0 ]; then
+    echo "     ${label}: ship-gate blocked the push" >&2
+    [ -z "$gate_err" ] || printf '%s\n' "$gate_err" >&2
+    return 2
+  fi
+  return 0
+}
+
+# _pr_url_from_create <captured gh pr create output> -- the LAST line that is a GitHub PR URL
+# (`https://<host>/<owner>/<repo>/pull/<digits>`, trailing whitespace allowed). gh prints the URL
+# and, on newer versions, a hint block after it, so the last line is not the URL. Callers read the
+# number as `${url##*/}`. A URL inside a longer line (the hint block's `gh event listen --resource
+# <url> ...`) does not count. Prints nothing and returns 1 when no line is a PR URL; callers add
+# `|| true` and refuse on the empty number.
+_pr_url_from_create() {
+  local line num url=""
+  while IFS= read -r line; do
+    line="${line%"${line##*[![:space:]]}"}"
+    case "$line" in
+      https://*/*/*/pull/*[0-9])
+        num="${line##*/pull/}"
+        case "$num" in ''|*[!0-9]*) ;; *) url="$line" ;; esac ;;
+    esac
+  done <<<"$1"
+  [ -n "$url" ] || return 1
+  printf '%s\n' "$url"
 }
 
 # _gh_merge_retry <pr> <repo-url> <head-oid> -- `gh pr merge` behind a bounded
@@ -90,6 +158,44 @@ _gh_merge_retry() {
   done
 }
 
+# _merge_pr <pr> <repo-url> <head-oid> <repo-dir> [<slug> <default-branch>] -- the one merge call
+# of `wrap land` and `wrap merge`. A repo that sets `[merge] command` (lib/config/merge-command.sh)
+# merges through it, exactly once, with its output on the terminal and its exit code returned; the
+# plain merge above runs only when the key is unset. WRAP_MERGE_PROJECT is 1 whenever the project
+# command was in charge (it refused, could not be read, or could not be run), so a caller stops on
+# it and never tries another way to merge. <repo-dir> is the local checkout; with none, <slug> and
+# <default-branch> name the repo and the key is read through gh, but there is no checkout to run it
+# in, so a set key refuses the merge.
+WRAP_MERGE_PROJECT=0
+_merge_pr() {
+  local n="$1" url="$2" head_oid="$3" mrepo="${4:-}" mslug="${5:-}" mdef="${6:-}" mcmd mrc=1
+  WRAP_MERGE_PROJECT=0
+  if [ -n "$mrepo" ]; then
+    mcmd="$(kit_merge_command "$mrepo" "$mdef")"; mrc=$?
+  elif [ -n "$mslug" ]; then
+    mcmd="$(kit_merge_command_slug "$mslug" "$mdef")"; mrc=$?
+  else
+    echo "merge #${n}: no repo to read the project merge command from; refusing to merge" >&2
+    WRAP_MERGE_PROJECT=1; return 2
+  fi
+  case "$mrc" in
+    1) _gh_merge_retry "$n" "$url" "$head_oid"; return $? ;;
+    0)
+      WRAP_MERGE_PROJECT=1
+      if [ -z "$mrepo" ]; then
+        echo "merge #${n}: this repo sets [merge] command (${mcmd}); a merge by slug has no checkout to run it in. Run it from a local checkout. Nothing merged." >&2
+        return 2
+      fi
+      echo "merge #${n}: running the project merge command: ${mcmd} ${n}"
+      kit_merge_exec "$mrepo" "$mcmd" "$n" "$head_oid" "$mdef" "$url"
+      return $? ;;
+    *)
+      WRAP_MERGE_PROJECT=1
+      echo "merge #${n}: cannot read the project merge command; refusing to fall back to the plain merge. Nothing merged." >&2
+      return 2 ;;
+  esac
+}
+
 # GNU stat first: on GNU, `-f` means file-system status and prints a mount point with exit 0,
 # so a BSD-first order parses garbage on Linux. BSD stat rejects `-c` and falls through.
 _mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
@@ -97,6 +203,95 @@ _mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 _fmode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
 
 _short() { printf '%s' "${1:0:7}"; }
+
+# _ignored_match <path> <entries> -- 0 when one of the space-separated <entries> covers
+# <path> (a `git status` entry, trailing `/` already stripped). Forms: no `/` globs the LAST
+# component only, never an ancestor; a trailing `/` covers the whole subtree under any
+# directory of that name; any other entry with a `/` globs the whole path or a leading run of
+# its components. Split under set -f so an entry such as `*.json` never expands against the
+# cwd. `land`'s ignored-file guard and `apply --archive-worktrees` each pass their own list.
+_ignored_match() {
+  local p="$1" entries="$2" entry name last prefix part comp rest restore="" hit=1
+  case "$-" in *f*) ;; *) restore=1; set -f ;; esac
+  last="${p##*/}"
+  for entry in $entries; do
+    case "$entry" in
+      */)
+        name="${entry%/}"
+        case "$name" in
+          */*) entry="$name" ;;
+          *) rest="$p"
+             while :; do
+               comp="${rest%%/*}"
+               # shellcheck disable=SC2254
+               case "$comp" in $name) hit=0; break ;; esac
+               case "$rest" in */*) rest="${rest#*/}" ;; *) break ;; esac
+             done
+             [ "$hit" -eq 0 ] && break
+             continue ;;
+        esac ;;
+      */*) ;;
+      *) # shellcheck disable=SC2254
+         case "$last" in $entry) hit=0; break ;; esac
+         continue ;;
+    esac
+    prefix=""; rest="$p"
+    while :; do
+      part="${rest%%/*}"
+      prefix="${prefix:+${prefix}/}${part}"
+      # shellcheck disable=SC2254
+      case "$prefix" in $entry) hit=0; break ;; esac
+      case "$rest" in */*) rest="${rest#*/}" ;; *) break ;; esac
+    done
+    [ "$hit" -eq 0 ] && break
+  done
+  [ -z "$restore" ] || set +f
+  return "$hit"
+}
+
+# _SECRET_SHAPED_NAMES -- basename globs (matched lower-cased) that name a credential or a
+# key file. _SECRET_SHAPED_DIRS -- path components that hold them. `apply --archive-worktrees`
+# never pushes an uncommitted path either list covers: the push is the one step a ref delete
+# cannot undo. A bare `*key*` is left out on purpose (keyboard.ts, monkey.py); the key family
+# is covered by the narrower globs instead. _SECRET_STRONG_NAMES is the subset that also
+# blocks an uncommitted EDIT of a tracked file: names that are never ordinary source.
+_SECRET_SHAPED_NAMES=".env* *.env *.pem *.key *.p8 *.p12 *.pfx *.ppk *.jks *.keystore *.kdbx *.asc *.gpg *.ovpn *.tfvars *.tfstate *secret* *credential* *token* *password* *passwd* id_rsa* id_ed25519* id_ecdsa* id_dsa* *_rsa *_ed25519 *_ecdsa deploy_key* *apikey* *api_key* *api-key* *private*key* *_key.json *-key.json *serviceaccount*key* .npmrc .netrc .pgpass .pypirc .htpasswd .s3cfg .boto .dockercfg .dev.vars .envrc auth.json kubeconfig* service-account*.json"
+_SECRET_SHAPED_DIRS="secrets .ssh .aws .gnupg .kube .docker"
+_SECRET_STRONG_NAMES=".env* *.env *.pem *.key *.p8 *.p12 *.pfx *.ppk *.jks *.keystore *.kdbx id_rsa* id_ed25519* id_ecdsa* id_dsa* *_rsa *_ed25519 *_ecdsa .npmrc .netrc .pgpass .pypirc .htpasswd .s3cfg .dev.vars .envrc kubeconfig*"
+
+# _secret_shaped <path> [strong] -- 0 when the path's basename matches _SECRET_SHAPED_NAMES
+# (with `strong`, _SECRET_STRONG_NAMES) or one of its directory components is in
+# _SECRET_SHAPED_DIRS. Case-insensitive, under set -f so a glob never expands against the cwd.
+_secret_shaped() {
+  local p base dir comp pat restore="" hit=1 names="$_SECRET_SHAPED_NAMES"
+  [ "${2:-}" = strong ] && names="$_SECRET_STRONG_NAMES"
+  # LC_ALL=C through env (never a bash variable): a UTF-8 locale makes tr stop at an invalid
+  # byte, which would cut a name short of the part the guard must see.
+  p="$(printf '%s' "$1" | env LC_ALL=C tr 'A-Z' 'a-z')"
+  base="${p##*/}"
+  case "$-" in *f*) ;; *) restore=1; set -f ;; esac
+  for pat in $names; do
+    # shellcheck disable=SC2254
+    case "$base" in $pat) hit=0; break ;; esac
+  done
+  if [ "$hit" -ne 0 ]; then
+    case "$p" in
+      */*) dir="${p%/*}/"
+           while [ -n "$dir" ]; do
+             comp="${dir%%/*}"; dir="${dir#*/}"
+             for pat in $_SECRET_SHAPED_DIRS; do
+               [ "$comp" = "$pat" ] && { hit=0; break 2; }
+             done
+           done ;;
+    esac
+  fi
+  [ -z "$restore" ] || set +f
+  return "$hit"
+}
+
+# _san <text> -- control characters replaced by `?`, so a path or an error line cannot
+# rewrite the report.
+_san() { printf '%s' "$1" | env LC_ALL=C tr '[:cntrl:]' '?'; }
 
 # _open_own_prs <repo-url> -- the open PRs the operator authored, as a JSON array.
 #
@@ -123,34 +318,13 @@ _open_own_prs() {
                                           == ($me | ascii_downcase))]' 2>/dev/null
 }
 
-# _squash_json <repo-url> <branch> -- the merged-PR list gh reports for that head.
-_squash_json() {
-  gh pr list --repo "$1" --head "$2" --state merged --json headRefOid,baseRefName,mergedAt 2>/dev/null
-}
-
-# _squash_verdict <json> <local tip> <default branch> -- one of:
-#   OK            a merged PR into the default branch has this exact tip
-#   TIP <sha>     merged into the default branch, but from a different tip
-#   BASE <name>   merged into another branch
-#   NONE          no merged PR for this head (also the answer for unusable JSON)
-_squash_verdict() {
-  local json="$1" tip="$2" def="$3" out
-  out="$(printf '%s' "$json" | jq -r --arg tip "$tip" --arg def "$def" '
-    [.[] | select(.mergedAt != null)] as $m
-    | if ($m | length) == 0 then "NONE"
-      elif ([$m[] | select(.baseRefName == $def and .headRefOid == $tip)] | length) > 0 then "OK"
-      elif ([$m[] | select(.baseRefName == $def)] | length) > 0
-        then "TIP " + ([$m[] | select(.baseRefName == $def)][0].headRefOid)
-      else "BASE " + ($m[0].baseRefName) end' 2>/dev/null)"
-  [ -n "$out" ] || out="NONE"
-  printf '%s\n' "$out"
-}
 
 # --------------------------------------------------------------------------- apply
 
 APPLY=0
 WORKTREES=0
 ARCHIVE_UNMERGED=0
+ARCHIVE_WORKTREES=0
 PULL_ONLY=0
 NO_PULL=0
 MODE="DRY-RUN"
@@ -159,6 +333,7 @@ TIPS_FILE=""
 TIPS_OVERRIDE=""
 OWN_SET=""   # newline-separated canonical paths from --own; empty = no scope
 OWN_SEEN=""  # canonical paths matched against the worktree list this run
+OWN_BRANCHES="" # newline-separated branches the named --own worktrees held, read before removal
 OWN_N=0      # count of --own flags; OWN_PATHS[1..OWN_N] holds the raw args
 
 # _write_guard <repo> -- 0 when the checkout is free to write, 1 when another writer holds
@@ -328,7 +503,7 @@ _merge_default() {
     return 1
   fi
 
-  log="$(mktemp)" || return 1
+  log="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
   [ -n "$MVP_HIT" ] && { rm -f "$log"; return 130; }
   _rb_git "$wt" merge --no-ff --no-commit --no-overwrite-ignore "origin/${def}" > "$log" 2>&1
   if [ -n "$MVP_HIT" ]; then
@@ -470,6 +645,13 @@ _verify_or_undo() {
 # (undo the same), and an unreadable remote resets nothing, since the commit may be there.
 _push_ff() {
   local wt="$1" branch="$2" tip="$3" rc remote rrc
+  # The merge commit is the head being shipped: the ship-gate reads it before the push, and a
+  # refusal undoes it like a failed verify. _MVP_PUSH stays unset, so a signal here undoes too.
+  if ! _ship_gate_check "$wt" "$branch" "PUSH REFUSED"; then
+    [ -n "$MVP_HIT" ] && return 130
+    _undo_local "$wt" "$branch" "$tip"; return $?
+  fi
+  [ -n "$MVP_HIT" ] && return 130
   _MVP_PUSH=1
   git -C "$wt" push origin "HEAD:refs/heads/${branch}"; rc=$?
   [ -n "$MVP_HIT" ] && return 130

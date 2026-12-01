@@ -8,6 +8,16 @@
 set -euo pipefail
 
 BACKUP_DIR=".claude/backups"
+# A repo can track .claude or .claude/backups as a symlink; writing through it would drop the
+# snapshot into a directory outside the project. Skip the backup instead (this hook is a convenience).
+GUARD="$(dirname "${BASH_SOURCE[0]}")/../lib/config/safe-path.sh"
+[ -f "$GUARD" ] || exit 0
+# shellcheck source=lib/config/safe-path.sh
+. "$GUARD"
+if ! kit_refuse_symlink_path "$PWD" "$PWD/$BACKUP_DIR" 2>/dev/null; then
+  echo "pre-compact-backup: $BACKUP_DIR sits behind a symlink; no backup written" >&2
+  exit 0
+fi
 mkdir -p "$BACKUP_DIR"
 
 TIMESTAMP=$(date +"%Y-%m-%d_%H-%M")
@@ -35,14 +45,22 @@ $(git log --oneline -5 2>/dev/null || echo "no commits")
 $(git diff --stat 2>/dev/null || echo "none")
 
 ### Active spec
-$(SPEC=""
-for F in $(ls docs/specs/SPEC-*.md 2>/dev/null | sort -r || true); do
-  grep -qiE '^Status:[[:space:]]*(SHIPPED|PARKED)' "$F" || { SPEC="$F"; break; }
-done
+$(SPEC=""; AMBIG=""
+# One lookup (lib/spec/spec-active.sh): the branch's own spec, the lone open spec, or ambiguous.
+# Without the lib no spec is resolved.
+SPEC_ACTIVE_SH="$(dirname "${BASH_SOURCE[0]}")/../lib/spec/spec-active.sh"
+if [ -r "$SPEC_ACTIVE_SH" ] && . "$SPEC_ACTIVE_SH" 2>/dev/null; then
+  OUT=$(spec_active --live --branch "$(git branch --show-current 2>/dev/null || true)" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" 2>/dev/null || true)
+  SPEC=$(printf '%s\n' "$OUT" | awk -F'\t' '$1 != "ambiguous" && $2 != "" { print $2; exit }')
+  AMBIG=$(printf '%s\n' "$OUT" | awk -F'\t' '$1 == "ambiguous" { n = split($2, p, "/"); f = p[n]; if (match(f, /^SPEC-[0-9]+/)) f = substr(f, 1, RLENGTH); printf "%s%s", sep, f; sep = ", " }')
+  SPEC="${SPEC#"$(pwd -P)"/}"
+fi
 if [ -n "$SPEC" ]; then
   echo "Spec: $SPEC"
   # Extract just the task breakdown section
   sed -n '/## Task Breakdown/,/## /p' "$SPEC" 2>/dev/null | head -30 || echo "(could not extract tasks)"
+elif [ -n "$AMBIG" ]; then
+  echo "Spec: ambiguous ($AMBIG)"
 else
   echo "No spec found (docs/specs/)"
 fi)
@@ -54,7 +72,7 @@ $(find . -name "*.ts" -o -name "*.tsx" -o -name "*.js" -o -name "*.go" -o -name 
 
 ## Context essentials (re-inject after compaction)
 
-Read CLAUDE.md for full project rules. Key reminders:
+Read CLAUDE.md (or AGENTS.md when the repo has no CLAUDE.md) for full project rules. Key reminders:
 - Check the active spec (docs/specs/SPEC-NNN) before implementing anything
 - Do not push to main/master directly
 - Write tests before or alongside implementation

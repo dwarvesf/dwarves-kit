@@ -18,7 +18,7 @@ check() { # check <name> <cmd...>
 }
 
 echo "== T1.1 contributor-surface docs exist"
-for f in README.md docs/MANUAL.md docs/guides/README.md docs/guides/gauntlet.md commands/gauntlet.md commands/onboard.md commands/adopt.md; do
+for f in README.md docs/QUICKSTART.md docs/MANUAL.md docs/guides/README.md docs/guides/gauntlet.md docs/guides/adopt.md docs/guides/wrap.md commands/gauntlet.md commands/onboard.md commands/adopt.md; do
   check "doc: ${f}" test -f "${f}"
 done
 
@@ -26,7 +26,7 @@ echo "== T1.2 install-mode detection answers"
 check "onboard-detect prints a mode" test -n "$(bash lib/onboard-detect.sh)"
 
 echo "== T1.3 adoption cycle on a throwaway fixture (fresh -> adopted -> idempotent)"
-FIXTURE="$(mktemp -d)"
+FIXTURE="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "${FIXTURE}"' EXIT
 git -C "${FIXTURE}" init -q
 check "fresh fixture reports NOT adopted" bash -c "! bash lib/adopt.sh --check '${FIXTURE}'"

@@ -11,7 +11,7 @@ You are a release engineer. The user says the feature is done. Your job is to ve
 Check if a review has been done:
 - Resolve the active spec (`docs/specs/SPEC-NNN-<slug>.md`, the active-spec convention) and read its `## Review` section verdict.
 - If verdict is `SHIP` or `FIX THEN SHIP` (with fixes applied): proceed.
-- If verdict is `DO NOT SHIP`: STOP. Tell the user to fix the issues first.
+- If verdict is `DO NOT SHIP`: STOP. Tell the user to fix the issues first, then re-run `/kit:review`. `hooks/ship-gate.sh` refuses the push or PR while the spec's last `## Review` verdict is `DO NOT SHIP` (`[gate] review_verdict`).
 - If the spec has no `## Review` section: WARN. Ask: "(A) Run /kit:review first / (B) Run /kit:review-team for thorough review / (C) Skip review and ship anyway"
 
 Do not silently skip the review check. The user must explicitly choose to ship without review.
@@ -27,7 +27,7 @@ library, an internal tool, or infra with no such user is exempt.
 
 If yes: confirm `GUIDE.md` exists at the product root and still matches what
 shipped (what it does, how to use it, what to do when it breaks). Template:
-`docs/GUIDE.template.md`.
+`templates/GUIDE.template.md`.
 
 If `GUIDE.md` is missing or stale, REPORT it to the maintainer; do NOT block
 the ship. Same voice as Step 1b / Step 4a: hard blocks stay reserved for the
@@ -35,13 +35,14 @@ spec's `## Review` DO-NOT-SHIP verdict and the safety gates.
 
 ### Step 2: Run tests
 
-Detect the test runner and execute:
-- Node.js: `npm test` or `pnpm test` or `yarn test`
-- Go: `go test ./...`
-- Python: `pytest` or `python -m pytest`
-- Rust: `cargo test`
+Run the narrowest tests that cover the change (in the kit repo `bin/test-affected`; in any other repo its own diff-scoped check, else the test files the diff touches, else the smallest command that fails if the change is wrong), with the repo's runner scoped to them:
+- Node.js: `npm test -- <files>` (or the pnpm/yarn equivalent)
+- Go: `go test <changed packages>`
+- Python: `pytest <files>`
+- Rust: `cargo test <filter>`
 
-If `kit_config_get test.suite full` (`lib/config/kit-config.sh`) is `affected`, run only the narrowest tests that cover the change (in the kit repo `bin/test-affected`) and note that the full suite runs on the schedule.
+Run the whole suite (`npm test`, `go test ./...`, `pytest`, `cargo test`, `bash tests/run-all.sh`) only when the operator passed `--full`; a config default is not a request. Otherwise the whole suite runs only in the release and nightly path (`.github/workflows/test.yml` on dispatch or tag, and the operator's nightly job).
+In a tiered mega-goal node (`[mega] verify = "tiered"` at the base), a red run that `bash lib/gate/known-failures.sh classify <log> <root> <base> --exit <n> [--prev-count <n>]` prints `known` for does not stop the ship: every failure is on the lead's known-failures list at the base and the executed count did not drop. Name the known failures in the summary.
 If tests fail: STOP. Show the failures. Ask if the user wants to fix them first.
 If no test runner found: WARN but continue.
 
@@ -80,8 +81,8 @@ Use this exact check shape (kit-health's check uses the same shape; they must no
 # Graceful degrade: no VERSION or not in a git repo => silent no-op, never error or block.
 if [ -f VERSION ] && git rev-parse --git-dir >/dev/null 2>&1; then
   VER=$(tr -d '[:space:]' < VERSION)   # strip whitespace so a trailing newline cannot break the pattern
-  # CHANGELOG resolution: docs/CHANGELOG.md wins if present (the thin-root-stub
-  # convention this kit's own repo uses); else the plain root CHANGELOG.md most repos use.
+  # CHANGELOG resolution: docs/CHANGELOG.md wins if present (a repo that keeps
+  # a thin root stub); else the plain root CHANGELOG.md most repos use.
   CL=CHANGELOG.md; [ -f docs/CHANGELOG.md ] && CL=docs/CHANGELOG.md
   if [ -n "$VER" ] && [ -z "$(git tag -l "v$VER")" ]; then
     echo "WARN release-hygiene: phantom cut. VERSION names v$VER but no matching git tag exists."
@@ -97,7 +98,7 @@ If the phantom cut fires, surface it as a heads-up at the version step (remember
 
 ### Step 5: Generate changelog entry
 
-The target file is `docs/CHANGELOG.md` if it exists (the thin-root-stub convention),
+The target file is the changelog under `docs/` if the repo keeps one (a thin root stub),
 else the plain root `CHANGELOG.md`.
 
 If a changelog file exists (or the project follows a changelog convention):
@@ -133,6 +134,8 @@ Rules:
 
 Stage files intentionally. Do NOT `git add .` blindly.
 
+**Flip the spec header in this commit.** When the branch has an active spec (the one Step 1 resolved), run `bash lib/spec/spec-status.sh set docs/specs/SPEC-NNN-<slug>.md SHIPPED` before staging and stage that file with the ship commit, so the header flip rides the feature PR. It is a no-op on a spec already SHIPPED, and exit 1 (no `Status:` header) is a warning to report, never a stop. No active spec: skip.
+
 Read `kit_config_get_root ship.confirm_commit false`. False, the default: commit, then show what landed, subject line and file count per commit. True: show the proposed commits and wait for a yes. The operator invoked `/kit:ship`, which is the request to commit; nothing is pushed at this step, so a wrong message is one `git commit --amend` away.
 
 ### Step 7: Update docs
@@ -140,7 +143,7 @@ Read `kit_config_get_root ship.confirm_commit false`. False, the default: commit
 Run the pinned diff (the merge-base of the integration branch) against the WORKFLOW doc-impact map and update every companion the map names for each change-type touched; log any companion that did not move. The map is the canonical list. The bullets below are the common cases:
 - `README.md` -- features, setup steps, env vars
 - `CLAUDE.md` -- tech stack, structure, commands
-- `CHANGELOG.md` (or `docs/CHANGELOG.md` if that's the repo's convention) -- already updated in Step 5
+- `CHANGELOG.md` (or the changelog under `docs/` if that's the repo's convention) -- already updated in Step 5
 - `docs/specs/SPEC-NNN-<slug>.md` -- mark completed tasks
 - `ARCHITECTURE.md` -- structural changes
 - API docs (openapi.yaml, docs/api.md, etc.)
@@ -150,7 +153,7 @@ Create a single commit: `docs: update [list of files] to match current codebase`
 
 ### Step 7b: Archive shipped goal drafts
 
-Once the spec is marked SHIPPED, retire its goal draft so `.claude/goals/` stops showing finished work as live. Run:
+Once Step 6 has marked the spec SHIPPED, retire its goal draft so `.claude/goals/` stops showing finished work as live. Run:
 
 ```bash
 bash lib/goal/goal-drafts.sh archive
@@ -162,7 +165,7 @@ It moves every `.claude/goals/<slug>.md` whose `target_spec` resolves to a SHIPP
 says merge, do not merge by hand: `bash lib/goal/stack-merge.sh chain <bottom-pr#> ...` runs the
 proven per-link dance (retarget child BEFORE merging the parent, squash-merge, reconcile
 the child on the new tip with a superset-safe merge). `--dry-run` prints the plan first.
-This replaces the manual merge of Step 8's output, not Step 8 itself.
+This replaces the manual merge of Step 8's output, not Step 8 itself. A repo that sets `[merge] command` in its committed `.kit.toml` merges every link through that command instead of the plain squash, and a refusal stops the chain (the same key `bin/wrap land` honors).
 
 ### Step 8: Open PR (if on a feature branch)
 
@@ -199,12 +202,23 @@ If the current branch is not main/master:
 - Tell the user the PR is ready.
 - **Draft default for unattended runs (autonomous path only).** Interactive `/kit:ship` opens a normal PR, unchanged. When this run was launched by the autonomous queue (`lib/queue/queue.sh`), the typed `/goal` line carries a clause to open the PR as a draft (`gh pr create --draft`) and append a provenance footer naming the run: `[unattended orchestrator run; journal <path>; slug <s>]`. That draft posture marks the PR as machine-opened and unreviewed; a human clicks "Ready for review". The `--ready` queue flag (or `QUEUE_PR_READY=1`) drops the clause and opens a normal PR, mirroring OpenHands' model-overridable `draft=False`. Nothing here changes the interactive path: `_goal_line` is the only place the draft default is injected, and interactive shipping never calls it.
 - **Understanding-gate nudge (the understanding-gate design):** on a `gate`/gated-final PR, first record the Understanding-debt marker, then decide whether to nudge:
-  1. `bash lib/classify/significance-classify.sh record <rid> --files "<files>" "<what changed>" || true` -- writes the FAT `significance=`/`worthiness=`/`verdict=` line to the debt ledger LIVE, using the same files/description the tap call below uses. Guarded with `|| true`: advisory, a `record` failure must never block the ship. This is what makes the next bullet's "after the Understanding-debt marker is recorded" literally true, and it is what logs the SILENT-WAVE case (significant-but-low-worthiness, `verdict=wave`, no human response) even when the tap below prints nothing.
-  2. `bash lib/gate/quiz-gate.sh tap <rid> --files "<files>" --pr-kind gate "<what changed>"`. On a `tap` verdict it prints the ★-tap nudge; present it and route the human's engage/defer/wave via `/kit:quiz-gate` (`lib/gate/quiz-gate.sh respond`), which forward-carries the marker recorded in step 1 onto the human's response line. Advisory, never blocks the merge; a `wave`/`not-significant` change prints nothing further here (it is already logged by step 1).
+  1. `bash lib/classify/significance-classify.sh record <rid> --files "<files>" "<what changed>" || true` -- writes the FAT `significance=`/`worthiness=`/`verdict=` line to the debt ledger LIVE, using the same files/description the tap call below uses. Guarded with `|| true`: advisory, a `record` failure must never block the ship. This is what makes the next bullet's "after the Understanding-debt marker is recorded" literally true, and it is what logs the SILENT-LOG case (significant-but-low-worthiness, `verdict=log`, no human response) even when the tap below prints nothing.
+  2. `bash lib/gate/quiz-gate.sh tap <rid> --files "<files>" --pr-kind gate "<what changed>"`. On a `tap` verdict it prints the ★-tap nudge; present it and route the human's engage/defer/accept via `/kit:quiz-gate` (`lib/gate/quiz-gate.sh respond`), which forward-carries the marker recorded in step 1 onto the human's response line. Advisory, never blocks the merge; a `log`/`not-significant` change prints nothing further here (it is already logged by step 1).
   3. **Pitch offer (advisory only):** read back the verdict step 1 just wrote -- do NOT re-classify -- `bash lib/gate/gate-ledger.sh show <rid> | grep '| DEBT |' | tail -1`. If that line contains `significance=high` AND the repo is team-shared (`bash lib/pitch.sh team-shared`, exit 0 = yes), print: "significant outward change: `/kit:pitch <rid>` assembles the buy-in doc for team review." Exit-0, never blocks; a `significance=low` verdict or a solo repo (team-shared exits 1, including any `gh` failure) prints nothing further here, same anti-fatigue posture as the ★-tap nudge above.
   4. **Lane de-escalation nudge (advisory only):** derive the lane the same way `hooks/ship-gate.sh` does -- `LANE=$(grep -m1 -iE '^(\*\*)?Lane(\*\*)?:' docs/specs/SPEC-NNN-<slug>.md | sed -E 's/^(\*\*)?[Ll]ane(\*\*)?:(\*\*)?[[:space:]]*//; s/[[:space:]].*$//')` (the bold variants `**Lane**:` and `**Lane:**` parse too; `Lane:` stays canonical) -- then `bash lib/classify/lane-classify.sh deescalate "$LANE" --rid <rid>`. Fires ONLY when the chosen lane was `normal`/`full` AND the final diff (`base..HEAD` + any working-tree delta) stayed under `LANE_DEESCALATE_FLOOR` changed lines (env var, default 20 -- named + overridable, documented next to the Lane×phase depth matrix in WORKFLOW.md). On fire it prints one advisory line ("shipped as `<lane>` but the diff stayed tiny-sized ... consider `tiny` lane next time") and appends a `| ACTION | lane-deescalate chosen=... verdict=misroute-tiny` ledger line, the data source for the stats misroute query. Exit-0 always, same anti-fatigue / never-blocks posture as the ★-tap nudge and the pitch offer above; `tiny`/`bug`/`backfill` lanes and any diff at or over the floor print nothing further here.
 
 If on main: warn that they should have used a feature branch.
+
+### Step 8b: Tag and GitHub Release (after the version cut lands on the default branch)
+
+Run this only once the version bump commit is merged into the default branch and the project is released from GitHub. Skip it silently when there is no version file or no `origin`. A cut without a tag or Release leaves GitHub showing an old release as Latest (kit 2.1.0 to 2.3.0 shipped that way). Let `V` be the bare version from `VERSION` and `SHA` the release merge commit on the default branch (`git log -1 --format=%H origin/<default>` after a fetch, or the PR's `mergeCommit`).
+
+1. **Tag.** Skip if `git ls-remote --tags origin "v$V"` already lists it. Otherwise: `git tag -a "v$V" "$SHA" -m "dwarves-kit $V"` (use the project name for non-kit repos), then a plain single `git push origin "v$V"`.
+2. **Notes file.** If `docs/releases/$V.md` exists, copy it to a scratch file and rewrite relative image paths (`](assets/...`) to `https://raw.githubusercontent.com/<owner>/<repo>/<default-branch>/docs/releases/assets/...`, and the relative changelog link (`../CHANGELOG.md`) to its absolute `https://github.com/<owner>/<repo>/blob/<default-branch>/docs/CHANGELOG.md`. Otherwise take that version's section from the changelog (Step 5 file) and append a link to the full changelog.
+3. **Release.** `gh release create "v$V" --verify-tag --title "v$V" --notes-file <file> --latest`. The title is the bare tag, matching every existing release. Never pass a free-text title.
+4. **Verify.** `gh release list --limit 3` shows `v$V` as Latest, and `git ls-remote --tags origin "v$V"` lists the tag. Report both lines in the Step 9 summary.
+
+This step never moves or re-creates an existing tag: a moved tag is a history rewrite and needs the operator. If the tag exists on a different commit, stop and report.
 
 ### Step 9: Summary
 
@@ -219,6 +233,7 @@ Changelog: [updated / created / skipped]
 Docs updated: [list]
 Drafts archived: [list moved to .claude/goals/done/, or "none"]
 PR: [URL or "ready to push"]
+Release: [vX.Y.Z tag + GitHub Release (Latest), or "skipped"]
 ```
 
 Source: ClaudeKit /ck:ship pipeline (merge > test > adversarial review > version > changelog > push > PR). Adapted: review gate reads the spec's `## Review` section instead of running inline review. Version bump is optional and project-aware.

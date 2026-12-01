@@ -3,6 +3,8 @@
 # correct selection replays with 0 MISS, a selection that drops a suite that runs the changed
 # file reports MISS and exits 1, and the touched rule counts a run/source and not a bare mention.
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PASS=0; FAIL=0
 ok()  { echo "  ok: $1"; PASS=$((PASS+1)); }
@@ -10,7 +12,7 @@ bad() { echo "  FAIL: $1" >&2; FAIL=$((FAIL+1)); }
 has() { grep -qF -- "$2" <<<"$1" && ok "$3" || bad "$3 (missing '$2' in: $1)"; }
 hasnt() { grep -qF -- "$2" <<<"$1" && bad "$3 (unexpected '$2' in: $1)" || ok "$3"; }
 
-W="$(mktemp -d)"
+W="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$W"' EXIT
 R="$W/repo"; mkdir -p "$R/tests/lib" "$R/bin" "$R/lib/x"; cd "$R"
 git init -q -b main . && git config user.email t@t && git config user.name t

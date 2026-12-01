@@ -58,6 +58,10 @@ ORCHESTRATE_SH="${ORCHESTRATE_SH:-$RUN_DIR/../queue/orchestrate.sh}"
 
 usage() { sed -n '2,60p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
+# The ROADMAP box and id grammar is declared once, in lib/mega/box.tsv.
+# shellcheck source=../mega/box.sh
+. "$RUN_DIR/../mega/box.sh" || exit 1
+
 # _repo_root_for <path-to-backlog-md> -- git top-level containing the file, else
 # the board's parent when it is a _meta/ dir, else the board's own dir.
 _repo_root_for() {
@@ -83,8 +87,11 @@ _title_slug() {
 # then the _meta/megagoals default.
 _megagoal_root() {
   local repo="$1" hint root
-  if [ -f "$repo/CLAUDE.md" ]; then
-    hint="$(grep -E '^megagoal_root:[[:space:]]*' "$repo/CLAUDE.md" | head -1 \
+  # The hint lives in CLAUDE.md, or in AGENTS.md for a repo that keeps no CLAUDE.md (adopt.agents_only).
+  local hintfile=""
+  if [ -f "$repo/CLAUDE.md" ]; then hintfile="$repo/CLAUDE.md"; elif [ -f "$repo/AGENTS.md" ]; then hintfile="$repo/AGENTS.md"; fi
+  if [ -n "$hintfile" ]; then
+    hint="$(grep -E '^megagoal_root:[[:space:]]*' "$hintfile" | head -1 \
       | sed -E 's/^megagoal_root:[[:space:]]*//; s/[[:space:]]+$//')"
     if [ -n "$hint" ]; then
       case "$hint" in /*) printf '%s\n' "$hint" ;; *) printf '%s/%s\n' "$repo" "$hint" ;; esac
@@ -187,7 +194,7 @@ main() {
 
 ## Sub-goals
 
-- [ ] SG-01 $sg_title , auto
+- $(box_token open) SG-01 $sg_title , auto
 EOF
   _write_once "$dir/POINTER_PROMPT.md" <<EOF
 Objective: $item

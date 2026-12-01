@@ -24,6 +24,7 @@ Source: this spec's ## Solution (or the brief's), + the developer's UI intent
 - Tone: [pick an extreme: minimal | maximalist | brutalist | editorial | retro-futuristic | ...]
 - Constraints: [framework, performance, accessibility, existing design system]
 - Differentiation: [the one unforgettable thing]
+- References: [ref-library cards this brief draws on, from `ref-library find <words>`, the operator's reference-library CLI when it is on PATH; copy each card's Technique numbers into the motion spec]
 - Exclude: [named patterns the generator must not use, e.g. "no off-white background, no pill buttons, no italic accent words in headings"; specific names, never "avoid a generic look"]
 - Persona (optional): [operator-supplied critique archetype, seeded from `$ARGUMENTS` `persona:`; blank if none. Threaded to `/kit:visual-team` in Step 3 as its 6th lens]
 
@@ -119,9 +120,10 @@ the ACCEPTED fixes (the per-round approval Phase B already has) -> re-render -> 
   unresolved CRITICAL has zero NEW but an OPEN >=HIGH, so it does NOT quiesce (the falsely-calm
   trap). Severity floor is `>=HIGH` (the kit has no MAJOR); MEDIUM/LOW findings DEFER, they do not
   block.
+- **Resume:** at loop start, and after any context loss, run `bash lib/loop/ql-verdict.sh resume <spec> --section '## UI design rounds'` and continue from the printed `round=`. Never count rounds in context.
 - **Round cap: 3** (test-plan-review-team parity). The plain REVISE loop above keeps its cap of 2
   (kit:fix-agent parity); the divergence is deliberate.
-- **Audit markers:** each round emits `[[QL-VERDICT round=N clean=BOOL findings=K]]` (clean = zero
+- **Audit markers:** each round APPENDS one line to a `## UI design rounds` section in the same spec (create it once; never rewrite it, because `visual-team` rewrites `## Visual critique` every round and would erase markers kept there). Each line is `[[QL-VERDICT round=N clean=BOOL findings=K]]` (clean = zero
   NEW >=HIGH and no OPEN >=HIGH); the loop lead carries a cross-round dedup ledger IN-SESSION and
   tags each finding `[resolved in round N | OPEN]`.
 - **Deferred findings:** sub-floor (<HIGH) findings + anything still OPEN at the cap land in a
@@ -144,7 +146,7 @@ Close the timing bracket: `bash lib/gate/gate-ledger.sh outcome <rid> "UI design
 ## Notes
 - Opt-in, report-only; never hard-gates `/kit:spec` or any build. The maintainer decides whether to proceed.
 - Under bypassPermissions the per-iteration `AskUserQuestion` approvals auto-resolve; the loop still terminates structurally (SOLID / RECONSIDER / max-2 cap). It delivers its full value in non-bypass mode.
-- Downstream-facing: the kit (no UI) cannot dogfood this lane; the carve-out is recorded in `docs/PHILOSOPHY.md` + `commands/kit-health.md`.
+- Downstream-facing: the kit (no UI) cannot dogfood this lane; the carve-out is recorded in `docs/reference/PHILOSOPHY.md` + `commands/kit-health.md`.
 
 ## Source
-The loop around two stations the kit already has: critique = `commands/visual-team.md`, generation = the external `frontend-design` skill (Anthropic, not vendored). Brief shape: harness `design.md` UI/Platform Impact enriched per the 2026-05-21 deep scan (`docs/research/2026-05-21-ui-design-loop-deep-scan.md`): the aesthetic-direction preamble from `frontend-design`'s own input; token ladder, states matrix, a11y bars, voice from `nextlevelbuilder/ui-ux-pro-max-skill`; the brief schema, injection-wrap, and accumulated-feedback loop shapes from `garrytan/gstack` `design/src/{brief,iterate}.ts`; named-viewport critique from the design-review/Playwright loop.
+The loop around two stations the kit already has: critique = `commands/visual-team.md`, generation = the external `frontend-design` skill (Anthropic, not vendored). Brief shape: harness `design.md` UI/Platform Impact enriched per the 2026-05-21 deep scan (`history/2026-10-27:docs/research/2026-05-21-ui-design-loop-deep-scan.md`): the aesthetic-direction preamble from `frontend-design`'s own input; token ladder, states matrix, a11y bars, voice from `nextlevelbuilder/ui-ux-pro-max-skill`; the brief schema, injection-wrap, and accumulated-feedback loop shapes from `garrytan/gstack` `design/src/{brief,iterate}.ts`; named-viewport critique from the design-review/Playwright loop.

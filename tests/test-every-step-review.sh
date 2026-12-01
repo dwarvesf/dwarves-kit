@@ -8,6 +8,8 @@
 # Run: bash tests/test-every-step-review.sh   (exit 0 = all AC green)
 
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WF="$KIT_DIR/docs/WORKFLOW.md"  # bulk lives in docs/ (SPEC-185); root WORKFLOW.md is a thin stub
 GL="$KIT_DIR/lib/gate/gate-ledger.sh"
@@ -30,7 +32,7 @@ assert "AC1: full lane's required set includes spec+review+ship (no review phase
 
 # --- AC2 [NEGATIVE CONTROL]: ship-gate (gate-ledger check) BLOCKS a missing required review ---
 # Real exercise of the enforcement path in an isolated ledger dir.
-TMPLOG="$(mktemp -d "${TMPDIR:-/tmp}/every-step.XXXXXX")"
+TMPLOG="$(mktemp -d "${TMPDIR:-/tmp}/every-step.XXXXXX")" || exit 1
 export DWARVES_KIT_LOG_DIR="$TMPLOG"
 RID="everystep-negctl"
 # record ALL required full gates EXCEPT 'review'

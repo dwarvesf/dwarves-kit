@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """bench viewer: self-contained web diagram player for workflow-run event streams.
 
-The web twin of tui.py, same JSONL event protocol, rendered as a flow diagram:
+The web twin of forge-tui, same JSONL event protocol (events.py), rendered as a flow diagram:
 stages are nodes, the pointer advances as the run plays, hover shows a tooltip,
 click pins a detail panel (items, fingerprints, cost). Controls: scenario
 picker, play/pause, speed, scrub.
@@ -169,7 +169,7 @@ color-mix(in srgb,var(--passbg) 55%,var(--card))}
 color-mix(in srgb,var(--failbg) 55%,var(--card))}
 .node.retry,.node.override{border-color:var(--warn)}
 .node.skip{border-style:dashed;opacity:.6}
-.node.missed{border-style:dashed;border-color:var(--fail);opacity:.75}
+.node.missed,.node.unknown{border-style:dashed;border-color:var(--fail);opacity:.75}
 .node.pinned{outline:2px dashed var(--accent);outline-offset:3px}
 .edge{display:flex;align-items:center;padding:0 .35rem;color:var(--muted)}
 .badge{display:inline-block;border-radius:99px;border:1px solid var(--warn);
@@ -212,7 +212,7 @@ summary appears when the run finishes.</span></div>
 <div id="tip"></div>
 <script>
 const SCENARIOS = __DATA__;
-const GLYPH = {pending:"○",running:"◉",pass:"✓",fail:"✗",error:"!",retry:"↻",skip:"⊘",override:"⚑",missed:"◌"};
+const GLYPH = {pending:"○",running:"◉",pass:"✓",fail:"✗",error:"!",retry:"↻",skip:"⊘",override:"⚑",missed:"◌",unknown:"?"};
 let events=[], cum=[], total=0, t=0, playing=true, pinned=null, timer=null;
 
 function loadScenario(name){
@@ -369,7 +369,7 @@ def main():
     b.add_argument("--events", nargs="*", default=[], metavar="NAME=PATH",
                    help="embed recorded event files; default: built-in demo scenarios")
     b.add_argument("--ledger", nargs="*", default=[], metavar="NAME=RID_OR_PATH",
-                   help="embed REAL kit run ledgers (adapted via tui.ledger_to_events)")
+                   help="embed REAL kit run ledgers (adapted via events.ledger_to_events)")
     b.add_argument("--out", default="viewer.html")
     b.set_defaults(fn=lambda a: build(a.events, a.out, a.ledger))
     a = ap.parse_args()

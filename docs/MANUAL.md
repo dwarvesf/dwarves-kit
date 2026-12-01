@@ -1,11 +1,11 @@
 # MANUAL
 
-Operator reference for dwarves-kit: every command, hook, and agent, plus how to drive the kit from natural language and how to recover when it misbehaves. For the WHY behind any choice, see `docs/PHILOSOPHY.md`. For component fit and the SDLC state machine, see `docs/architecture.md`. For the end-to-end workflow contract (phases, risk-tier lanes, gates, flow/loop diagrams), see `WORKFLOW.md`.
+Operator reference for devkit: every command and agent, a pointer to the hook inventory (`docs/reference/hooks.md`), plus how to drive the kit from natural language and how to recover when it misbehaves. For the WHY behind any choice, see `docs/reference/PHILOSOPHY.md`. For component fit and the SDLC state machine, see `docs/reference/architecture.md`. For the end-to-end workflow contract (phases, risk-tier lanes, gates, flow/loop diagrams), see `WORKFLOW.md`. The install layers, the lifecycle, the five stages, the skills roster, the directory layout and the test and CI notes are reference pages; the last section lists them.
 
 Same loop, told as a story: an interview turns your ask into a blueprint, a crew builds it, a
 logbook records the run, an inspector stamps every doorway, and a debrief writes up the lesson
 for next time. The story names are prose only; every command and file below keeps its real
-name. Full tour: `/kit:onboard`. Story-name lookup: `docs/glossary.md`.
+name. Full tour: `/kit:onboard`. Story-name lookup: `docs/reference/glossary.md`.
 
 ## Conventions
 
@@ -32,7 +32,8 @@ You do not memorize commands. Say what you want; the kit reads your intent, runs
 | "run the full lane, your call" | the lane, autonomously | anti-rationalization (in a /goal loop) | hard stops + push/PR |
 | "fix this bug / it regressed" | `/kit:debug` (bug lane) | guess-fix guard | root cause + fix verified (`debug.confirm_fix` gates the human step, default off) |
 | "review this" / "ship it" | `/kit:review[-team]` / `/kit:ship` | ship gate, push-to-main | DO-NOT-SHIP verdict; the push/PR |
-| "can a cold consumer succeed with this artifact alone" (onboarding docs, a runbook, a spec, an API surface) / "test our onboarding" | `/kit:gauntlet` | clean-room probe rounds, artifact revisions between rounds; onboarding is the reference preset | SOLID / REVISE / RECONSIDER (guide: `docs/guides/gauntlet.md`, tutorial: `docs/guides/gauntlet-tutorial.md`) |
+| "can a cold consumer succeed with this artifact alone" (onboarding docs, a runbook, a spec, an API surface) / "test our onboarding" | `/kit:gauntlet` | clean-room probe rounds, artifact revisions between rounds; onboarding is the reference preset | SOLID / REVISE / RECONSIDER (guide: `docs/guides/gauntlet.md`) |
+| "check the state values a repo stores against its own registry" / pre-commit state-drift guard | `bin/board state-check --all [--strict]` \| `--staged` \| `--fix` (`--repo-root DIR`, `--states-file PATH`) | read-only for `--all` and `--staged`; `--fix` rewrites only the leading status token of a drifted projection row | per-machine counts, `undeclared`/`drift` lines and a `summary:` line; `--staged` prints a BLOCKED banner on stderr, exit 1 (0 clean or allowed via `ALLOW_STATE_CHANGE`, 2 internal error) |
 | "who is working on what / who is stuck" | `bin/board work` (`--json` for the schema-1 form, `--idle-min N` for the PARKED threshold) | read-only join of board rows, mega sub-goals, git branches and worktrees, `orca worktree ps` and the run ledger; writes nothing | one table: item, worktree, agent state (working, idle, unknown), rung reached (none, validated, built, reviewed, shipped), lane, flags such as PARKED and DONE-UNSEEN. A worktree Orca does not list falls back to file activity and is marked `(files)`; with Orca itself missing the state reads unknown, never idle |
 | "is the ceremony paying for itself" | `bin/stats ceremony` (`--from`, `--to`, `--since-sha` bound the window; `--json`) | read-only lens over the gate records, git and subagent transcripts | gate records and subagent dispatches per run and per week next to lines shipped, PRs merged and problems caught; the share is of gate records, never tokens or time, and an unrecorded value prints `?` |
 | "is the gauntlet surface converging / what does a probe round cost" | `bash lib/gauntlet/stats.sh` (`--write` for a dated snapshot) | read-only projection over `docs/verification/gauntlet/` run records | one table: findings trajectory, rounds-to-clean, probe tokens/cost, probe-model deltas |
@@ -41,17 +42,17 @@ For the full playbook (every scenario, the autonomy dial, the freeform front doo
 
 ## Command reference (the kit invokes these from your intent; you rarely type them)
 
-Index by loop stage (formerly "leg", ADR-0034; the README's "The five stages" section tells the full story). Front-door and meta commands sit outside the stages on purpose:
+Index by loop stage (formerly "leg"; [`reference/workflow-paths.md`](reference/workflow-paths.md#the-five-stages) "The five stages" tells the full story). Front-door and meta commands sit outside the stages on purpose:
 
 | Stage | Commands |
 |---|---|
 | (front door) | `/kit:start`, `/kit:onboard`, `/kit:adopt` |
-| Shape | `/kit:wayfind`, `/kit:grill`, `/kit:think`, `/kit:design`, `/kit:prototype`, `/kit:devs-team`, `/kit:visual-team`, `/kit:ui-design`, `/kit:assign`, `/kit:spec`, `/kit:spec-validate`, `/kit:test-plan` |
+| Shape | `/kit:wayfind`, `/kit:grill`, `/kit:think`, `/kit:design`, `/kit:prototype`, `/kit:devs-team`, `/kit:visual-team`, `/kit:ui-design`, `/kit:assign`, `/kit:spec`, `/kit:spec-validate`, `/kit:test-plan`, `/kit:feature-map` |
 | Build | `/kit:execute`, `/kit:next`, `/kit:dispatch`, `/kit:mega`, `/kit:debug` |
 | Watch | `/kit:explain`, `/kit:pitch` (render the record outward; the read plane itself is the `stats` skill + `session` CLI, not a command) |
-| Check | `/kit:review`, `/kit:review-team`, `/kit:test-plan-review-team`, `/kit:test-write`, `/kit:verify`, `/kit:quiz-gate`, `/kit:ship` |
-| Learn | `/kit:retro`, `/kit:docs`, `/kit:absorb` |
-| (meta) | `/kit:kit-health`, `/kit:draft-agent` |
+| Check | `/kit:review`, `/kit:review-team`, `/kit:test-plan-review-team`, `/kit:test-write`, `/kit:verify`, `/kit:quiz-gate`, `/kit:battery`, `/kit:ship`, `/kit:greenlight` |
+| Reflect | `/kit:wrap`, `/kit:retro`, `/kit:docs`, `/kit:absorb` |
+| (meta) | `/kit:kit-health`, `/kit:draft-agent`, `/kit:gauntlet` |
 
 ### `/kit:start`
 
@@ -73,23 +74,39 @@ Index by loop stage (formerly "leg", ADR-0034; the README's "The five stages" se
 **Reads:** install mode via `lib/onboard-detect.sh` (plugin / bash / both / none); adoption state via `lib/adopt.sh --check`; the module roster + consumer knobs via `bin/config list|explain` (the SPEC-198 registry, never a hardcoded list)
 **Writes:** nothing of its own -- it only ever drives `lib/adopt.sh` (to inject the contract and/or seed `<repo>/.kit.toml` with your module choices), and every such write is previewed (`--dry-run` or a shown plan) and confirmed first; a decline is a strict no-op
 **When to invoke:** the first ten minutes on a new machine or a repo you have not adopted yet. It ties together the four things that have to line up before the loop works: which install mode is live, whether this repo is adopted, which modules are on, and which env knobs make them non-inert.
-**What it does, in order:** (A) detect the install mode and explain it in one line each -- for `both` it discloses the double-hooks hazard and points at the one-path fix but never mutates settings; for `none` it prints the two install paths and stops. (B) offer `/kit:adopt` for the current repo (preview then confirm; an already-adopted repo is reported healthy and nothing is written). (C) pick modules -- the list is generated from the registry, and the choice is written by driving `lib/adopt.sh --with` (this is how the plugin path, which has no `install.sh --with`, still gets per-repo module selection). (D) for the chosen modules only, surface the consumer knobs that make them non-inert -- a `.kit.toml`-keyed knob is offered as a previewed write, an env-only knob (e.g. `PROSE_RAG_INJECT`, `MONEY_GATE_REPOS`) yields printed `export` guidance. (E) on the plugin path, disclose the gaps honestly (no statusLine HUD, a frozen SHA vs `git pull`, the `KIT_FORCE_FULL` escape and its hazard). (F) on the bash path, INSTALL-STAMP staleness is ONE printed line + a `/kit:kit-health` pointer, never an upgrade flow. (G) end with two ideas (the lane, proof of done) and a one-line menu of opt-in commands, then `/kit:start` as the next step; the five-stage story is offered only to a newer user or on request.
+**What it does, in order:** (A) detect the install mode and explain it in one line each -- for `both` it discloses the double-hooks hazard and points at the one-path fix but never mutates settings; for `none` it prints the two install paths and stops. (B) offer `/kit:adopt` for the current repo (preview then confirm; an already-adopted repo is reported healthy and nothing is written). (C) pick modules -- the list comes from `lib/config/modules.tsv`, the one module table `install.sh` and `lib/adopt.sh` both read, and the choice is written by driving `lib/adopt.sh --with` (this is how the plugin path, which has no `install.sh --with`, still gets per-repo module selection). (D) for the chosen modules only, surface the consumer knobs that make them non-inert -- a `.kit.toml`-keyed knob is offered as a previewed write, an env-only knob (e.g. `PROSE_RAG_INJECT`, `MONEY_GATE_REPOS`) yields printed `export` guidance. (E) on the plugin path, disclose the gaps honestly (no statusLine HUD, a frozen SHA vs `git pull`, the `--force-both` escape, older spelling `KIT_FORCE_FULL=1`, and its hazard). (F) on the bash path, INSTALL-STAMP staleness is ONE printed line + a `/kit:kit-health` pointer, never an upgrade flow. (G) end with two ideas (the lane, proof of done) and a one-line menu of opt-in commands, then `/kit:start` as the next step; the five-stage story is offered only to a newer user or on request.
 **Fence (ADR-0034 decision 4):** onboard ORCHESTRATES; it calls start + adopt + config and reimplements none of them. It never changes `install.sh`, `adopt.sh`, or `bin/config`.
 **Common gotcha:** it is not an upgrade wizard. If the kit is already installed and this repo is already adopted, onboard is a read-only health tour that writes nothing; to change modules later you hand-edit `<repo>/.kit.toml [modules]` and re-run `/kit:adopt --refresh`.
+
+### `/kit:adopt`
+
+**Phase:** front door (retrofit the operate-contract onto a repo)
+**Reads:** the target dir (default: the repo root), its existing `AGENTS.md` / `CLAUDE.md` / `.kit.toml`, and `lib/config/modules.tsv` for the module list
+**Writes:** a small `AGENTS.md` pointer, a `CLAUDE.md` loader, a `WORKFLOW.md` pointer, `docs/verification/README.md` (the proof marker that makes the ship-gate engage), a fresh `.kit.toml`, and the project's `<repo>/.claude/settings.json` hook entries for the enabled modules (skipped when the plugin is installed)
+**When to invoke:** the first time in a repo, or after editing `[modules]` in `.kit.toml` (`--refresh` re-wires). `--check` is status only. `--with a,b,c` seeds those modules in a FRESH `.kit.toml`. `--single-source` keeps one agent guide instead of a CLAUDE.md/AGENTS.md pair. Several repos at once: `bin/wrap adopt <repo>...`.
+**Common gotcha:** idempotent and non-destructive. A repo's own `AGENTS.md`, `CLAUDE.md`, or `.kit.toml` is never overwritten, and `--with` on an existing `.kit.toml` is a no-op. It installs pointers, never a copy of `lib/` or the full WORKFLOW. Detail: `commands/adopt.md`.
+
+### `/kit:grill`
+
+**Phase:** intake (between type classification and the phase-0 `Done=` line)
+**Reads:** the repo's code, glossary, ADRs, and existing specs (to orient before asking); the task's key nouns and target paths for the unknown-density precheck
+**Writes:** each answer where it lives, as it resolves: the glossary (`CONTEXT.md`), `<repo>/docs/QUALITY.md` for quality requirements, a sparse ADR for a hard-to-reverse trade-off, and the Q&A digest in the goal draft's or spec brief's Context. Records `grill ran` or `grill skipped` in the gate ledger.
+**When to invoke:** before work on any non-tiny task whose territory is unfamiliar. A precheck fires the interview when 2 of 3 novelty signals fire (territory, domain, declared), or on declared novelty alone; otherwise it auto-skips with `reason=home-turf`, `density-low`, or `operator-wave`.
+**Common gotcha:** one question at a time, each with a recommended answer. The tiny lane is exempt. A skip with no `reason=` token is refused by the ledger (exit 64). Altitudes: grill = what is this, `/kit:think` = should we build it, `/kit:design` = how. Detail: `commands/grill.md`.
 
 ### `/kit:think`
 
 **Phase:** challenge an idea before writing a spec
 **Reads:** the idea from chat
-**Writes:** `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`) only if the verdict is BUILD
+**Writes:** `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `DECISION-BRIEF.md` in `docs/briefs/`) only if the verdict is BUILD
 **When to invoke:** before any non-trivial feature. Costs ~5 minutes.
 **Common gotcha:** the 6 forcing questions are confrontational by design. If you accept them too easily, the brief is weak.
 
 ### `/kit:design`
 
 **Phase:** opt-in interactive solution-design beat (between Think and Spec)
-**Reads:** `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`) (if present), the codebase
-**Writes:** appends a `## Solution` section to `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`) (never clobbers the brief's product framing); when the design is design-bearing, also appends a `## Design` section (diagram + ADR link(s), ADR-0031 §1 / SPEC-122) that `/kit:spec` folds into the spec
+**Reads:** `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `DECISION-BRIEF.md` in `docs/briefs/`) (if present), the codebase
+**Writes:** appends a `## Solution` section to `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `DECISION-BRIEF.md` in `docs/briefs/`) (never clobbers the brief's product framing); when the design is design-bearing, also appends a `## Design` section (diagram + ADR link(s), ADR-0031 §1 / SPEC-122) that `/kit:spec` folds into the spec
 **When to invoke:** when you want to shape the solution with the agent (2-3 approaches, one question at a time, approve per section) before `/kit:spec`. Opt-in; skip it and `/kit:spec` works as before.
 **Common gotcha:** under bypassPermissions the per-section `AskUserQuestion` prompts may auto-resolve, hollowing the feedback. Use it interactively. It does not execute and is not a gate. Realizes SPEC-008 Part C; forked from `superpowers:brainstorming`.
 
@@ -111,7 +128,7 @@ Index by loop stage (formerly "leg", ADR-0034; the README's "The five stages" se
 
 ### `/kit:devs-team`
 
-Opt-in design-critique lane between `/kit:design` and `/kit:spec`. Dispatches 5 engineering lenses (simplicity, performance, boundaries, data-model, operability) in parallel against the `## Solution`, read spec-first (the active spec if one exists, else the pre-spec `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`)), merges findings, and appends a report-only `## Design critique` (SOLID / REVISE / RECONSIDER) to that same doc. Never blocks `/kit:spec`. The design analogue of `/kit:review-team`. Placement is spec-first per SPEC-023.
+Opt-in design-critique lane between `/kit:design` and `/kit:spec`. Dispatches 5 engineering lenses (simplicity, performance, boundaries, data-model, operability) in parallel against the `## Solution`, read spec-first (the active spec if one exists, else the pre-spec `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `DECISION-BRIEF.md` in `docs/briefs/`)), merges findings, and appends a report-only `## Design critique` (SOLID / REVISE / RECONSIDER) to that same doc. Never blocks `/kit:spec`. The design analogue of `/kit:review-team`. Placement is spec-first per SPEC-023.
 
 ### `/kit:visual-team`
 
@@ -125,17 +142,33 @@ Opt-in downstream UI-design loop (downstream-facing; the kit has no UI, so it ca
 
 Opt-in lane between `/kit:spec-validate` and `/kit:execute`. Reads the active spec's acceptance criteria and writes a `## Test plan` coverage matrix (with a `proof` column naming the command/artifact per case) into the active spec, across happy-path / boundary / failure-injection / security / regression. `/kit:execute` reads that section as its coverage target and uses each case's `proof` as the per-step verify. A coverage target, not exhaustive; not a roundtable. Next comes `/kit:test-plan-review-team --light` (Coverage and Oracle lenses, one pass), or the full team when the spec's `Depth:` names a blind-spot.
 
+### `/kit:test-plan-review-team`
+
+**Phase:** spec-time critique of the test plan
+**Reads:** the active spec's `## Test plan`, its acceptance criteria, and any named failure modes
+**Writes:** a `## Test plan critique` section in the same spec (replaces an existing one), and a revised `## Test plan` when the revise loop runs
+**When to invoke:** after `/kit:test-plan`, before `/kit:execute`. `--light` is the cheap two-lens pass (coverage, oracle falsifiability) every plan gets; the full 6-lens run is for a spec whose `Depth:` line names a `blind-spot`.
+**Common gotcha:** report-only, it never blocks `/kit:execute`. The revise loop is bounded (3 rounds, a distinct reviser, findings must fall by severity). With no `## Test plan` it tells you to run `/kit:test-plan` first and stops. Detail: `commands/test-plan-review-team.md`.
+
 ### `/kit:test-write`
 
 Materializes a reviewed test plan into real test code, after `/kit:test-plan-review-team` records a SOLID `## Test plan critique`. Dispatches the `test-writer` agent per matrix row, in the repo's existing test framework and conventions. Refuses to run on a missing, stale, or non-SOLID critique. Done means every row is covered or reported skipped, and the written tests execute; making assertions pass is `fix-agent`'s job in the build, not this command's.
+
+### `/kit:feature-map`
+
+**Phase:** shape (inventory of an existing project)
+**Reads:** the project locations you name (one repo or several, each tagged), plus any named surface with no readable source (a Discord channel, a Notion automation), documented by reference
+**Writes:** one spec per module (default `docs/specs/<module>.md`) and a top-level checklist (default `<repo>/docs/CHECKLIST.md`), both source-cited with `file:line`
+**When to invoke:** you need to know what a codebase does, or you need a source of truth for a port or migration. It dispatches `kit:research-features` per module in parallel, then asks you to approve the scope.
+**Common gotcha:** a named port target gets a Parity contract; a plain inventory gets a Behavior contract. Re-running refreshes: unchanged rows keep their status, drifted rows become `NEEDS REVIEW`, and a signed-off spec is never silently overwritten. It audits a target project, never this kit (that is `kit:topology-drift`). Detail: `commands/feature-map.md`.
 
 ### `/kit:assign`
 
 **Phase:** orchestrate (backlog item -> goal draft -> lane)
 **Reads:** `$ARGUMENTS` = either an `ID-NNN` (today's path) OR **freeform intent** (anything not matching `^ID-[0-9]+$`, e.g. "apply SDD to X"); `_meta/BACKLOG.md` Active queue, the item's Lane column, `AGENTS.md` zones (the projection source for the six-section goal) + the active spec's `## Verification` / `## After state`. Freeform delegates the crystallize interview to `/kit:think`.
-**Writes:** `.claude/goals/<slug>.md` (the SPEC-005 draft contract; never `.claude/last-goal.md`), a six-section operating directive (Context-to-read / Constraints / Operating rules / Validation loop / Done-when / Pause-if). On the **freeform path** it first writes a new sanitized `_meta/BACKLOG.md` row with a freshly allocated ID (row-before-draft, approve-before-allocate).
+**Writes:** `.claude/goals/<slug>.md` (the SPEC-005 draft contract; never `<repo>/.claude/last-goal.md`), a six-section operating directive (Context-to-read / Constraints / Operating rules / Validation loop / Done-when / Pause-if). On the **freeform path** it first writes a new sanitized `_meta/BACKLOG.md` row with a freshly allocated ID (row-before-draft, approve-before-allocate).
 **When to invoke:** you picked an `ID-NNN` from "what's left?", OR you have a freeform feature idea / vague brief with no ID yet, and want it scoped into a goal and routed into the right lane.
-**Suggestion and diff floor:** the classifier defaults to `normal` and never returns `full` from words; a trigger match prints one `LANE-SUGGEST: full (<flags>)` line (recorded in the run ledger with `--rid`). At push, `hooks/ship-gate.sh` runs `bash lib/classify/lane-classify.sh floor <root> <base>`: a diff that touches a migration, auth, secret, CI workflow, `.kit.toml`, or an added data-loss line must carry the full lane's gates whatever the spec's `Lane:` says. Lane phases are data in `kit.toml` `[lane.<name>]`; `docs/WORKFLOW.md` shows them. A `start --amend` line in the run ledger overrides the spec's `Lane:` at push (last amend wins, up or down); the diff floor above still applies.
+**Suggestion and diff floor:** the classifier defaults to `normal` and never returns `full` from words; a trigger match prints one `LANE-SUGGEST: full (<flags>)` line (recorded in the run ledger with `--rid`). At push, `hooks/ship-gate.sh` runs `bash lib/classify/lane-classify.sh floor <root> <base>`: a diff that touches a migration, auth, secret, CI workflow, `.kit.toml`, or an added data-loss line must carry the full lane's gates whatever the spec's `Lane:` says. One exception, at the ship-gate only: a test file that loops over the canonical SQL injection literal (`for x in "x'; <drop> table t;--"`) as rejection input does not count as a data-loss line; the push prints a `data-loss skip` advisory for each one (SPEC-412). A new `.github/workflows/<name>.yml` whose whole text is a small plain check workflow (a closed line grammar: block-style `on:` over push, pull_request and workflow_dispatch, `permissions: contents: read`, `run:` steps, `actions/checkout` and `actions/setup-*` pins) is sized down by its diff when nothing else under `.github/` changes and no name collides with a workflow at the merge base, the config revision or the `origin/<default>` tip: it owes its proof and no phase ledger. Each sized path prints an `[advisory]` and logs `SIZED | floor |`. The rule sizes that and nothing else; a refusal costs one phase ledger. Lane phases are data in `kit.toml` `[lane.<name>]`; `docs/WORKFLOW.md` shows them. A `start --amend` line in the run ledger overrides the spec's `Lane:` at push (last amend wins, up or down); the diff floor above still applies.
 
 **Floor check (advisory):** after the lane is chosen, it runs `bash lib/classify/lane-classify.sh check <chosen> "<title>"`. A `LANE-DOWNGRADE` warning means the task text matches a heavier lane than you chose: size up, or narrow the scope and say why. It warns + logs to `completeness.log` (reviewed at `/kit:ship`); it never blocks ("Detect, don't dictate"). This is the guard for the classify-then-route gap: the classifier suggested a lane, but nothing caught an under-sized choice until now.
 **Common gotcha:** it is a mutator-dispatcher: it sets up the goal and hands off, it does NOT execute. The freeform path **delegates** the interview to `/kit:think` (it does not embed one). It detects the goal-loop activator (built-in `/goal`, `ralph-loop`, or `goal-craft`) and degrades to a plain draft file if none is installed. Idempotent per id (and per slug for freeform). Source: SPEC-006 + ADR-0011; freeform front door SPEC-026; floor check SPEC-053.
@@ -146,7 +179,7 @@ Materializes a reviewed test plan into real test code, after `/kit:test-plan-rev
 **Reads:** `$ARGUMENTS` = the specs to fire (or detects `Status: VALIDATED` specs with a `## Touches` section); each spec's `## Touches` directory-prefix globs; the lead-owned hands-off shared-surface list (from WORKFLOW.md, via `lib/gate/dispatch-gate.sh`).
 **Writes:** nothing in the main checkout itself. Each dispatched worker writes its own `goal/<slug>` branch in an isolated worktree; the lead integrates the hands-off surfaces once via `/kit:ship`.
 **When to invoke:** you have 2+ INDEPENDENT validated specs and want to fire them, tab away, and collect finished branches. The disjointness gate (`lib/gate/dispatch-gate.sh`) decides which run in parallel vs serialize; the drift guard checks each worker stayed in its globs.
-**Common gotcha:** cross-goal ONLY (it never parallelizes one spec's tasks; that is `/kit:execute`, still sequential). It NEVER auto-merges (the human merges at `/kit:ship`) and is NOT a DAG: dependent/sequenced sub-goals are `/kit:mega` territory, a real ordering graph is GSD v2. A spec without `## Touches` is rejected by the gate, not assumed-empty. Runs under bypassPermissions for tab-away. Source: SPEC-032; ADR-0019 (boundary), ADR-0020 (primitive), SPEC-031 (convergence).
+**Common gotcha:** cross-goal ONLY (it never parallelizes one spec's tasks; that is `/kit:execute`, still sequential). It NEVER auto-merges (the human merges at `/kit:ship`) and is NOT a DAG: dependent/sequenced sub-goals are `/kit:mega` territory (its orchestrator runs waves of dependency-independent sub-goals with disjoint `## Touches` concurrently, default `WAVE_CAP=2`); a full ordering-graph scheduler with crash recovery is GSD v2. A spec without `## Touches` is rejected by the gate, not assumed-empty. Runs under bypassPermissions for tab-away. Source: SPEC-032; ADR-0019 (boundary), ADR-0020 (primitive), SPEC-031 (convergence).
 
 ### `/kit:mega`
 
@@ -172,9 +205,9 @@ keeps the sessions from colliding. It is a `lib/` helper, not a slash command.
   the kit-level companion to the native agent view, which sees only one session's workers.
 - `bash lib/goal/goal-registry.sh log <slug> "..."` -- append to the goal's attempt log
   (`<slug>.attempts`), the running, human-legible "what it tried" trail.
-- `bash lib/goal/goal-registry.sh status <slug> <state>` / `release <slug>` -- update status /
-  drop the entry on completion. A stale `running` entry from a crashed session shows in
-  `list` and is cleared with `release` (no GC daemon, by design).
+- `bash lib/goal/goal-registry.sh release <slug>` -- drop the entry on completion. A stale
+  entry from a crashed session shows in `list` as `running` and is cleared with `release`
+  (no GC daemon, by design).
 
 **Common gotcha:** the slug is the bare spec/goal slug (no `goal/` prefix, no slashes).
 What stays L5 (Nimbalyst / GSD v2): coordination across machines, by 3+ live human
@@ -184,7 +217,7 @@ schedules, sequences, or merges. Source: SPEC-036; ADR-0022.
 ### `/kit:spec`
 
 **Phase:** generate the development spec
-**Reads:** `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`) (if present), the codebase via the 4 parallel research subagents when the `Depth:` line asks for repo research, or chat (greenfield)
+**Reads:** `docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `DECISION-BRIEF.md` in `docs/briefs/`) (if present), the codebase via the 4 parallel research subagents when the `Depth:` line asks for repo research, or chat (greenfield)
 **Writes:** `docs/specs/SPEC-NNN-<slug>.md` (Status: DRAFT), `docs/research/YYYY-MM-DD-<slug>-{stack,features,architecture,pitfalls}.md`
 **When to invoke:** after `/think`, or directly if the work is well-scoped already
 **Depth:** step 1 writes a `Depth:` line under `Lane:` (`standard`, `research (repo|outside: ...)`, `blind-spot (failure: ...)`). Research runs only when the line asks for it, so a `standard` brownfield spec sends zero research agents; `bash lib/spec/spec-depth.sh check <spec>` validates the line.
@@ -195,7 +228,7 @@ schedules, sequences, or merges. Source: SPEC-036; ADR-0022.
 
 **Phase:** adversarial review of the spec
 **Reads:** `docs/specs/SPEC-NNN-<slug>.md`
-**Writes:** the Spec Validation Report; on APPROVED, Status VALIDATED and `Validate ran`; on NEEDS REVISION, `Validate skipped "NEEDS REVISION: <criticals>"`; on a Reviewer 6 critical, `design-record skipped "critical: <finding>"`. Dispatched READ-ONLY, it writes nothing and the lead records.
+**Writes:** the Spec Validation Report; on APPROVED, Status VALIDATED and `Validate ran`; on NEEDS-REVISION, `Validate rejected "NEEDS-REVISION: <criticals>"`; on a Reviewer 6 critical, `design-record skipped "critical: <finding>"`. Dispatched READ-ONLY, it writes nothing and the lead records.
 **When to invoke:** rarely by hand. `/kit:spec` step 5 dispatches it in a fresh-context `general-purpose` subagent after `Spec ran` (Sonnet for Reviewers 1 to 5 and 7 on every lane, Reviewer 6 on Opus), and `/kit:execute`'s validation preflight dispatches it on a normal, full, or backfill spec whose rid has no passing validate line; a critical stops execute before task 1. Both run it on large specs only: a small spec (normal lane, `standard` or absent `Depth:`, at most 3 tasks; `bash lib/spec/spec.sh depth size <spec>`) records a Validate override and relies on the post-build review. `/kit:wrap` step 10 workers stop with `VALIDATE PENDING` and the lead validates. Never run it on a spec you wrote: a self-run pass is not validation.
 **Common gotcha:** 7 reviewers (security, failure-mode, assumption-destroyer, scope-critic, solution-design & extensibility, design-record, sustainability) run sequentially. Budget ~12-14 minutes. The 5th reviewer flags shallow or non-extensible designs and is calibrated against false positives + legacy specs. The 6th, Reviewer 6 (SPEC-122 / ADR-0031 §1), is the one BLOCKING check in the set: a design-bearing spec with an empty `## Design` block cannot flip to VALIDATED. The 7th (SPEC-314) is advisory: a spec that leaves a long-lived job, service, dependency, credential, or paid call behind must answer run cost, owner and liveness, dependency lifespan, retirement, and handover; a short-lived spec passes in one line.
 
@@ -221,7 +254,7 @@ schedules, sequences, or merges. Source: SPEC-036; ADR-0022.
 
 **Phase:** build (meta-tooling)
 **Reads:** a one-line role description (or a unit-of-work description) from `$ARGUMENTS`
-**Writes:** by default INSTALLS a new subagent, `agents/<name>.md` + the roster rows (MANUAL/architecture/README) + `~/.claude/agents/<name>.md` for runtime; `--draft` stops at a staged draft; `subgoal:` mode drafts a mega-goal sub-goal file (never installed)
+**Writes:** by default INSTALLS a new subagent, `agents/<name>.md` + the roster rows (MANUAL/architecture) + `~/.claude/agents/<name>.md` for runtime; `--draft` stops at a staged draft; `subgoal:` mode drafts a mega-goal sub-goal file (never installed)
 **Dispatches:** the `meta-agent` (drafts to staging; the command promotes/installs)
 **When to invoke:** when a task needs a specialist role no existing agent covers and you want it as a reusable, named kit agent. `/kit:execute` does not dispatch the meta-agent; it picks a builder with the `role-classify.sh agent-for` lookup (see below).
 **Common gotcha:** a freshly installed agent is dispatchable only NEXT session (Claude Code loads the agent registry at session start); the command prints the granted tools + an `rm` undo. Sharing an installed agent with the team still goes through a reviewed PR. Design: SPEC-089.
@@ -262,6 +295,14 @@ Related, **builder lookup** (inside `/kit:execute`): the spec text is classified
 **When to invoke:** after a manual edit post-build, on a branch built elsewhere, or for a read-only `/goal`-loop check, when you want the test levels re-run without a rebuild
 **Common gotcha:** it reports, it does not fix. On FAIL, run `/kit:next` or `/kit:execute` to repair. The integration base ref is the merge-base with the default branch (no build base ref exists outside `/execute`).
 
+### `/kit:battery`
+
+**Phase:** verify (the full independent right arm for a finished branch)
+**Reads:** a target (default: the cwd branch; or a worktree path, or `owner/repo#N`), the spec's `## Verification`, and the diff against the compare ref
+**Writes:** no code. Three legs run in parallel in fresh contexts: acceptance verify (re-executes the commands verbatim), code review (domain lenses on escalation), and the `kit:advisor` lens. Findings merge into one verdict (SHIP / FIX THEN SHIP / DO NOT SHIP), recorded in the gate ledger under the branch slug; the lead applies fixes.
+**When to invoke:** you ask for "the battery" or "overtest this", or a LARGE or hard-path change finishes. A Size gate (`lib/gate/battery-gate.sh`) prints `SKIP` below the changed-line floor (150 by default) unless the diff touches a hard path.
+**Common gotcha:** a SKIP is final unless you explicitly asked for the battery; a small change owes a proof of done instead. State a numeric baseline of known failures, or known debt reads as new failures. Never review inline in the session that wrote the code and call it the battery. Detail: `commands/battery.md`.
+
 ### `/kit:docs`
 
 **Phase:** doc sync
@@ -274,28 +315,44 @@ Related, **builder lookup** (inside `/kit:execute`): the spec text is classified
 
 **Phase:** understanding (the AFTER gate, ADR-0031 §2)
 **Reads:** a git ref (`$ARGUMENTS`: a commit / PR / spec), the ACTUAL diff via `lib/explain.sh`, plus recorded test results under `docs/verification/`
-**Writes:** a literate-diff explainer artifact under `docs/verification/explain-command/`, background -> goal + intuition -> a prose-ORDERED diff (reading order, not git alphabetical) -> a diagram
-**When to invoke:** after a significant change ships, when you want to UNDERSTAND it (stay a participant in the next loop) instead of click-to-merge a raw diff. Advisory, never blocks (engage / defer / wave).
+**Writes:** a literate-diff explainer artifact at `docs/verification/explain-command/<slug>-explainer.md`, background -> goal + intuition -> a prose-ORDERED diff (reading order, not git alphabetical) -> a diagram
+**When to invoke:** after a significant change ships, when you want to UNDERSTAND it (stay a participant in the next loop) instead of click-to-merge a raw diff. Advisory, never blocks (engage / defer / accept).
 **Composes:** `narrate-log` (the prose arc) + `svg-knowledge-diagram` (a richer figure); the kit does not reinvent pedagogy.
 **Common gotcha:** the explainer is grounded in the diff, NOT the agent's narrative, if the commit message or your recollection contradicts the code, the diff wins. The 5-question quiz built ON this artifact is a separate step (`deep-understand`); this command produces the material, not the quiz.
+
+### `/kit:pitch`
+
+**Phase:** understand (the outward twin of `/kit:explain`)
+**Reads:** for one `<rid>` (the branch slug): the spec, the proof-of-done, `docs/implementation-notes/<rid>.md`, and the gate ledger's grill and DEBT lines
+**Writes:** the 5-section doc (Outcome, Unknowns we accounted for, Evidence, Cost / not shipped, The ask) to stdout, or to `--out <file>` (for example `docs/verification/pitch-command/pitch-<rid>.md`); records `pitch ran` in the gate ledger
+**When to invoke:** after a gated run, when a teammate, client, or approver who was not in the room must decide whether to say yes.
+**Common gotcha:** it assembles, it does not write. Every claim traces to a file or ledger line, and a missing source is reported as missing, never invented. It never posts anywhere; sending the doc is your action. Engine: `lib/pitch.sh`. Detail: `commands/pitch.md`.
 
 ### `/kit:quiz-gate`
 
 **Phase:** understanding (the AFTER gate's speed regulator, ADR-0031 §2/§3)
 **Reads:** a git ref + `<rid>` (`$ARGUMENTS`), the ACTUAL diff + recorded tests via `lib/gate/quiz-gate.sh` (which reuses `lib/explain.sh`), and `lib/classify/significance-classify.sh`'s verdict for the change
-**Writes:** the human's engage/defer/wave choice to the debt ledger (`| DEBT | response=...` via `gate-ledger.sh debt-response`); on engage, dispatches the `deep-understand` mastery gate with 5 diff-grounded questions
-**When to invoke:** at the merge boundary of a `gate`/gated-final PR. It NUDGES only when the change is `tap` (significant AND understanding-worthy); a `wave` or `not-significant` change is never quizzed (anti-fatigue). Advisory, never must-pass, a waved change still merges.
+**Writes:** the human's engage/defer/accept choice to the debt ledger (`| DEBT | response=...` via `gate-ledger.sh debt-response`); on engage, dispatches the `deep-understand` mastery gate with 5 diff-grounded questions
+**When to invoke:** at the merge boundary of a `gate`/gated-final PR. It NUDGES only when the change is `tap` (significant AND understanding-worthy); a `log` or `not-significant` change is never quizzed (anti-fatigue). Advisory, never must-pass, an accepted change still merges.
 **Composes:** `deep-understand` (the AskUserQuestion mastery gate); the kit builds the questions and routes, it scores nothing.
 **Common gotcha:** the quiz questions come from the DIFF + recorded tests, NEVER the agent's narrative, a quiz on the agent's misconceptions is worse than none. `questions`/`route` take a git ref only, so a false story cannot leak in. This gates the human's ATTENTION, not the merge.
 
 ### `/kit:ship`
 
 **Phase:** review gate, version bump, changelog, commit, PR
-**Reads:** `docs/specs/SPEC-NNN-<slug>.md` (including its `## Review` verdict), `VERSION`, the resolved changelog file (`docs/CHANGELOG.md` if it exists, SPEC-185, else root `CHANGELOG.md`)
-**Writes:** bumped `VERSION`, a new entry in the resolved changelog file, git tag, PR via `gh`
+**Reads:** `docs/specs/SPEC-NNN-<slug>.md` (including its `## Review` verdict), `VERSION`, the resolved changelog file (a changelog under `docs/` if the repo keeps one, else root `CHANGELOG.md`)
+**Writes:** bumped `VERSION`, a new entry in the resolved changelog file, the spec's `Status:` header flipped to SHIPPED in the ship commit (`lib/spec/spec-status.sh`), git tag, PR via `gh`
 **When to invoke:** review is green and docs are synced
-**Common gotcha:** blocks if the spec's `## Review` verdict is DO NOT SHIP. Use `/review-team` and `responding-to-review` to triage before re-running ship.
+**Common gotcha:** the command stops, and `hooks/ship-gate.sh` refuses `git push` and `gh pr create` (`[gate] review_verdict`, on by default), while the last verdict in the spec's `## Review` section is DO NOT SHIP. Use `/review-team` and `responding-to-review` to triage, then re-run `/kit:review`: it replaces the section and clears the block.
 **Release-hygiene warn (Step 4a):** at the version step it warns (never blocks) on a phantom cut, `VERSION` naming a version with no matching git tag, with a heads-up when `[Unreleased]` is accumulating above it. Warn-only; tag `v<version>` or confirm intentional, then continue.
+
+### `/kit:greenlight`
+
+**Phase:** ship, after the push (CI-green lane)
+**Reads:** an open PR through `gh` (the PR number in `$ARGUMENTS`, or the PR for the current branch): its state and check rollup
+**Writes:** fix commits to the PR branch, only after a real failure is fixed through the `kit:fix-agent` shape and the project's tests pass locally. It opens no PR and posts no comments.
+**When to invoke:** a PR is open and its checks are red or pending.
+**Common gotcha:** opt-in and report-only; it never hard-gates ship or merge, and the human merges. It classifies each failure real vs flaky (uncertain means real), retries flaky checks 3 times per commit, and stops at 10 iterations. Ends in exactly one state: `done`, `stop_pr_closed`, `stop_exhausted_retries`, or `stop_error`. Bot-comment triage is not built. Detail: `commands/greenlight.md`.
 
 ### `/kit:retro`
 
@@ -308,10 +365,18 @@ Related, **builder lookup** (inside `/kit:execute`): the spec text is classified
 ### `/kit:absorb`
 
 **Phase:** maintainer connective tissue (external absorption audit)
-**Reads:** README Credits + the pinned seed list in `docs/ABSORPTION.md`; prior proposals under `docs/absorption/`
+**Reads:** [`reference/credits.md`](reference/credits.md) + the pinned seed list in `docs/absorption/README.md`; prior proposals under `docs/absorption/`
 **Writes:** a dated, proposal-only report under `docs/absorption/` (never a kit component; ends with a `git status` self-check)
 **When to invoke:** the monthly-ish absorption ritual, re-audit upstream sources for new/changed patterns worth adopting
-**Common gotcha:** maintainer-only and proposal-only, it never absorbs or adds a source to Credits itself (the human merge gate). Two lanes: Credits drift + a seed-rescan of the SPEC-014 set. QA/UI candidates needing binaries surface as "recommend external". Source: SPEC-004 + `docs/ABSORPTION.md`.
+**Common gotcha:** maintainer-only and proposal-only, it never absorbs or adds a source to Credits itself (the human merge gate). Two lanes: Credits drift + a seed-rescan of the SPEC-014 set. QA/UI candidates needing binaries surface as "recommend external". Source: SPEC-004 + `docs/absorption/README.md`.
+
+### `/kit:gauntlet`
+
+**Phase:** meta (probe-convergence loop over an artifact)
+**Reads:** four slots you confirm before round 1: the artifact under convergence (globs the reviser may touch), the outcome contract (probe card, checker, Tier 1 suite), the probe framing, and the clean-room recipe. `onboarding` is the reference preset.
+**Writes:** revisions to the artifact between rounds, and a persisted run record each round under `docs/verification/gauntlet/` (read back with `lib/gauntlet/stats.sh`)
+**When to invoke:** before an artifact faces cold consumers unaided (contributor docs, a runbook, a spec, an API surface), and after a major change to one.
+**Common gotcha:** the artifact evolves; the probe is fixed and disposable, a fresh clean-room agent each round. A bare invocation asks which preset and never assumes `onboarding` in a repo without its fixtures. The loop is bounded and halts honestly. A host artifact needs explicit confirmation before round 1 because teardown is destructive. Detail: `commands/gauntlet.md`.
 
 ### `/kit:kit-health`
 
@@ -327,15 +392,22 @@ Related, **builder lookup** (inside `/kit:execute`): the spec text is classified
 **Reads:** board, git state, `kit.toml` knobs (`wrap.*`), the session itself
 **Writes:** commits/merges/tidies per the landing steps, the step-9 report; the distill half writes to home repos (memory notes, in-lane candidate builds)
 **When to invoke:** "wrap up", "close out", "land it". The distill half resolves from `wrap.distill` (root-only): `true` runs it every wrap, `false` lands only, and `"harvest"` hands it to the transcript harvest sweep on hosts where the sweep is installed (the `sweep/installed` marker plus `harvest.enable`); there the report says `SKIPPED: distill runs in the harvest sweep` and carries a `STATE` row from `harvest_sweep.py --status`. On a host with no sweep, `harvest` resolves as `true`. The `distill` word in the invocation wins for one run either way.
-**Landing refusal:** `bin/wrap land` (and `wrap adopt`, which calls it) also refuses, before anything is pushed or opened, when the worktree holds a gitignored file under a directory the branch touches, because a clean checkout will not have it and tests that read it pass only here. It prints each path with `LAND REFUSED` and exits 1. Build output, tool caches, local config, and the kit's own state are always allowed; `wrap.land_ignored_allow` (root-only, the operator or kit-root `kit.toml`) adds entries, and a project `.kit.toml` is never read for it. A secret-shaped path (`.env*`, a key, a credential, a token) never gets a commit hint. An unattended loop (a wrap step 10 worker, a `/goal` loop, a mega-goal wave) stops on this refusal and reports it to a human: it never retries, commits the file, deletes it, or adds an allow entry by itself.
+**Shipping a small change from a shared checkout:** `bin/wrap ship <repo> <branch> --carry <path>... --message-file <file> [--title T] [--body-file F] [--proof-override "<reason>"] [--no-pull]` composes `wrap start --carry`, a commit of exactly the named paths, an optional logged proof override and `wrap land` in one call. The override is written only when you pass `--proof-override` with a reason; otherwise the ship-gate decides at the push. A refusal from `start` or `land` stops it with their exit code and leaves the worktree. See `docs/reference/wrap.md` for the refusals `ship` adds.
+
+**Workspace-wide sweep:** `bin/wrap sweep [--apply] [--worktrees] [--json] [--no-fetch] [<root>...]` scans each named root (or `wrap.sweep_roots`, root-only) at depth 0 to 2, takes a per-repo lock under `${XDG_STATE_HOME:-$HOME/.local/state}/wrap/locks/<sha1>`, and runs the apply cleanup logic in parallel (`wrap-sweep/1` JSON on `--json`, exit `0|1|2|3`). After a worktree removal under `--apply`, `wrap apply --apply --worktrees`, `wrap sweep --apply --worktrees`, and `wrap land` run `wrap.workspace_rm` (`<cmd> <worktree> <repo>`, 20s timeout); `wrap land` and `wrap merge --apply` also run `wrap sweep --apply --worktrees <repo>` after a verified merge. A repo with more than `wrap.origin_sweep_max` remote heads (root-only, default 500) skips only its origin-branch rows with `SKIP origin sweep: N remote heads over cap`; local branch and worktree verdicts still run.
+
+**Landing refusal:** `bin/wrap land` (and `wrap adopt`, which calls it) also refuses, before anything is pushed or opened, when the worktree holds a gitignored file under a directory the branch touches, because a clean checkout will not have it and tests that read it pass only here. An ignored directory that holds no file at any depth passes. It prints each path with `LAND REFUSED` and exits 1. Build output, tool caches, local config, and the kit's own state are always allowed; `wrap.land_ignored_allow` (root-only, the operator or kit-root `kit.toml`) adds entries, and a project `.kit.toml` is never read for it. A secret-shaped path (`.env*`, a key, a credential, a token) never gets a commit hint. An unattended loop (a wrap step 10 worker, a `/goal` loop, a mega-goal wave) stops on this refusal and reports it to a human: it never retries, commits the file, deletes it, or adds an allow entry by itself.
 **Common gotcha:** the knob is per-host in effect, not per-repo: a synced operator `kit.toml` that says `harvest` does not switch the mode on a machine the sweep was never installed on, which is what keeps wrap distilling where no sweep exists.
+
+**Ship-gate inside wrap:** the PreToolUse hook sees only a literal `git push` in a Bash command, never the push or merge a wrap script makes itself. So `bin/wrap land` (draft or not) runs `hooks/ship-gate.sh` on the worktree before its push, `bin/wrap merge --apply` runs it on the PR head (checked out detached in a scratch worktree) before `gh pr merge`, and the re-merge push both use runs it on the merge commit and undoes the commit on a refusal. A refusal prints `PUSH REFUSED` or `MERGE REFUSED` with the gate's own reason and exits 2; a missing gate file refuses too. `merge --repo <owner>/<name>` has no checkout to read, so it prints a note and skips the gate. Escapes are the gate's own (`DWARVES_KIT_SKIP_CODEX_PIN=1`, the logged proof override).
 
 ## Hooks (no invocation)
 
-The full hook inventory (every hook, its event, and its behavior) lives in ONE place:
-`docs/architecture.md`, the hooks table. This section deliberately does not duplicate it: a
-second copy drifted to 14 of 25 rows before the 2026-07-31 doc-drift run caught it, missing
-`ship-gate` among others.
+The full hook inventory (every hook, its event, the message it prints, its knobs, and its
+source file) lives in ONE place: `docs/reference/hooks.md`. For which hook backstops what and why (hard /
+advisory / convenience), read `docs/reference/architecture.md` "Hook fallback layer". This section
+deliberately does not duplicate the inventory: a second copy drifted to 14 of 25 rows before the
+2026-07-31 doc-drift run caught it, missing `ship-gate` among others.
 
 One advisory worth knowing by name: `context-readiness` (SessionStart) reads the active spec's
 status plus the board's queued count (`board:Nq`, SPEC-083) and suggests the next step; silent
@@ -357,7 +429,7 @@ The `harvest` hook stages learnings when a session compacts or ends. The harvest
 
 | Command | What it does |
 |---|---|
-| `python3 hooks/harvest.py --sweep` | One run. Needs `harvest.enable = true` and the host marker; otherwise it exits 0 without work. |
+| `bash hooks/harvest.sh --sweep` | One run. Needs `harvest.enable = true` and the host marker; otherwise it exits 0 without work. |
 | `... --sweep --dry-run` | Prints the manifest a run would produce. Changes no cursor, ledger, or report state (only the raw extract cache is written). |
 | `... --sweep --since <iso\|epoch>` | Reads sessions from that time instead of the cursor. |
 | `... --status` | Prints the newest report path, its candidate count, and the queued learning count, or `none`. |
@@ -385,7 +457,7 @@ The `harvest` hook stages learnings when a session compacts or ends. The harvest
 | `code-reviewer` | `/review-team` | Focused review with configurable lens |
 | `security-reviewer` | `/review-team` | Deep OWASP-style audit |
 | `break-it` | `/kit:battery` (escalation lens, behavioral code with tests) | Read-only adversarial prober: hunts one concrete input or call sequence the suite does not constrain, returns `PROBE`/`NO-PROBE`; rung 2 of the coverage -> probe -> mutation ladder, before `lib/gate/mutation-smoke.sh` |
-| `advisor` | `/review-team` (Step 2b, critique) + ship/mega final boundary (over-suggest) | Read-only kit-default EXTRA cross-cutting lens; two modes (P5 critique + P6 over-suggest); additive, never replaces the specialized reviewers |
+| `advisor` | `/review-team` (Step 2b) and `/kit:battery` (leg 3), critique; `/kit:spec` design-time pass and `/kit:mega` convergence gate, over-suggest | Read-only kit-default EXTRA cross-cutting lens; two modes (P5 critique + P6 over-suggest); additive, never replaces the specialized reviewers |
 | `brief-reviewer` | (right-arm parity roster; dispatchable on the brief/decision doc) | Read-only static left-arm reviewer of the design brief (`DECISION-BRIEF-<slug>.md` or a spec's Problem/Context) for clarity, completeness, testability |
 | `acceptance-verifier` | (right-arm parity roster; dispatchable at the spec's acceptance boundary) | Read-only dynamic verifier: executes the active spec's `## Verification` section end to end, maps each AC to a passing check |
 | `system-verifier` | (right-arm parity roster; dispatchable as the whole-project check) | Read-only dynamic verifier: runs the full unscoped project test suite, the right-arm mirror of design |
@@ -408,16 +480,17 @@ The `harvest` hook stages learnings when a session compacts or ends. The harvest
 | `test-writer` | `/kit:test-write` | Write-capable: turns a reviewed test-plan coverage matrix into runnable test code, one case per matrix row, in the repo's existing test framework; scope-locked to test files, frozen-evaluator on the spec's AC/Verification |
 | `audit-scanner` | doc-drift + topology-drift skills (Tier 2) | Shared read-only evidence scanner for audit-loop instances: receives a target set + contract + evidence class, returns per-item verdicts (audit-loop grammar) with quoted evidence and severity; never fixes, roster has no write path |
 | `devops-triage` | on-demand ("triage this production alert/error") | Read-only production-alert triage: bounded root-cause verdict from Workers Logs history + git log/diff/show around the deploy sha; NOT for local repro or test failures (that is `/kit:debug`); cannot modify the codebase or post anywhere |
+| `ui-acceptance-verifier` | `/kit:battery` (escalation lens, a UI change with a preview URL for the head commit and a lead-written `scenario.json`) | First slice, scenario layer only (no sign-in pages). Read-only: runs the kit's runner (`lib/ui-verify/run.mjs`) over the preview and returns a per-criterion PASS, FAIL or NO-CHECK in the acceptance-verifier grammar; the runner judges every row, the agent checks that every criterion has a scenario entry and maps the runner's result to a verdict |
 
 ## Path-scoped rules
 
-`rules/backend-go.md` and `rules/frontend-ts.md` are TEMPLATES. Copy to `.claude/rules/` in the project that needs them. They activate when Claude reads matching files; they do NOT fire on write or create.
+`templates/rules/backend-go.md` and `templates/rules/frontend-ts.md` are TEMPLATES. The bash installer (`install.sh`; not the plugin path, not a compat-only run) copies each into `<repo>/.claude/rules/` of the directory you run it from and skips any file already there. On the plugin path, copy them into `<repo>/.claude/rules/` by hand. They activate when Claude reads matching files; they do NOT fire on write or create.
 
 ## Operator scenarios (what you say -> what happens)
 
 How to drive the kit from natural language: scenario -> trigger phrase -> response ->
 orchestration hook. For the flow/loop internals read `WORKFLOW.md` "## Flow and loop
-reference"; for the formal state machine read `docs/architecture.md` "## SDLC state
+reference"; for the formal state machine read `docs/reference/architecture.md` "## SDLC state
 machine".
 
 **The one thing to understand first: three layers, only one is automatic.** Your
@@ -438,7 +511,7 @@ minting the ID on the fly so nothing ships untracked.
 **Scenario 1 -- "what's next / what's left".** Fresh session, you want orientation.
 Say "what's next", "where were we", or `/kit:start` (`--brief` for one line, `--full`
 for the checklist + commits). Claude runs `/kit:start` (a detector): it renders the
-`_meta/BACKLOG.md` Active queue + active `.claude/goals/` drafts, read-only. Nothing
+`_meta/BACKLOG.md` Active queue + active `<repo>/.claude/goals/` drafts, read-only. Nothing
 changes. Then choose `assign ID-NNN` or `next`.
 
 **Scenario 2 -- "apply SDD to feature X" (no ID yet).** Say "apply SDD to X", "let's
@@ -463,7 +536,7 @@ Say "let's discuss the solution", "iterate on the design", or `/kit:design`. Cla
 the opt-in interactive design beat (and/or `/kit:devs-team`, or `superpowers:brainstorming`
 for open-ended exploration): it proposes 2-3 approaches, one question at a time, holds for
 your approval per section, and appends the agreed Solution to
-`docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `docs/briefs/DECISION-BRIEF.md`). It never auto-advances; leave with "the design is good,
+`docs/briefs/DECISION-BRIEF-<slug>.md` (legacy: `DECISION-BRIEF.md` in `docs/briefs/`). It never auto-advances; leave with "the design is good,
 write the spec."
 
 **Scenario 5 -- a vague / ambiguous goal.** Say "I have a rough idea about X", "here's a
@@ -522,7 +595,9 @@ approve-before-allocate, sanitize, atomic-allocate.
 | "run it all the way to a PR, your call" | max | only the 4 hard stops + a real blocker |
 
 The 4 hard stops (`safety-gate`, `push-to-main`, `anti-rationalization`, the verification
-pipeline) are **never** waived by any autonomy level.
+pipeline) are **never** waived by any autonomy level. The first three are hooks that exit 2 (anti-rationalization only while `[gate] understanding_gate` is on);
+the pipeline is run by the `/kit:execute` command text, and `ship-gate` checks that its gate was
+recorded. The rules code blocks on, each with the test that proves it, are listed in `docs/reference/hard-rules.tsv`.
 
 (The at-a-glance intent cheat-sheet now lives at the top: see `## Drive it by intent (start here)`.)
 
@@ -532,7 +607,7 @@ Commands normally write these lines for you; when driving by hand (headless runs
 session), the shapes are:
 
 ```bash
-bash lib/gate/gate-ledger.sh record  <rid> <phase> <ran|skipped> [reason]
+bash lib/gate/gate-ledger.sh record  <rid> <phase> <ran|skipped|rejected> [reason]
 bash lib/gate/gate-ledger.sh outcome <rid> <phase> <start|end> [caught=<true|false>]
 bash lib/gate/gate-ledger.sh show    <rid>
 ```
@@ -548,7 +623,7 @@ bash lib/gate/gate-ledger.sh show    <rid>
 
 ## Troubleshooting and recovery
 
-Diagnose and recover when the kit misbehaves. For why a behavior exists, see `docs/PHILOSOPHY.md` and `docs/decisions/`.
+Diagnose and recover when the kit misbehaves. For why a behavior exists, see `docs/reference/PHILOSOPHY.md` and `docs/decisions/`.
 
 ### First step always: turn on debug mode
 
@@ -562,11 +637,10 @@ Every hook logs to stderr what it matched and what it decided. Run the failing s
 
 | Symptom | Look at |
 |---|---|
-| Bash command blocked unexpectedly | `~/.claude/dwarves-kit/logs/safety-gate.log` |
-| Stop event keeps firing complaints | `~/.claude/dwarves-kit/logs/anti-rationalization.log` |
-| New file warned about unfairly | `~/.claude/dwarves-kit/logs/spec-drift-guard.log` |
-| Slop-cleaner nagging on something fine | `~/.claude/dwarves-kit/logs/slop-cleaner.log` |
-| Session state lost | `.claude/session-state/last-state.md` and `archive/` |
+| Bash command blocked unexpectedly | `<ledger root>/hooks/safety-gate.log` |
+| Stop event keeps firing complaints | `<ledger root>/hooks/anti-rationalization.log` |
+| New file warned about unfairly | `<ledger root>/hooks/spec-drift-guard.log` |
+| Slop-cleaner nagging on something fine | `<ledger root>/hooks/slop-cleaner.log` |
 | Statusline showing defaults | run `bash hooks/statusline.sh < /dev/null` and inspect |
 | Hook silently does nothing | `DWARVES_KIT_DEBUG=1` and re-trigger; check stderr |
 
@@ -574,12 +648,14 @@ Log paths (line format `timestamp | EVENT | detail | project_dir`). The **run co
 that feeds `/kit:retro` and the effectiveness eval (`runs/<rid>.log`, `completeness.log`,
 `proof-overrides.log`) defaults to `${XDG_STATE_HOME:-~/.local/state}/dwarves-kit/logs/`
 (SPEC-097: outside the plugin-reinstall blast zone so it survives a reinstall; an existing
-`~/.claude/dwarves-kit/logs` corpus is migrated in additively on first use). The **hook
-diagnostic logs** above (`safety-gate.log`, `slop-cleaner.log`, etc.) stay at
-`~/.claude/dwarves-kit/logs/`, they are ephemeral breadcrumbs, not corpus. Set
-`DWARVES_KIT_LOG_DIR` to redirect the corpus elsewhere (it also disables auto-migration, so
-an explicit path never ingests the legacy corpus); the test suite sets it to a throwaway
-`mktemp` dir so running tests never writes into your real tree.
+`~/.claude/dwarves-kit/logs` corpus is migrated in additively at install time by `lib/telemetry/kit-migrate.sh`). The **hook
+diagnostic logs** above (`safety-gate.log`, `slop-cleaner.log`, etc.) live in a `hooks/`
+subdirectory of that same ledger root (`lib/telemetry/hook-log-dir.sh`), so a plugin reinstall
+no longer erases the BLOCKED trail; the same install-time step copies any old
+`~/.claude/dwarves-kit/logs/*.log` hook logs in. Set `DWARVES_KIT_LOG_DIR` (or `KIT_LEDGER_DIR`)
+to redirect the corpus and the hook logs together (it also disables auto-migration, so an
+explicit path never ingests the legacy corpus); the test suite sets it to a throwaway `mktemp`
+dir so running tests never writes into your real tree.
 
 ### Common failure modes
 
@@ -606,7 +682,7 @@ The hook's exit code 2 is final. Override paths in order:
 
 #### `anti-rationalization` keeps firing on legitimate work
 
-Check `~/.claude/dwarves-kit/logs/anti-rationalization.log` for the pattern. The v1.1 trim narrowed to 5 phrases ("left as an exercise", "follow-up PR", "too many issues to address", "that's a separate concern", "follow-up task"). If a legitimate phrase is hitting, it is in this list. Options:
+Check `<ledger root>/hooks/anti-rationalization.log` for the pattern. The v1.1 trim narrowed to 5 phrases ("left as an exercise", "follow-up PR", "too many issues to address", "that's a separate concern", "follow-up task"). If a legitimate phrase is hitting, it is in this list. Options:
 - Rephrase the completion note (this is the intended behavior; the hook is doing its job).
 - If the pattern is genuinely too broad, propose removing it via a PR with sample false-positive logs from your `.log` file as evidence.
 
@@ -622,17 +698,14 @@ The hook was downloading the formatter via `npx --yes` per edit (v1.0 bug). Fixe
 - Confirm the formatter is installed globally: `which prettier`, `which ruff`, etc.
 - Confirm the hook is the v1.1+ version: `grep -- '--yes' hooks/auto-format.sh` should return nothing.
 
-#### Session state was lost across compaction
+#### A rule was lost across compaction
 
 Compaction sequence:
 1. `pre-compact-backup.sh` writes a snapshot.
 2. Claude Code compacts.
 3. `post-compact-reinject.sh` (a SessionStart hook with matcher `compact`, so it fires when the compacted session resumes) re-injects critical rules.
-4. `session-state-save.sh` continues to write to `.claude/session-state/last-state.md` on every Stop.
 
-If state is missing, check in order:
-- `.claude/session-state/last-state.md` exists and is current.
-- `.claude/session-state/archive/` for the last 10 rotated snapshots.
+If the rules are missing after a compaction, check:
 - Bash install only: confirm both PreCompact and SessionStart(compact) hooks are registered in `settings.json`.
 - Plugin install: same checks against `hooks/hooks.json`.
 
@@ -664,20 +737,6 @@ The retry cap is by design. After two FAIL:fixable verdicts, the orchestrator ha
 
 ### Recovery paths
 
-#### Restore session state after a crash
-
-```
-ls -lt .claude/session-state/
-cat .claude/session-state/last-state.md
-```
-
-If `last-state.md` is corrupt, fall back to the most recent archive:
-```
-ls -lt .claude/session-state/archive/ | head -3
-```
-
-Read the archive into the next session prompt.
-
 #### Reset hooks without uninstalling the kit
 
 Bash install:
@@ -688,8 +747,8 @@ bash install.sh                # re-registers
 
 Plugin install:
 ```
-/plugin uninstall dwarves-kit@dwarves-marketplace
-/plugin install dwarves-kit@dwarves-marketplace
+/plugin uninstall kit@dwarves-marketplace
+/plugin install kit@dwarves-marketplace
 ```
 
 #### Roll back a bad release
@@ -698,12 +757,37 @@ The kit ships atomic conventional commits, each scoped to a logical change. `git
 
 If `tests/test-hooks.sh` or `tests/test-meta.sh` start failing after a revert, that is signal: the change being reverted had cross-cutting test impact. Address the failing test before the next tag.
 
+### Where is my data
+
+`bin/config data` prints every place the kit writes at run time (harvest state, intake cursor, board sync state, weekly digests, skill drafts, hook throttles, the money-gate log, the tool-policy and board config) and how each one resolved: `new` (the default or your root), `legacy` (an old path kept because it holds data and the new one does not) or `pinned` (the feature's own env var). `bin/config data path <kind> <name>` prints one path for a script.
+
+Nothing moves on its own. A host that already has data at the old paths keeps using them, so no poller cursor resets. To move to the new layout, stop the jobs that write there (the harvest sweep LaunchAgent, a running board sync), then run `bin/config data move` (a dry run) and `bin/config data move --apply`. To put state and cache under one root of your choosing, set `KIT_DATA_ROOT` or `[data] root` in your operator `kit.toml`; the key never hides old data (move it when you are ready), while the `KIT_DATA_ROOT` env var does (it is for a single run or a test).
+
 ### When to escalate
 
-File an issue at https://github.com/dwarvesf/dwarves-kit/issues with:
+File an issue at https://github.com/consolelabs/devkit/issues with:
 - The failing hook or command name.
 - The relevant log file contents (redact paths if needed).
 - Output of `DWARVES_KIT_DEBUG=1 ...` for the failing scenario.
 - Kit version (`cat VERSION`) and Claude Code version.
 
 Do NOT escalate for cases where the kit is doing exactly what it claims (e.g. blocking a `git push --force` to main). Those are working-as-designed; this section is for understanding why, not for routing around.
+
+## Where the rest lives
+
+The lifecycle story, install layers, skills roster, directory layout and test notes used to sit at the end of this manual. They are reference pages now.
+
+| You want | Read |
+|---|---|
+| The loop, the entry points, and the five stages | [`reference/workflow-paths.md`](reference/workflow-paths.md) (and [`guides/spine.md`](guides/spine.md)) |
+| Runtime hooks and skills across Claude Code, Antigravity, Codex, Devin | [`reference/agent-runtimes.md`](reference/agent-runtimes.md) (and [`guides/runtimes.md`](guides/runtimes.md)) |
+| Install layers, the module table, plugin, Codex and bash install | [`reference/install.md`](reference/install.md) |
+| The skills roster | [`reference/skills.md`](reference/skills.md) |
+| The directory layout | [`reference/project-structure.md`](reference/project-structure.md) |
+| Testing, CI, the weekly scheduler, external tools, the codebase index | [`reference/operations.md`](reference/operations.md) |
+| Debug mode, hook logs and the hook inventory | [`reference/hooks.md`](reference/hooks.md) |
+| The verification pipeline | [`reference/architecture.md`](reference/architecture.md) |
+| Who the kit is and is not for | [`reference/PHILOSOPHY.md`](reference/PHILOSOPHY.md) "Fit check in plain terms" |
+| What is deferred | [`reference/roadmap.md`](reference/roadmap.md) |
+| Where each pattern came from | [`reference/credits.md`](reference/credits.md) |
+

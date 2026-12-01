@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# requires: uv
 # Over-test for the ceremony lens: `stats ceremony` (gate counts, windows, progress, subagent
 # dispatch and token reader, fixture exclusion) and the `ceremony_share` anomaly.
 # Self-contained, same harness as test-anomalies-advisor.sh: every source env var points at a
@@ -26,7 +27,7 @@ hasnt(){ case "$3" in *"$2"*) bad "$1 (unexpected: $2)";; *) ok "$1";; esac; }
 nofire() { if printf '%s' "$2" | jq -e . >/dev/null 2>&1; then hasnt "$1" "$FIRES" "$2"; else bad "$1 (output is not JSON)"; fi; }
 eq()   { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3', got '$2')"; fi; }
 
-FIX="$(mktemp -d)"
+FIX="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 GITREPO="$FIX/repo"
 KITLOG="$FIX/kit-runs"
 SESS="$FIX/sessions"
@@ -183,6 +184,25 @@ eq "C-unknown tokens null in json" "$(jq '.runs[0].tokens_net' <<<"$J")" null
 eq "C-unknown catches null" "$(jq '.catches.value' <<<"$J")" null
 TXT="$(R ceremony)"
 has "C-unknown text row shows ? cells" "| c1 | 3 | 5 | 1 | 2 | 0.60 | ? | ? | ? | ? | ? | ? | ? | ? |" "$TXT"
+
+echo "== C-rejected: a rejected gate is a fail-type record, counted apart, active, and a catch =="
+reset
+gl rj1 2026-09-20T10:00:00Z grill ran -
+gl rj1 2026-09-20T10:01:00Z validate rejected -
+gl rj1 2026-09-20T10:02:00Z validate ran -
+gl rj1 2026-09-20T10:03:00Z build ran -
+J="$(RJ)"
+eq "C-rejected rejected column" "$(jq '.records.rejected' <<<"$J")" 1
+eq "C-rejected ran stays apart" "$(jq '.records.ran' <<<"$J")" 3
+eq "C-rejected active (ran+override+rejected)" "$(jq '.records.active' <<<"$J")" 4
+eq "C-rejected ceremony records (build is progress)" "$(jq '.records.ceremony' <<<"$J")" 3
+eq "C-rejected counts as a known catch" "$(jq '[.catches.caught, .catches.known] | join("/")' -r <<<"$J")" "1/1"
+has "C-rejected text line names rejected" "rejected=1" "$(R ceremony)"
+
+echo "== A-rejected (negative control): the fire fixture plus one rejected gate -> does NOT fire =="
+reset; fire_fixture 0 1
+gl fire-1 2026-09-15T13:00:00Z grill rejected -
+nofire "A-rejected no ceremony_share (a rejection is a catch)" "$(RA anomalies --json)"
 
 echo "== C-progress: only PR-squash commits inside the window count; an older one does not =="
 reset

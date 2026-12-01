@@ -36,7 +36,7 @@
 #   - anything under a tests/ or fixtures/ directory (test input, not scattered prose)
 #   - docs/verification/gauntlet/** (proof records, never rewritten, per the gauntlet-proof-
 #     audit instance)
-#   - docs/FEATURES.md, docs/CHANGELOG.md (generated projection / release-note ledger)
+#   - docs/reference/FEATURES.md, CHANGELOG.md (generated projection / release-note ledger)
 #   - lib/board/board-run.sh's two heredoc lines that emit the literal SG-01 sub-goal:
 #     it always scaffolds exactly one sub-goal, so SG-01 there is the real generated
 #     value, not a scattered reference.
@@ -61,7 +61,7 @@ zone_files() {
   case "$1" in
     hooks)      git ls-files 'hooks/*.sh' ;;
     bin)        git ls-files 'bin/*' ;;
-    skills)     git ls-files 'skills/*/SKILL.md' ;;
+    skills)     git ls-files '.agents/skills/*/SKILL.md' ;;
     agents)     git ls-files 'agents/*.md' ;;
     commands)   git ls-files 'commands/*.md' ;;
     lib)        git ls-files 'lib/*.sh' 'lib/*/*.sh' 'lib/*/*/*.sh' 'lib/*/*.py' 'lib/*/*/*.py' \
@@ -86,7 +86,7 @@ is_exempt() {  # is_exempt <path> <line-text> <id>
   case "$path" in
     */tests/*|*/fixtures/*)             return 0 ;;
     docs/verification/gauntlet/*)       return 0 ;;
-    docs/FEATURES.md|docs/CHANGELOG.md) return 0 ;;
+    docs/reference/FEATURES.md|CHANGELOG.md) return 0 ;;
     lib/lint/scattered-ids.sh)          return 0 ;;  # this guard's own doc of its exemptions quotes ids as data, not scattered prose
   esac
   own_number "$path" "$id" && return 0
@@ -106,6 +106,7 @@ is_exempt() {  # is_exempt <path> <line-text> <id>
     lib/board/board-run.sh)
       case "$text" in
         *'- [ ] SG-01 '*', auto'*) return 0 ;;
+        *'- $(box_token open) SG-01 '*', auto'*) return 0 ;;
         *'SG-01 box in ROADMAP.md flipped'*) return 0 ;;
       esac
       ;;

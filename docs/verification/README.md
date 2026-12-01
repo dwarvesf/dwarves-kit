@@ -51,7 +51,7 @@ For COMPARATIVE claims (faster/smaller/fewer), add the optional evidence pair
    `bin/proof-asset put <slug> <file>` (it prints the `![name](url)` line to paste; the image goes
    to the owner's R2 bucket and expires after 90 days, never into git), a committed tracked image,
    or, with `assets = "local"` in a tracked `.kit.toml`, a cached local copy. Offline, `put`
-   queues the upload and `wrap land` flushes it. `proof-gate.sh contract "<task>"` names the
+   queues the upload and `wrap land` flushes it. The committed manifest `docs/verification/<slug>/assets.json` records each digest as `sha256:<hex>`; the gate also reads the bare hex an older `put` wrote. `proof-gate.sh contract "<task>"` names the
    artifact each task type owes (SPEC-385). Off by default: nothing changes until a repo or the
    operator file turns it on.
 2. **A negative control.** The same check shown to go RED when the work is reverted, so the
@@ -60,7 +60,10 @@ For COMPARATIVE claims (faster/smaller/fewer), add the optional evidence pair
    `proof-ledger.sh negctl ...`): it refuses a dirty tree, runs GREEN -> mutate -> RED ->
    restore -> GREEN, fails closed on a vacuous mutation or an unrestorable tree, and prints
    the block in the gate's grammar to paste here. Commit the change first; the restore is
-   `git checkout HEAD --`. A `Verdict: FAIL` block never satisfies the gate.
+   `git checkout HEAD --`. A `Verdict: FAIL` block never satisfies the gate. A RED that is
+   only a load or compile error (vitest `Tests  no tests`, pytest `ERROR collecting`, go
+   `[build failed]`, bash `syntax error near unexpected token`) is a FAIL too, unless
+   `NEGCTL_ALLOW_LOAD_RED=1`.
 3. **Reproducible.** Re-running the logged `Command:` reproduces the verdict.
 
 For a load-bearing change, all three are required. Green-only is a weak proof.
@@ -90,11 +93,13 @@ Three rules make the requirement honest rather than decorative:
 3. **Say so when there is no capture.** A headless change writes "headless, no visible surface"
    in place of a capture. Silence reads as an omission; the honest label reads as a decision.
 
-**The producer is the visual-proof module (kit board ID-395), not this document.** That module
-owns recording, framing, and the reproduce script. Until it lands, a hand-recorded capture that
-meets the three rules above satisfies the contract. This section states the contract; it is not
-enforced by a gate yet, so treat it as the standard a reviewer holds you to, not as a blocker
-that fires automatically.
+**The producer is the proof-capture module (`lib/proof-capture/`, run as `$DWARVES_KIT/bin/proof-capture`), not this document.**
+It makes one PNG from a page (`run page`) or one GIF from a terminal tape (`run tape`), headless,
+on a throwaway profile; `proof-gate.sh contract` names the command in its `capture:` line when
+`[proof] visual` is on. It does not click through a flow, a report or a generated file: for those,
+a hand-recorded capture that meets the three rules above satisfies the contract. This section
+states the contract; the image rules in `proof-ledger.sh check` enforce it only where
+`[proof] visual` is on, so treat it as the standard a reviewer holds you to everywhere else.
 
 **Where the captures end up being read:** `mega runs` renders every RUN_REPORT, proof-of-done,
 and verification run across the registered estate into ONE static HTML page of run cards, with
@@ -224,7 +229,7 @@ A task's **proof class** decides what "done" needs. Classify with `lib/gate/proo
 |---|---|---|
 | **stateful** | deployment, migration, anything touching data / persistent state | Exercise the REAL flow on a copy or dry-run, record it, AND note rollback / reversibility. Never "done" without a recorded run + a rollback path. |
 | **behavioral** | implementation that changes behavior (a feature, a logic fix) | Run the REAL primary flow end-to-end (the path the change adds), record it, AND include a negative control (revert -> RED -> restore). |
-| **inert** | docs, comments, cosmetic, pure text | Exempt. Record `[PROOF OF DONE: exempt -- <reason>]`. No run. |
+| **inert** | docs, comments, cosmetic, pure text; a diff made only of `*.md`/`*.txt`, `.kit.toml`, and documentation or asset files under `docs/` | Exempt. Record `[PROOF OF DONE: exempt -- <reason>]`. No run. |
 
 - **Run the real primary flow, not a proxy.** The recorded run must exercise the actual
   path the change adds, not a tangential green test that happens to pass.
@@ -266,6 +271,19 @@ work came through `/kit:execute` or a freeform `/goal` loop. Properties:
   leaves an audit trace. There is no silent bypass.
 - **Fails open on ambiguity** (no repo, empty diff, missing tooling) so a gate bug never
   blocks unrelated work.
+
+### Deployable-done (ADR-0028, reusing ADR-0025)
+
+DEPLOYABLE work is anything that runs somewhere: a service, a daemon, a feature behind a flag, or
+any change `lib/gate/proof-ledger.sh classify` puts in its `stateful` class (deploy / rollout /
+production / migration / schema / database / persistent-state signals in the diff or commit
+subjects). For deployable work, `done` = **a deploy-proof + a UAT/acceptance run**: the ADR-0025
+stateful proof shape (a recorded run with `Command:`/`Exit:` AND a `rollback` note or
+`[UNAVAILABLE: reason]`) PLUS a UAT/acceptance line recording that the change was exercised in the
+target environment and accepted. This is enforced at ship by the same `hooks/ship-gate.sh` ->
+`proof-ledger.sh check` wall every stateful change passes through, or needs a logged override
+(`~/.claude/dwarves-kit/bin/gate proof-ledger override <slug> "<reason>"`). Inert, library,
+refactor, and docs work (`inert`/`behavioral` classes) is unchanged and owes no deploy-proof or UAT.
 
 ## test-design.md shape (written once, stage 1+2)
 

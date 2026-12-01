@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-wrap-ci.sh -- the merge/land ci-gate cases; split out of tests/test-wrap.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
 
@@ -100,6 +100,19 @@ out="$(PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CI_ON_MERGE=1 \
 chk "ci-noset merge: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "ci-noset merge: names the refusal" "$out" "FAILED merge #51: the ci label could not be set"
 chk_no "ci-noset merge: untested head never merges" "$(cat "$GH_STUB_CALLS")" "pr merge 51"
+
+echo "--- ci-gated merge: a failed label read refuses the merge, it is not read as no label"
+# A transient gh error on the label list must not pass for a repo without the gate: the
+# eligibility gate sees an untested head, and only the label probe could say it is gated.
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CI_ON_MERGE=1 GH_STUB_LABEL_RC=1 \
+  GH_STUB_OPEN_PRS='[{"number":53,"title":"ci probe fail","headRefName":"feat/ci-gate"}]' \
+  GH_STUB_PR_53="{\"number\":53,\"title\":\"ci probe fail\",\"headRefName\":\"feat/ci-gate\",\"headRefOid\":\"$PR50_OID\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"reviewDecision\":\"APPROVED\",\"statusCheckRollup\":[],\"isDraft\":false}" \
+  "$WRAP" merge --apply "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "ci-probefail merge: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "ci-probefail merge: names the unread labels" "$out" "could not read the repo labels for #53"
+chk_has "ci-probefail merge: names the refusal" "$out" "FAILED merge #53: the ci label could not be set"
+chk_no "ci-probefail merge: never merges an unproven head" "$(cat "$GH_STUB_CALLS")" "pr merge 53"
 
 echo "--- ci-gated merge: a check the label revealed failing refuses the merge"
 # The label's run comes back red on the first wait read, and the post-label re-gate is
@@ -302,6 +315,265 @@ chk_no "ci-off merge: the repo labels are never probed" "$(cat "$GH_STUB_CALLS")
 chk_no "ci-off merge: no pr edit runs" "$(cat "$GH_STUB_CALLS")" "pr edit"
 chk_has "ci-off merge: the empty rollup is mergeable again" "$out" "merged #72 ($(git -C "$TMPD/bare-rmain" rev-parse main)): tree verified"
 
+echo "=== merge --pr: a head with no checks on a repo with a ci label is labeled without --with-ci ==="
+# A label-gated repo starts no run on a new head until the label lands after it, so the head
+# reads an empty rollup and a merge state that is not CLEAN: `_pr_gate` refuses it as pending
+# and `merge` never reached the label sync. Under --pr, merge now arms the label through the
+# same _ci_label_sync/_ci_checks_wait that land uses. The read order for --pr N is: view 1
+# the draft check, view 2 the eligibility read, view 3 the label sync, views 4-5 the check
+# wait, view 6 the re-read the gate runs on.
+zc_json() { # zc_json <n> <mergeStateStatus> <rollup>
+  printf '{"number":%s,"title":"zero checks","headRefName":"feat/ci-gate","headRefOid":"%s","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"%s","reviewDecision":"APPROVED","statusCheckRollup":%s,"labels":[],"isDraft":false}' "$1" "$PR50_OID" "$2" "$3"
+}
+zc_open() { printf '[{"number":%s,"title":"zero checks","headRefName":"feat/ci-gate"}]' "$1"; }
+ZC_GREEN='[{"name":"pr-check","status":"COMPLETED","conclusion":"SUCCESS"}]'
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_OPEN_PRS="$(zc_open 80)" \
+  GH_STUB_PR_80="$(zc_json 80 BLOCKED '[]')" \
+  GH_STUB_PR_80_3='{"number":80,"labels":[],"statusCheckRollup":[]}' \
+  GH_STUB_PR_80_4='{"number":80,"statusCheckRollup":[{"name":"pr-check","status":"IN_PROGRESS"}]}' \
+  GH_STUB_PR_80_5="{\"number\":80,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_80_6="$(zc_json 80 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --pr 80 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check --pr: exits 0" "$rc"
+chk_has "zero-check --pr: reports the labeling" "$out" "labeled #80 ci"
+chk_has "zero-check --pr: added the ci label" "$(cat "$GH_STUB_CALLS")" "pr edit 80 --repo ${MERGE_URL} --add-label ci"
+chk "zero-check --pr: the label precedes the merge" \
+  "$(awk '/^pr edit 80 .*--add-label ci/{a=NR} /^pr merge 80 /{m=NR} END{exit !(a && m && a<m)}' "$GH_STUB_CALLS"; echo $?)"
+chk "zero-check --pr: the run was waited out and the head re-read (6 reads)" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-80" 2>/dev/null)" -eq 6 ]; echo $?)"
+chk_has "zero-check --pr: merged once the label's run read green" "$out" "merged #80 ($(git -C "$TMPD/bare-rmain" rev-parse main)): tree verified"
+
+echo "--- zero-check --pr: the label is already on, so it is removed and added again"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_OPEN_PRS="$(zc_open 81)" \
+  GH_STUB_PR_81="$(zc_json 81 BLOCKED '[]')" \
+  GH_STUB_PR_81_3='{"number":81,"labels":[{"name":"ci"}],"statusCheckRollup":[]}' \
+  GH_STUB_PR_81_4="{\"number\":81,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_81_5="$(zc_json 81 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --pr 81 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check re-add: exits 0" "$rc"
+chk_has "zero-check re-add: reports the re-label" "$out" "re-labeled #81 ci (the label predates the head)"
+chk "zero-check re-add: the remove precedes the add" \
+  "$(awk '/^pr edit 81 .*--remove-label ci/{r=NR} /^pr edit 81 .*--add-label ci/{a=NR} END{exit !(r && a && r<a)}' "$GH_STUB_CALLS"; echo $?)"
+
+echo "--- zero-check --pr: a label that will not set refuses the merge"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_EDIT_RC=1 GH_STUB_OPEN_PRS="$(zc_open 82)" \
+  GH_STUB_PR_82="$(zc_json 82 BLOCKED '[]')" \
+  GH_STUB_PR_82_3='{"number":82,"labels":[],"statusCheckRollup":[]}' \
+  "$WRAP" merge --apply --pr 82 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check noset: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "zero-check noset: names the refusal" "$out" "FAILED merge #82: the ci label could not be set"
+chk_no "zero-check noset: the untested head never merges" "$(cat "$GH_STUB_CALLS")" "pr merge 82"
+
+echo "--- zero-check --pr: a repo without the ci label is untouched"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci-extra"}]' GH_STUB_OPEN_PRS="$(zc_open 83)" \
+  GH_STUB_PR_83="$(zc_json 83 CLEAN '[]')" \
+  "$WRAP" merge --apply --pr 83 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check no-label repo: exits 0" "$rc"
+chk_no "zero-check no-label repo: no label edit" "$(cat "$GH_STUB_CALLS")" "pr edit"
+chk_has "zero-check no-label repo: merges as before" "$out" "merged #83 ("
+
+echo "--- merge --with-ci on a repo with no ci label waits for the checks GitHub has not registered yet"
+# share#55 and #60 merged with test and lint pending: with no `ci` label the sync returned
+# early and nothing waited, so the gate read the empty rollup of a head seconds old. The
+# checkout carries an unfiltered pull_request workflow for these cases. Reads: 1 draft check,
+# 2 eligibility, 3 the register wait sees nothing, 4 pending, 5 green, 6 the settled re-read.
+mkdir -p "$TMPD/clone-scan-main/.github/workflows"
+printf 'on:\n  pull_request:\njobs:\n  x:\n    runs-on: [self-hosted]\n' > "$TMPD/clone-scan-main/.github/workflows/pr.yml"
+PW_PEND='[{"name":"test","status":"IN_PROGRESS","conclusion":""}]'
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 95)" \
+  GH_STUB_PR_95="$(zc_json 95 CLEAN '[]')" \
+  GH_STUB_PR_95_4="{\"number\":95,\"statusCheckRollup\":$PW_PEND}" \
+  GH_STUB_PR_95_5="{\"number\":95,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_95_6="$(zc_json 95 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --with-ci --pr 95 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci register-wait: exits 0" "$rc"
+chk "merge --with-ci register-wait: the empty rollup and the pending check were both read past" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-95" 2>/dev/null || echo 0)" -ge 6 ]; echo $?)"
+chk_no "merge --with-ci register-wait: no label edit" "$(cat "$GH_STUB_CALLS")" "pr edit"
+chk_has "merge --with-ci register-wait: merged once green" "$out" "merged #95 ("
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 96)" \
+  GH_STUB_PR_96="$(zc_json 96 CLEAN '[]')" \
+  "$WRAP" merge --apply --with-ci --pr 96 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci never-registers: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "merge --with-ci never-registers: names the refusal" "$out" "FAILED merge #96: no checks registered"
+chk_no "merge --with-ci never-registers: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 97)" \
+  GH_STUB_PR_97="$(zc_json 97 CLEAN '[]')" \
+  GH_STUB_PR_97_4="$(zc_json 97 CLEAN '[{"name":"test","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-01T00:00:00Z"}]')" \
+  "$WRAP" merge --apply --with-ci --pr 97 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci red: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_no "merge --with-ci red: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+echo "--- merge --with-ci: a PR whose checks are pending when the sweep reads it is waited for"
+# The eligibility gate calls pending checks WAIT and skipped the PR, so `--with-ci` exited
+# `nothing eligible to merge` (a PR on a repo with a ci label or none, a head seconds old, a
+# rebase just pushed). Under `--with-ci` a pending check, with none failing, now holds for the
+# runs, then re-reads and re-gates the same head. Reads of --pr N: 1 draft check, 2 the gate's
+# first read (pending), then the wait's own reads, then the settled re-read.
+PD_PEND_RUN='[{"name":"test","status":"IN_PROGRESS","conclusion":""}]'
+PD_RED='[{"name":"test","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-01T00:00:00Z"}]'
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 110)" \
+  GH_STUB_PR_110="$(zc_json 110 UNSTABLE "$PD_PEND_RUN")" \
+  GH_STUB_PR_110_4="{\"number\":110,\"statusCheckRollup\":$PD_PEND_RUN}" \
+  GH_STUB_PR_110_5="{\"number\":110,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_110_6="$(zc_json 110 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --with-ci --pr 110 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci pending --pr: exits 0" "$rc"
+chk_has "merge --with-ci pending --pr: the first gate still reports the pending verdict" "$out" "SKIP #110 zero checks: checks are pending or failing"
+chk_has "merge --with-ci pending --pr: says it is waiting for the checks" "$out" "waiting for the pending checks on #110"
+chk_has "merge --with-ci pending --pr: merged once the checks read green" "$out" "merged #110 ("
+chk "merge --with-ci pending --pr: the pending run was read past before the merge" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-110" 2>/dev/null || echo 0)" -ge 6 ]; echo $?)"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CARRY_CHECKS_SECS=40 GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 111)" \
+  GH_STUB_PR_111="$(zc_json 111 UNSTABLE "$PD_PEND_RUN")" \
+  "$WRAP" merge --apply --with-ci --pr 111 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci still pending: exits 4, not merged and nothing failed" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_has "merge --with-ci still pending: says it ran out, with the seconds waited" "$out" \
+  "SKIP #111: checks still pending after 40s; left open"
+chk_no "merge --with-ci still pending: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 112)" \
+  GH_STUB_PR_112="$(zc_json 112 UNSTABLE "$PD_PEND_RUN")" \
+  GH_STUB_PR_112_4="{\"number\":112,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_112_5="$(zc_json 112 CLEAN "$ZC_GREEN" | sed "s/$PR50_OID/ffffffffffffffffffffffffffffffffffffffff/")" \
+  "$WRAP" merge --apply --with-ci --pr 112 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci pending, head moves during the wait: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "merge --with-ci pending, head moves during the wait: keeps the head-moved refusal" "$out" "FAILED merge #112: head moved to"
+chk_no "merge --with-ci pending, head moves during the wait: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 113)" \
+  GH_STUB_PR_113="$(zc_json 113 UNSTABLE "$PD_PEND_RUN")" \
+  GH_STUB_PR_113_3="{\"number\":113,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_113_4="$(zc_json 113 CLEAN "$PD_RED")" \
+  "$WRAP" merge --apply --with-ci --pr 113 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci pending, then red once the wait ends: exits 4" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_has "merge --with-ci pending, then red once the wait ends: names the re-gate after the wait" "$out" "SKIP #113 zero checks: checks are pending or failing after the check wait"
+chk_no "merge --with-ci pending, then red once the wait ends: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 114)" \
+  GH_STUB_PR_114="$(zc_json 114 UNSTABLE "$PD_RED")" \
+  "$WRAP" merge --apply --with-ci --pr 114 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci failing check: exits 4 at once" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_has "merge --with-ci failing check: skips" "$out" "SKIP #114 zero checks: checks are pending or failing"
+chk_no "merge --with-ci failing check: does not announce a wait" "$out" "waiting for the pending checks"
+chk "merge --with-ci failing check: no read past the draft check and the gate's own" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-114" 2>/dev/null || echo 0)" -le 2 ]; echo $?)"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+PD_MIXED='[{"name":"test","status":"IN_PROGRESS","conclusion":""},{"name":"lint","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-01T00:00:00Z"}]'
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 115)" \
+  GH_STUB_PR_115="$(zc_json 115 UNSTABLE "$PD_MIXED")" \
+  "$WRAP" merge --apply --with-ci --pr 115 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci one failing, one pending: exits 4 at once" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_no "merge --with-ci one failing, one pending: does not wait" "$out" "waiting for the pending checks"
+chk "merge --with-ci one failing, one pending: no read past the gate's own" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-115" 2>/dev/null || echo 0)" -le 2 ]; echo $?)"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 116)" \
+  GH_STUB_PR_116="$(zc_json 116 UNSTABLE "$PD_PEND_RUN")" \
+  "$WRAP" merge --apply --pr 116 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge without --with-ci, pending: exits 4 as before" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_has "merge without --with-ci, pending: skips as before" "$out" "SKIP #116 zero checks: checks are pending or failing"
+chk "merge without --with-ci, pending: no wait" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-116" 2>/dev/null || echo 0)" -le 2 ]; echo $?)"
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 117)" \
+  GH_STUB_PR_117="$(zc_json 117 UNSTABLE "$PD_PEND_RUN")" \
+  "$WRAP" merge --with-ci --pr 117 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci dry run, pending: exits 0" "$rc"
+chk_has "merge --with-ci dry run, pending: names the wait --apply would make" "$out" \
+  "note: #117 has pending checks; --apply would wait for them"
+chk "merge --with-ci dry run, pending: no wait" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-117" 2>/dev/null || echo 0)" -le 2 ]; echo $?)"
+
+echo "--- merge --with-ci called from apply's autoland carry: no second wait"
+# The carry stage waits for the PR's checks itself, up to the same bound, before it calls
+# cmd_merge in-process; the merge's own pending wait would double it. A stand-in function of the
+# carry's name is the caller, and the test asserts the real one still exists.
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(env PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CI_ON_MERGE=1 GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 120)" \
+  "GH_STUB_PR_120=$(zc_json 120 UNSTABLE "$PD_PEND_RUN")" \
+  bash -c 'source "$1" help >/dev/null; declare -F _autoland_carry >/dev/null || { echo "NO_CARRY_FN: wrap-carry.sh lost _autoland_carry"; exit 9; }; _autoland_carry() { ( cmd_merge --apply --pr 120 "$2" ); }; _autoland_carry x "$2"' _ \
+  "$KIT_DIR/lib/wrap/wrap.sh" "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci from the carry, pending: exits 4 with the PR left open" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_no "merge --with-ci from the carry, pending: no second wait" "$out" "waiting for the pending checks"
+chk_no "merge --with-ci from the carry, pending: the stand-in found the real caller" "$out" "NO_CARRY_FN"
+chk "merge --with-ci from the carry, pending: no read past the draft check and the gate's own" \
+  "$([ "$(cat "$GH_STUB_CALLS.view-120" 2>/dev/null || echo 0)" -le 2 ]; echo $?)"
+chk_no "merge --with-ci from the carry, pending: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+echo "--- merge --with-ci, bare form: a pending PR is waited for when nothing else is eligible"
+# Reads of the bare form: 1 the gate's read (pending), then the wait's reads, then the settled one.
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 118)" \
+  GH_STUB_PR_118="$(zc_json 118 UNSTABLE "$PD_PEND_RUN")" \
+  GH_STUB_PR_118_3="{\"number\":118,\"statusCheckRollup\":$PD_PEND_RUN}" \
+  GH_STUB_PR_118_4="{\"number\":118,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_118_5="$(zc_json 118 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --with-ci "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci bare, pending: exits 0" "$rc"
+chk_has "merge --with-ci bare, pending: lists it eligible after the wait" "$out" "eligible #118 zero checks [feat/ci-gate]"
+chk_has "merge --with-ci bare, pending: merged once the checks read green" "$out" "merged #118 ("
+
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CARRY_CHECKS_SECS=40 GH_STUB_LABELS='[]' GH_STUB_OPEN_PRS="$(zc_open 119)" \
+  GH_STUB_PR_119="$(zc_json 119 UNSTABLE "$PD_PEND_RUN")" \
+  "$WRAP" merge --apply --with-ci "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --with-ci bare, still pending: exits 0, the bare sweep's nothing-to-merge code" "$rc"
+chk_has "merge --with-ci bare, still pending: says it ran out, with the seconds waited" "$out" \
+  "SKIP #119: checks still pending after 40s; left open"
+mv "$TMPD/clone-scan-main/.github" "$TMPD/pw-wf-discard"
+
+echo "--- zero-check --pr: a head that already reports checks never probes the labels"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_OPEN_PRS="$(zc_open 84)" \
+  GH_STUB_PR_84="$(zc_json 84 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --pr 84 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check with checks: exits 0" "$rc"
+chk_no "zero-check with checks: the repo labels are never probed" "$(cat "$GH_STUB_CALLS")" "label list"
+chk_no "zero-check with checks: no label edit" "$(cat "$GH_STUB_CALLS")" "pr edit"
+
+echo "--- zero-check --pr: a dry run names the label and edits nothing"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_OPEN_PRS="$(zc_open 85)" \
+  GH_STUB_PR_85="$(zc_json 85 BLOCKED '[]')" \
+  "$WRAP" merge --pr 85 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check dry run: exits 0" "$rc"
+chk_has "zero-check dry run: names the label step" "$out" "note: #85 reports no checks and the repo carries a ci label; --apply would label it ci and wait for the runs"
+chk_no "zero-check dry run: no label edit" "$(cat "$GH_STUB_CALLS")" "pr edit"
+
+echo "--- zero-check --pr under --with-ci: one label sync, not two"
+# The gate's own sync sits after the eligibility pass; the head armed here skips it, so the
+# label is probed and added once.
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_OPEN_PRS="$(zc_open 86)" \
+  GH_STUB_PR_86="$(zc_json 86 BLOCKED '[]')" \
+  GH_STUB_PR_86_3='{"number":86,"labels":[],"statusCheckRollup":[]}' \
+  GH_STUB_PR_86_4="{\"number\":86,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_86_5="$(zc_json 86 CLEAN "$ZC_GREEN")" \
+  "$WRAP" merge --apply --with-ci --pr 86 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "zero-check --with-ci: exits 0" "$rc"
+chk "zero-check --with-ci: the labels were probed once" "$([ "$(grep -c '^label list' "$GH_STUB_CALLS")" -eq 1 ]; echo $?)"
+chk "zero-check --with-ci: the label was added once" "$([ "$(grep -c '^pr edit 86 .*--add-label ci' "$GH_STUB_CALLS")" -eq 1 ]; echo $?)"
+chk_has "zero-check --with-ci: merged" "$out" "merged #86 ("
+
 echo "=== land: the ci label gate arms CI before the merge ==="
 # A label-gated repo runs no checks on an unlabeled PR, so a land that skipped the label
 # would merge the pushed head untested. The stub serves the read sequence the sync and
@@ -346,6 +618,35 @@ chk "ci-fuzzy land: exits 0" "$rc"
 chk_has "ci-fuzzy land: still probed the labels" "$LAND_CALLS" "label list"
 chk_no "ci-fuzzy land: no ci label means no pr edit" "$LAND_CALLS" "pr edit"
 chk_has "ci-fuzzy land: merged as before" "$LAND_CALLS" "pr merge 42"
+
+echo "--- ci-gated land: a failed label read refuses the land; an empty answer is no gate"
+# A gh error on the label list is not "this repo has no ci label": the land stops before
+# any merge. gh answers a no-match search with exit 0 and no bytes, which stays ungated.
+build_land ciprobefail
+LWT_PF="$(cd "$TMPD/ld-repo-ciprobefail/wt" && pwd -P)"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CI_ON_MERGE=1 GH_STUB_LABEL_RC=1 \
+  GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
+  GH_STUB_PR_42='{"number":42,"labels":[],"statusCheckRollup":[],"mergeStateStatus":"CLEAN"}' \
+  GH_STUB_LAND_REPO="$LWT_PF" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-ciprobefail" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT_PF" 2>&1)"; rc=$?
+LAND_CALLS="$(cat "$GH_STUB_CALLS")"
+chk "ci-probefail land: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "ci-probefail land: names the unread labels" "$out" "could not read the repo labels for #42"
+chk_has "ci-probefail land: names the refusal" "$out" "MERGE FAILED #42: the ci label could not be set"
+chk_no "ci-probefail land: never merges an unproven head" "$LAND_CALLS" "pr merge 42"
+chk_no "ci-probefail land: no label edit on an unread repo" "$LAND_CALLS" "pr edit"
+
+build_land ciemptylbl
+LWT_EL="$(cd "$TMPD/ld-repo-ciemptylbl/wt" && pwd -P)"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" KIT_WRAP_CI_ON_MERGE=1 GH_STUB_LABELS='' \
+  GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
+  GH_STUB_LAND_REPO="$LWT_EL" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-ciemptylbl" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT_EL" 2>&1)"; rc=$?
+LAND_CALLS="$(cat "$GH_STUB_CALLS")"
+chk "ci-emptylbl land: exits 0" "$rc"
+chk_has "ci-emptylbl land: merged as before" "$LAND_CALLS" "pr merge 42"
 
 echo "--- ci-gated land: checks that predate the label do not end the wait (T6)"
 # land has no settle read and no re-gate, so the order of its reads is the whole proof:
@@ -566,6 +867,28 @@ chk "the worktree was removed" "$([ ! -e "$LWT_U" ]; echo $?)"
 chk "the branch was deleted" \
   "$(git -C "$LREPO_U" rev-parse --verify feat/land >/dev/null 2>&1 && echo 1 || echo 0)"
 
+
+echo "=== the gate verdict is a code: callers do not depend on the reason wording ==="
+# Run the same cases through a kit copy whose reason sentences are reworded. A caller that
+# compared the sentence would stop recovering from a conflict or stop continuing to the ci
+# label sync; both still must, and the printed reason follows the reworded text.
+reword_wrap
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(GH_STUB_OPEN_PRS="$(cw_open 191)" GH_STUB_PR_191="$(cw_full 191 DIRTY '[{"conclusion":"SUCCESS"}]' CONFLICTING)" \
+  "$WRAP_REWORDED" merge "$TMPD/clone-scan-main" 2>&1)"
+chk_has "code gate: a reworded conflict reason still prints on the SKIP line" "$out" "SKIP #191 ci wait: cannot be merged (CONFLICTING)"
+chk_has "code gate: a reworded conflict reason still starts the conflict recovery" "$out" "note: #191 conflicts; --apply would try one re-merge of main into feat/ci-gate"
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/nosleep:$PATH" GH_STUB_LABELS='[{"name":"ci"}]' GH_STUB_OPEN_PRS="$(zc_open 190)" \
+  GH_STUB_PR_190="$(zc_json 190 BLOCKED '[]')" \
+  GH_STUB_PR_190_3='{"number":190,"labels":[],"statusCheckRollup":[]}' \
+  GH_STUB_PR_190_4='{"number":190,"statusCheckRollup":[{"name":"pr-check","status":"IN_PROGRESS"}]}' \
+  GH_STUB_PR_190_5="{\"number\":190,\"statusCheckRollup\":$ZC_GREEN}" \
+  GH_STUB_PR_190_6="$(zc_json 190 CLEAN "$ZC_GREEN")" \
+  "$WRAP_REWORDED" merge --apply --pr 190 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "code gate: a reworded pending reason still exits 0" "$rc"
+chk_has "code gate: a reworded pending reason still reaches the ci label sync" "$out" "labeled #190 ci"
+chk_has "code gate: the reworded pending case still merges once green" "$out" "merged #190 ($(git -C "$TMPD/bare-rmain" rev-parse main)): tree verified"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-ci: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

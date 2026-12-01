@@ -8,6 +8,8 @@
 # Known limitation: uses grep, so "UserService" in spec won't match
 # "user_service.ts" in code. Document this, don't pretend it catches everything.
 
+# Hook logs live under the ledger root (lib/telemetry/hook-log-dir.sh); the fallback keeps a hook running without lib/.
+. "${BASH_SOURCE[0]%/*}/../lib/telemetry/hook-log-dir.sh" 2>/dev/null || kit_hook_log_dir() { printf '%s' "${KIT_LEDGER_DIR:-${DWARVES_KIT_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/dwarves-kit/logs}}/hooks"; }
 INPUT=$(cat)
 FILE=$(echo "$INPUT" | jq -r '.tool_input.file_path // empty')
 [ -z "$FILE" ] && exit 0
@@ -25,17 +27,17 @@ case "$FILE" in
     exit 0 ;;
 esac
 
-# Resolve what to check the new file against (the union rule, reconciled with the
-# unified spec-location decision): the UNION of all non-SHIPPED/PARKED specs in
-# docs/specs/ (a file in ANY active design is "known"), else .gsd/.
-# Grepping the union (not a single spec) avoids a false-positive storm while more
-# than one spec is open.
+# Resolve what to check the new file against (the union rule): the UNION of every open spec in the
+# repo's docs/specs/ (spec_active --set: lib/spec/states.tsv, class not terminal; a spec with no
+# Status header counts as open), so a file in ANY active design is "known"; else .gsd/. Grepping
+# the union (not a single spec) avoids a false-positive storm while more than one spec is open.
+# Without lib/ no spec is resolved.
 SPEC_SRCS=""
-for F in $(ls docs/specs/SPEC-*.md 2>/dev/null | sort || true); do
-  grep -qiE '^Status:[[:space:]]*(SHIPPED|PARKED)' "$F" && continue
-  SPEC_SRCS="$SPEC_SRCS $F"
-done
-SPEC_SRCS=$(echo "$SPEC_SRCS" | sed 's/^ *//')
+SPEC_ACTIVE_SH="${BASH_SOURCE[0]%/*}/../lib/spec/spec-active.sh"
+if [ -r "$SPEC_ACTIVE_SH" ] && . "$SPEC_ACTIVE_SH" 2>/dev/null; then
+  SPEC_SRCS=$(spec_active --set "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" 2>/dev/null | awk -F'\t' '{ printf "%s%s", sep, $2; sep = " " }' || true)
+  SPEC_SRCS="${SPEC_SRCS//"$(pwd -P)"\//}"
+fi
 [ -z "$SPEC_SRCS" ] && [ -d ".gsd" ] && SPEC_SRCS=".gsd"
 [ -z "$SPEC_SRCS" ] && exit 0
 
@@ -56,21 +58,13 @@ else
 fi
 
 # Log the drift detection
-LOG_DIR="${DWARVES_KIT_LOG_DIR:-$HOME/.claude/dwarves-kit/logs}"
+LOG_DIR="$(kit_hook_log_dir)"
 mkdir -p "$LOG_DIR"
 echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) | DRIFT | $FILE | $(pwd)" >> "$LOG_DIR/spec-drift-guard.log"
 
 [ "${DWARVES_KIT_DEBUG:-0}" = "1" ] && echo "[dwarves-kit:spec-drift] DRIFT detected: $FILE not in spec" >&2
 
 # File not found in spec: allow but inject a warning as context
-cat <<EOF
-{
-  "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "permissionDecision": "allow"
-  },
-  "additionalContext": "[dwarves-kit] '${FILE}' is not in any active spec (${SPEC_SRCS}). Verify this file is needed."
-}
-EOF
+jq -n --arg ctx "[dwarves-kit] '${FILE}' is not in any active spec (${SPEC_SRCS}). Verify this file is needed." '{hookSpecificOutput: {hookEventName: "PreToolUse"}, additionalContext: $ctx}'
 
 exit 0

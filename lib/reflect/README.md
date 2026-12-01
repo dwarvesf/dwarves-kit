@@ -28,7 +28,7 @@ Entry point is `bin/reflect <verb>` (stable; SPEC-184; `bin/learn` forwards to i
 | `reflect propose` | `propose.py` | The cross-run distiller. A retro one layer up from `/kit:retro`: that reads one run, this reads many runs of ledger telemetry and proposes backlog rows. |
 | `reflect propose --retro FILE` | `propose.py` | Stages a RETRO doc's `## Action items`. Deterministic: no model call, the retro *is* the evidence. |
 | `reflect drain` | `drain.py` | The staging review. Renders what is staged, grouped by Home. Expires anything past the window. |
-| `reflect debt <list\|collect\|mark-paid>` | `weekend-batch.sh` | The debt paydown. Reads `\| DEBT \|` markers off the gate ledger, surfaces the week's waved + deferred items, closes one with `mark-paid`. |
+| `reflect debt <list\|collect\|mark-paid>` | `weekend-batch.sh` | The debt paydown. Reads `\| DEBT \|` markers off the gate ledger, surfaces the week's logged + accepted + deferred items, closes one with `mark-paid`. |
 
 ### `reflect propose`, the three stages
 
@@ -68,11 +68,17 @@ fix stays fixed.
 The file is deliberately hyphenated, so it is not directly importable. Callers load it by path with
 `importlib.util.spec_from_file_location`.
 
-## The convergence is real, but it is not complete
+The bash hooks (`intake-sweep`, `backlog-stage`) run with no Python, so `staging-format.jq` carries a
+twin of `norm`, `render_block`, and the two `existing_keys` parsers (board rows, staging headings), and
+`shlex-split.sh` carries Python's `shlex.split` for the hooks that run a command string.
+`tests/test-staging-format-jq.sh` pins both to the Python on goldens that `tests/fixtures/staging-format-jq/gen-expected.sh`
+generates from `staging-format.py` and the stdlib. A grammar change lands in the Python first; the test then
+names what the twin must follow.
+
+## The convergence is complete
 
 The kit's stated contract (ADR-0034 decision 1, SPEC-200 I1, contract rule **C5**) is that every
-proposer renders through this one module. As of 2026-07-15 that is true of four writers and false
-of two:
+proposer renders through this one module. That is true of all six writers:
 
 | Proposer | Renders via | Status |
 |---|---|---|
@@ -80,21 +86,18 @@ of two:
 | `reflect propose --retro` (`propose.py`) | imports `staging-format.py` | converged |
 | `session audit` (`lib/session/audit/bin/session-audit`) | imports `staging-format.py` | converged |
 | `session intel` (`lib/session/intel/bin/session-intel`) | imports `staging-format.py` | converged |
-| `stats anomalies --propose` (`lib/stats/src/stats/anomalies.py`) | its **own** `render_block()` | **copy** |
-| session-end stager (`hooks/backlog-stage.py`) | its **own** `render_candidate()` | **copy** |
+| `stats anomalies --propose` (`lib/stats/src/stats/anomalies.py`) | `render_block()` is a thin wrapper that loads `staging-format.py` and calls its `render_block` | converged |
+| session-end stager (`hooks/backlog-stage.sh`) | `staging-format.jq`, the jq twin | converged |
 
-The two copies are not harmless duplication. They have already drifted: both predate
-`render_block`'s whitespace-collapse guard and neither has it. `hooks/backlog-stage.py` uses a bare
-`.strip()`, which removes only leading and trailing whitespace, so an embedded newline in a
-model-extracted field survives into the staging file and forges a second block. That hook is fed
-LLM-extracted transcript text, which is exactly the input the guard exists for. Detail, with a
-reproduction, is in `docs/proof-of-done.md`.
+`anomalies.py` once kept its own copy of the block grammar, without the whitespace-collapse guard,
+so an embedded newline in a model-extracted field could forge a second block. The wrapper removed
+that copy. The session-end stager's bash hook renders through `staging-format.jq`, which
+`tests/test-staging-format-jq.sh` pins to `render_block`. Detail, with a reproduction of the old
+copy, is in `docs/proof-of-done.md`.
 
-C5 does not catch this, because it greps for a code reference to `render_block` / `render_candidate`
-and a file that *defines* a function with that name matches its own grep. C5's negative control
-plants the comment-mention evasion, not the define-your-own-copy evasion, so this shape was never
-tested. Fixing it is a behavior change in two other modules and needs its own spec; it is recorded
-here rather than left invisible.
+C5 greps for a code reference to `render_block` / `render_candidate`, so a file that merely
+*defines* a function with that name matches its own grep. The wrapper in `anomalies.py` is that
+shape by name only: it delegates to the shared renderer.
 
 `lib/board/bin/add-backlog` also keeps a private `parse_staging()` reader. That one is a known and
 accepted duplicate (`staging-format.py`'s own docstring says so): it is the promoter, the single

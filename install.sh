@@ -11,6 +11,11 @@
 # wired; everything else is an opt-in module via `--with <a,b,c>`, recorded in a
 # `kit.toml [modules]` manifest. A re-run is additive (never un-wires a previously
 # wired hook); `--prune --with <modules>` is the explicit trim path.
+#
+# v1.3: one module table (lib/config/modules.tsv) feeds this script and lib/adopt.sh. A FRESH
+# install wires the spine plus the table's `core` modules; an existing install keeps its set.
+# When the Claude Code plugin is installed the script refuses to also wire hooks (`--force-both`
+# overrides), using the same detector as /kit:onboard (lib/onboard-detect.sh).
 
 set -euo pipefail
 
@@ -19,7 +24,7 @@ set -euo pipefail
 # the front door must refuse before any write happens).
 for prereq in jq git; do
   if ! command -v "${prereq}" >/dev/null 2>&1; then
-    echo "dwarves-kit install requires '${prereq}' (README: Requirements)." >&2
+    echo "dwarves-kit install requires '${prereq}' (docs/reference/install.md: Requirements)." >&2
     echo "Install it first (brew/apt, or a static binary on PATH), then re-run." >&2
     exit 1
   fi
@@ -29,7 +34,79 @@ KIT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLAUDE_DIR="${CLAUDE_DIR:-$HOME/.claude}"   # overridable for fixture installs (SPEC-066)
 SETTINGS_FILE="$CLAUDE_DIR/settings.json"
 BACKUP_DIR="$CLAUDE_DIR/backups"
-KIT_MARKER="dwarves-kit"
+
+# Claude Code mods shipped in integrations/claude-code/<name>/. One list drives the install, the
+# plugin-compat install and the uninstall; a mod's runtime parts are copied, its tests stay behind.
+KIT_MOD_BASE="integrations/claude-code"
+KIT_MODS="board-pane secrets-veil memory-lens loop-detective context-inspector"
+KIT_MOD_PARTS=".claude-plugin hooks src types LICENSE VENDORED.md"
+
+# kit_drop_mod_dirs <path>... -- remove each path from env.CLAUDE_CODE_PLUGIN_DIRS in settings.json
+# (every other entry stays) and drop the key when it ends empty.
+kit_drop_mod_dirs() {
+  [ -f "$SETTINGS_FILE" ] || return 0
+  local drop cleaned
+  drop=$(printf '%s\n' "$@" | jq -R . | jq -s . 2>/dev/null) || return 0
+  cleaned=$(jq --argjson d "$drop" '
+    if (.env.CLAUDE_CODE_PLUGIN_DIRS // null) == null then .
+    else
+      (.env.CLAUDE_CODE_PLUGIN_DIRS | split(":") | map(select(length > 0 and (. as $e | $d | index($e) | not)))) as $rest
+      | if ($rest | length) == 0 then del(.env.CLAUDE_CODE_PLUGIN_DIRS)
+        else .env.CLAUDE_CODE_PLUGIN_DIRS = ($rest | join(":")) end
+    end
+  ' "$SETTINGS_FILE" 2>/dev/null || true)
+  [ -n "$cleaned" ] && echo "$cleaned" | jq '.' > "$SETTINGS_FILE"
+  return 0
+}
+
+# kit_mod_skip_dup <name> -- when another entry of env.CLAUDE_CODE_PLUGIN_DIRS already loads a plugin
+# called <name> (its plugin.json name, else the folder name; a leading ~ is HOME), print one [skip]
+# line, drop the kit's own entries for <name> so it never loads twice, and return 0. Else return 1.
+kit_mod_skip_dup() {
+  local name="$1" own_copy="$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$1" own_checkout="$KIT_DIR/$KIT_MOD_BASE/$1" entry resolved found
+  [ -f "$SETTINGS_FILE" ] || return 1
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    if [ "$entry" = "$own_copy" ] || [ "$entry" = "$own_checkout" ]; then continue; fi
+    case "$entry" in \~|\~/*) resolved="$HOME${entry#\~}" ;; *) resolved="$entry" ;; esac
+    resolved="${resolved%/}"
+    found=$(jq -r '.name // empty' "$resolved/.claude-plugin/plugin.json" 2>/dev/null || true)
+    [ -n "$found" ] || found="${resolved##*/}"
+    if [ "$found" = "$name" ]; then
+      echo "[skip] $name already loaded from $entry"
+      kit_drop_mod_dirs "$own_copy" "$own_checkout"
+      return 0
+    fi
+  done < <(jq -r '(.env.CLAUDE_CODE_PLUGIN_DIRS // "") | split(":")[]' "$SETTINGS_FILE" 2>/dev/null)
+  return 1
+}
+
+# ============================================================
+# USAGE (--help / -h before any write; an unknown flag reuses it, exit 64)
+# ============================================================
+kit_usage() {
+  cat <<'USAGE'
+usage: bash install.sh [--with <a,b,c>] [--prune] [--no-mods] [--force-both]
+       bash install.sh --uninstall
+       bash install.sh --help
+
+  --with <a,b,c>   enable opt-in modules (also --with=a,b,c); additive on re-run
+  --prune          with --with: trim the enabled set to exactly the named modules
+  --no-mods        skip registering the Claude Code mods in settings.json
+  --force-both     wire hooks even when the Claude Code plugin is installed
+  --uninstall      remove kit hooks, commands, skills (must be the first argument)
+  -h, --help       print this usage and exit 0
+
+Installs into $CLAUDE_DIR (default ~/.claude) and ~/.local/bin. Idempotent.
+USAGE
+}
+
+for _arg in "$@"; do
+  case "$_arg" in
+    -h|--help) kit_usage; exit 0 ;;
+  esac
+done
+unset _arg
 
 # ============================================================
 # UNINSTALL
@@ -47,15 +124,21 @@ if [ "${1:-}" = "--uninstall" ]; then
     fi
   done
 
-  # Remove skills (glob over every skills/*/SKILL.md the kit ships, not a hardcoded
-  # single name, so a newly-promoted skill uninstalls too without an install.sh edit).
-  for SKILL_FILE in "$KIT_DIR/skills/"*/SKILL.md; do
+  # Remove skill links pointing into the kit; never remove links or folders pointing elsewhere.
+  for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
     [ -f "$SKILL_FILE" ] || continue
     SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
-    if [ -d "$CLAUDE_DIR/skills/$SKILL_NAME" ]; then
-      rm -rf "$CLAUDE_DIR/skills/$SKILL_NAME"
-      echo "[ok] Removed skill: $SKILL_NAME"
+    SKILL_SRC="$(cd -P "$KIT_DIR/.agents/skills/$SKILL_NAME" && pwd)"
+    OLD_COPY="$CLAUDE_DIR/skills/$SKILL_NAME"
+    if [ -d "$OLD_COPY" ] && [ ! -L "$OLD_COPY" ] && [ "$(cd -P "$OLD_COPY" && pwd)" != "$SKILL_SRC" ] \
+       && [ "$(ls -A "$OLD_COPY")" = "SKILL.md" ]; then
+      rm -rf "$OLD_COPY"; echo "[ok] Removed old skill copy: $SKILL_NAME"
     fi
+    for SKILL_LINK in "$CLAUDE_DIR/skills/$SKILL_NAME" "$HOME/.agents/skills/$SKILL_NAME"; do
+      if [ -L "$SKILL_LINK" ] && [ "$(cd -P "$SKILL_LINK" 2>/dev/null && pwd)" = "$SKILL_SRC" ]; then
+        rm "$SKILL_LINK"; echo "[ok] Removed skill: $SKILL_NAME"
+      fi
+    done
   done
 
   # Remove output-style symlinks (only links that point at the kit; a real file stays)
@@ -126,6 +209,14 @@ if [ "${1:-}" = "--uninstall" ]; then
     rm -rf "$PLAYBOOK_DEST" && echo "[ok] Removed copied docs/impl-playbook dir: $PLAYBOOK_DEST"
   fi
 
+  # Remove the settings.json template we deployed (compat symlink or out-of-place copy).
+  SETTINGS_TEMPLATE_DEST="$CLAUDE_DIR/dwarves-kit/settings.json"
+  if [ -L "$SETTINGS_TEMPLATE_DEST" ]; then
+    rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed settings.json symlink: $SETTINGS_TEMPLATE_DEST"
+  elif [ -f "$SETTINGS_TEMPLATE_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
+    rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed copied settings.json template: $SETTINGS_TEMPLATE_DEST"
+  fi
+
   # Remove the operate-contract files (SPEC-049 symlinks, or SPEC-066 copies recorded in
   # the stamp's managed= list; a user's own file is never in the list and never removed).
   UNMANAGED="$(grep '^managed=' "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" 2>/dev/null | cut -d= -f2- || true)"
@@ -169,30 +260,27 @@ if [ "${1:-}" = "--uninstall" ]; then
     fi
   fi
 
-  # Claude Code mods: drop only OUR path from env.CLAUDE_CODE_PLUGIN_DIRS (any other entry
-  # stays), drop the key when it ends empty, and remove the copied mod files. An in-place
-  # install (the clone IS ~/.claude/dwarves-kit) keeps its files: they are the repo's own.
-  KIT_MOD_PATH="$CLAUDE_DIR/dwarves-kit/integrations/claude-code/board-pane"
-  KIT_MOD_CHECKOUT="$KIT_DIR/integrations/claude-code/board-pane"
+  # Claude Code mods: drop only OUR paths (copy and checkout forms) from env.CLAUDE_CODE_PLUGIN_DIRS
+  # (any other entry stays), drop the key when it ends empty, and remove the copied mod files.
+  # An in-place install (the clone IS ~/.claude/dwarves-kit) keeps its files: they are the repo's own.
+  _mod_paths=()
+  for _m in $KIT_MODS; do
+    _mod_paths+=("$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m" "$KIT_DIR/$KIT_MOD_BASE/$_m")
+  done
   if [ -f "$SETTINGS_FILE" ]; then
-    MODS_CLEANED=$(jq --arg p "$KIT_MOD_PATH" --arg c "$KIT_MOD_CHECKOUT" '
-      if (.env.CLAUDE_CODE_PLUGIN_DIRS // null) == null then .
-      else
-        (.env.CLAUDE_CODE_PLUGIN_DIRS | split(":") | map(select(length > 0 and . != $p and . != $c))) as $rest
-        | if ($rest | length) == 0 then del(.env.CLAUDE_CODE_PLUGIN_DIRS)
-          else .env.CLAUDE_CODE_PLUGIN_DIRS = ($rest | join(":")) end
-      end
-    ' "$SETTINGS_FILE" 2>/dev/null || true)
-    if [ -n "$MODS_CLEANED" ]; then
-      echo "$MODS_CLEANED" | jq '.' > "$SETTINGS_FILE"
-      echo "[ok] Removed the board pane mod path from settings.json env.CLAUDE_CODE_PLUGIN_DIRS"
-    fi
+    kit_drop_mod_dirs "${_mod_paths[@]}"
+    echo "[ok] Removed the Claude Code mod paths from settings.json env.CLAUDE_CODE_PLUGIN_DIRS"
   fi
-  if [ -d "$KIT_MOD_PATH" ] && [ "$(cd "$KIT_DIR" && pwd -P)" != "$(cd "$CLAUDE_DIR/dwarves-kit" 2>/dev/null && pwd -P || true)" ]; then
-    rm -rf "$KIT_MOD_PATH"
-    rmdir "$CLAUDE_DIR/dwarves-kit/integrations/claude-code" "$CLAUDE_DIR/dwarves-kit/integrations" 2>/dev/null || true
-    echo "[ok] Removed copied mod files: $KIT_MOD_PATH"
+  if [ "$(cd "$KIT_DIR" && pwd -P)" != "$(cd "$CLAUDE_DIR/dwarves-kit" 2>/dev/null && pwd -P || true)" ]; then
+    for _m in $KIT_MODS; do
+      if [ -d "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m" ]; then
+        rm -rf "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m"
+        echo "[ok] Removed copied mod files: $CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m"
+      fi
+    done
+    rmdir "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE" "$CLAUDE_DIR/dwarves-kit/integrations" 2>/dev/null || true
   fi
+  unset _m _mod_paths
 
   # Remove the module manifest (ID-277 SG-04); it is meaningless without an install.
   if [ -f "$CLAUDE_DIR/dwarves-kit/kit.toml" ]; then
@@ -214,45 +302,24 @@ echo "=== dwarves-kit installer ==="
 echo "Kit location: $KIT_DIR"
 echo ""
 
-# --- Layered install: spine + opt-in modules (Decision B, ID-277 SG-04) --
-# The core spine (safety-gate, ship-gate, spec-drift-guard, secrets-guard,
-# commit-format, anti-rationalization) is ALWAYS wired. Everything else is an
-# optional module, wired only when named via `--with <a,b,c>`. A `kit.toml
-# [modules]` manifest RECORDS the enabled set (for `--with`-less re-installs
-# and future discovery) -- it is a shell-install RECORD, never a runtime
-# feature-registry: no hook reads it (see tests/test-no-runtime-manifest-read.sh).
-# bridge folded into sync 2026-07-16 (same engine surface; legacy verbs live
-# until the SPEC-002 P2 port, kit board ID-290)
-KIT_KNOWN_MODULES="board session advisor cosmetic queue stats quiz_gate weekend_batch worktree money_gate prose_rag sync"
-KIT_SPINE_HOOKS="safety-gate.sh ship-gate.sh spec-drift-guard.sh secrets-guard.sh commit-format.sh anti-rationalization.sh"
-
-# module -> its hook script basenames (space-separated; empty = hookless, e.g.
-# queue/stats/quiz_gate/weekend_batch/worktree/sync are commands/skills/CLIs with
-# no hook to gate -- still valid --with names, recorded in the manifest for discovery).
-kit_module_hooks() {
-  case "$1" in
-    board) echo "backlog-stage.sh board-row-gate.sh" ;;
-    session) echo "context-readiness.sh output-offload.sh pre-compact-backup.sh post-compact-reinject.sh session-state-save.sh harvest.sh citation-guard.sh context-budget.sh batch-debt-warn.sh" ;;
-    advisor) echo "context-hints.sh tool-policy-guard.sh" ;;
-    cosmetic) echo "auto-format.sh notification.sh slop-cleaner.sh statusline.sh codebase-index.sh permission-auto-approve.sh" ;;
-    money_gate) echo "money-gate.sh" ;;
-    prose_rag) echo "prose-rag.sh" ;;
-    *) echo "" ;;
-  esac
-}
-
-# module -> the CLIs it exposes on PATH (~/.local/bin). Each name is a stable
-# bin/<name> entrypoint (SPEC-184). Replaces the consumer-side snapshot-symlink
-# dance (ops-toolkit cc-elevation redeploy.sh) for kit-owned tools.
-kit_module_clis() {
-  case "$1" in
-    board) echo "board" ;;
-    session) echo "session" ;;
-    worktree) echo "worktree-provision" ;;
-    prose_rag) echo "prose-rag" ;;
-    *) echo "" ;;
-  esac
-}
+# --- Layered install: spine + core modules + opt-in modules (ID-277 SG-04) --
+# The spine (safety-gate, ship-gate, spec-drift-guard, secrets-guard, commit-format,
+# anti-rationalization) is ALWAYS wired. A FRESH install (no kit.toml record yet) also wires
+# the table's `core` modules. Every other module is wired only when named via `--with <a,b,c>`.
+# A `kit.toml [modules]` manifest RECORDS the enabled set (for `--with`-less re-installs
+# and future discovery) -- it is a shell-install RECORD, never a runtime feature-registry: no
+# hook reads it (see tests/test-no-runtime-manifest-read.sh).
+# The module table (names, hooks with their events, CLIs, core or opt-in) is ONE data file,
+# lib/config/modules.tsv, read through lib/config/modules.sh. lib/adopt.sh reads the same file.
+if [ ! -f "$KIT_DIR/lib/config/modules.sh" ] || [ ! -f "$KIT_DIR/lib/config/modules.tsv" ]; then
+  echo "[error] module table missing: $KIT_DIR/lib/config/modules.{sh,tsv}" >&2
+  exit 1
+fi
+# shellcheck source=lib/config/modules.sh
+source "$KIT_DIR/lib/config/modules.sh"
+KIT_KNOWN_MODULES="$(kit_modules_known)"
+KIT_CORE_MODULES="$(kit_modules_core)"
+KIT_SPINE_HOOKS="$(kit_module_hooks spine)"
 
 # kit_write_cli_shim <name> <target> -- write ~/.local/bin/<name> as an exec-shim to
 # <target>. A wrapper FILE, not a symlink: bin/ entrypoints resolve ../lib relative
@@ -309,7 +376,8 @@ kit_toml_modules_section_true() {
 # `[gate]`, `[features]`, `[team]`) rides through unchanged, so the install copy is
 # the full schema, not just the old minimal manifest.
 kit_render_install_toml() {
-  local src="$1" dst="$2"
+  local src="$1" dst="$2" tmp
+  tmp="$(mktemp "$(dirname "$dst")/.kit.toml.XXXXXX")"
   {
     echo "# --- Rendered by install.sh from the repo-root kit.toml + --with (SPEC-183). ---"
     echo "# Do not hand-edit the [modules] section; re-run \`install.sh --with <modules>\`"
@@ -328,12 +396,15 @@ kit_render_install_toml() {
       }
       { print }
     ' "$src"
-  } > "$dst"
+  } > "$tmp" && mv -f "$tmp" "$dst"
 }
 
 KIT_WITH_ARG=""
 KIT_PRUNE=0
 KIT_NO_MODS=0
+KIT_FORCE_BOTH=0
+# KIT_FORCE_FULL=1 is the older spelling of --force-both; scripts and docs still use it.
+[ -n "${KIT_FORCE_FULL:-}" ] && KIT_FORCE_BOTH=1
 KIT_ARGS=("$@")
 _i=0
 while [ $_i -lt ${#KIT_ARGS[@]} ]; do
@@ -350,6 +421,14 @@ while [ $_i -lt ${#KIT_ARGS[@]} ]; do
       ;;
     --no-mods)
       KIT_NO_MODS=1
+      ;;
+    --force-both)
+      KIT_FORCE_BOTH=1
+      ;;
+    *)
+      echo "[error] unknown argument: '${KIT_ARGS[$_i]}' (--uninstall is only valid as the first argument)" >&2
+      kit_usage >&2
+      exit 64
       ;;
   esac
   _i=$((_i + 1))
@@ -379,20 +458,33 @@ if [ -n "$KIT_WITH_ARG" ]; then
 fi
 KIT_REQUESTED_MODULES="$(echo "$KIT_REQUESTED_MODULES" | xargs)"
 
+# --- One-time log migration -----------------------------------------------
+# Old run and hook logs move into the durable ledger root here, once, and never from a hook or a
+# resolver (lib/telemetry/kit-migrate.sh). Runs before the plugin-compat branch so both modes get it.
+bash "$KIT_DIR/lib/telemetry/kit-migrate.sh" || true
+
 # --- Plugin-aware compat mode --------------------------------------------
 # If the kit is already installed as a Claude Code plugin, the plugin provides
 # the hooks, commands, agents, and lib/ at runtime via ${CLAUDE_PLUGIN_ROOT}.
-# Running the full bash install here would DOUBLE-register hooks (settings.json
-# AND the plugin) and could pin a different lib/ version, which is exactly the
-# "don't run both paths" hazard the README warns about.
+# Wiring hooks here too would DOUBLE-register them (settings.json AND the plugin) and
+# could pin a different lib/ version, which is exactly the "don't run both paths" hazard
+# the README warns about. So on a plugin machine this script REFUSES to wire hooks.
 #
-# So on a plugin machine we do a COMPAT-ONLY install: symlink the legacy
+# It does a COMPAT-ONLY install instead: symlink the legacy
 # ~/.claude/dwarves-kit paths (lib, hooks, WORKFLOW.md, AGENTS.md) that docs still
 # call as plain bash (`bash ~/.claude/dwarves-kit/lib/<x>.sh`, where
 # CLAUDE_PLUGIN_ROOT is not set). No settings.json hooks, no flat commands. The
 # symlinks track this checkout (KIT_DIR), which is also the marketplace source,
-# so a `git pull` updates them. Force the full bash install with KIT_FORCE_FULL=1.
+# so a `git pull` updates them. `--force-both` wires the hooks anyway (they then fire twice).
 #
+# "Plugin installed" is lib/onboard-detect.sh's answer, the same one /kit:onboard shows:
+# mode `plugin` (cache or roster, no bash hooks) or `both` (a plugin AND bash hooks).
+if ! KIT_INSTALL_MODE="$(CLAUDE_DIR="$CLAUDE_DIR" bash "$KIT_DIR/lib/onboard-detect.sh" mode 2>/dev/null)"; then
+  echo "[warn] plugin detector ($KIT_DIR/lib/onboard-detect.sh) failed; assuming no kit plugin is installed"
+  KIT_INSTALL_MODE=none
+fi
+case "$KIT_INSTALL_MODE" in plugin|both) KIT_PLUGIN_PRESENT=1 ;; *) KIT_PLUGIN_PRESENT=0 ;; esac
+
 # kit_symlink_hardened <target> <linkname> -- `ln -sfn` silently no-ops on macOS
 # when LINKNAME already exists as a REAL (non-symlink) directory: -n only guards
 # against LINKNAME being a symlink-to-dir, so ln instead treats LINKNAME as a
@@ -414,16 +506,16 @@ kit_symlink_hardened() {
     return 0
   fi
   if [ -e "$linkname" ] && [ ! -L "$linkname" ] && [ -d "$linkname" ] && [ -n "$(ls -A "$linkname" 2>/dev/null)" ]; then
-    local bak="${linkname}.pre-symlink.bak.$(date +%Y%m%d-%H%M%S)"
+    local bak
+    bak="${linkname}.pre-symlink.bak.$(date +%Y%m%d-%H%M%S)"
     echo "[warn] $linkname is a real non-empty directory (ln -sfn would silently no-op); moving it to $bak"
     mv "$linkname" "$bak"
   fi
   mkdir -p "$(dirname "$linkname")"
   ln -sfn "$target" "$linkname"
 }
-# Claude Code mods (display only, integrations/claude-code/): the board pane loads in every
-# session through env.CLAUDE_CODE_PLUGIN_DIRS in settings.json. `--no-mods` skips it.
-KIT_MOD_REL="integrations/claude-code/board-pane"
+# Claude Code mods (integrations/claude-code/, list in KIT_MODS above): each loads in every
+# session through env.CLAUDE_CODE_PLUGIN_DIRS in settings.json. `--no-mods` skips them all.
 
 # kit_register_mod_dir <path> [<drop-path>] -- append <path> to env.CLAUDE_CODE_PLUGIN_DIRS
 # (':' joined, never duplicated, every other entry kept). <drop-path>, the same mod's other
@@ -440,28 +532,57 @@ kit_register_mod_dir() {
   ' "$SETTINGS_FILE" 2>/dev/null || true)
   if [ -n "$merged" ]; then
     echo "$merged" | jq '.' > "$SETTINGS_FILE"
-    echo "[ok] Board pane mod registered in settings.json env.CLAUDE_CODE_PLUGIN_DIRS: $path (opt out: --no-mods)"
+    echo "[ok] Mod ${path##*/} registered in settings.json env.CLAUDE_CODE_PLUGIN_DIRS: $path (opt out: --no-mods)"
   else
-    echo "[warn] Could not register the board pane mod; set CLAUDE_CODE_PLUGIN_DIRS=$path by hand"
+    echo "[warn] Could not register the ${path##*/} mod; add $path to CLAUDE_CODE_PLUGIN_DIRS by hand"
   fi
 }
 
+# The plugin's cache dir, when there is one (a roster-only plugin has none): the source of the
+# agents the plugin serves.
 PLUGIN_LIB="$(ls -d "$CLAUDE_DIR"/plugins/cache/dwarves-marketplace/kit/*/lib 2>/dev/null | sort -V | tail -1 || true)"
-if [ -n "${PLUGIN_LIB:-}" ] && [ -z "${KIT_FORCE_FULL:-}" ]; then
-  echo "[plugin detected] kit@dwarves-marketplace is installed; runtime comes from the plugin."
-  echo "Doing a COMPAT-ONLY install (legacy path shims), not the full bash install,"
-  echo "to avoid double-registering hooks."
+
+# kit_retire_bare_command_links -- the plugin serves every command under the kit: prefix, so a
+# bare-name symlink a previous shell install left behind duplicates the slash menu and shadows
+# same-named Anthropic built-ins (/design was the first real collision). Remove only our own links.
+kit_retire_bare_command_links() {
+  local cmd_file cmd_name link
+  for cmd_file in "$KIT_DIR/commands/"*.md; do
+    cmd_name=$(basename "$cmd_file")
+    link="$CLAUDE_DIR/commands/$cmd_name"
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$cmd_file" ]; then
+      rm "$link"
+      echo "[ok] Removed bare command symlink (plugin serves kit:${cmd_name%.md}): /${cmd_name%.md}"
+    fi
+  done
+  echo "[ok] Plugin install detected: commands served as kit:*, no bare symlinks"
+}
+
+if [ "$KIT_PLUGIN_PRESENT" -eq 1 ] && [ "$KIT_FORCE_BOTH" -eq 0 ]; then
+  echo "[plugin detected] kit@dwarves-marketplace is installed (mode: $KIT_INSTALL_MODE); runtime comes from the plugin."
+  echo "[refused] Not wiring kit hooks into settings.json: the plugin already registers every kit hook,"
+  echo "          so a second set would fire each hook twice. Doing a COMPAT-ONLY install instead"
+  echo "          (legacy path shims). To wire the bash hooks anyway: bash install.sh --force-both"
+  if [ -n "$KIT_WITH_ARG" ]; then
+    echo "[refused] --with $KIT_WITH_ARG ignored: modules select hooks, and the plugin owns the hooks here."
+  fi
+  if [ "$KIT_INSTALL_MODE" = "both" ]; then
+    echo "[warn] settings.json ALREADY carries kit hooks next to the plugin's, so every hook fires twice right now."
+    echo "       Keep one path: bash install.sh --uninstall, then bash install.sh (compat-only, the plugin's hooks stay)."
+  fi
+  kit_retire_bare_command_links
   # Self-heal stale bare agent copies from a full install that predates this
-  # compat-mode branch (or ran with KIT_FORCE_FULL=1): the plugin already
+  # compat-mode branch (or ran with --force-both): the plugin already
   # serves these under the kit: namespace, so a leftover bare copy is a
   # duplicate, not a second install path. Same removal a full --uninstall
   # does, run here so a plain re-install cleans it up too.
   # The bare copy is unowned user data (it may have been edited), so it is
   # moved aside, never rm'd, and only when the cached plugin really ships
   # that agent; a checkout ahead of the plugin release leaves the copy alone.
-  PLUGIN_AGENTS="$(dirname "$PLUGIN_LIB")/agents"
+  PLUGIN_AGENTS=""
+  [ -n "${PLUGIN_LIB:-}" ] && PLUGIN_AGENTS="$(dirname "$PLUGIN_LIB")/agents"
   RETIRED_AGENTS="$CLAUDE_DIR/agents.retired-$(date +%Y%m%d)"
-  if [ -d "$KIT_DIR/agents" ] && [ -d "$CLAUDE_DIR/agents" ] && [ ! -L "$CLAUDE_DIR/agents" ]; then
+  if [ -n "$PLUGIN_AGENTS" ] && [ -d "$KIT_DIR/agents" ] && [ -d "$CLAUDE_DIR/agents" ] && [ ! -L "$CLAUDE_DIR/agents" ]; then
     for AGENT_FILE in "$KIT_DIR/agents/"*.md; do
       AGENT_NAME=$(basename "$AGENT_FILE")
       [ -f "$CLAUDE_DIR/agents/$AGENT_NAME" ] || continue
@@ -475,7 +596,7 @@ if [ -n "${PLUGIN_LIB:-}" ] && [ -z "${KIT_FORCE_FULL:-}" ]; then
     done
   fi
   mkdir -p "$CLAUDE_DIR/dwarves-kit/docs"
-  for f in bin lib hooks WORKFLOW.md AGENTS.md kit.toml VERSION docs/WORKFLOW.md docs/impl-playbook; do
+  for f in bin lib hooks WORKFLOW.md AGENTS.md kit.toml VERSION settings.json docs/WORKFLOW.md docs/impl-playbook; do
     kit_symlink_hardened "$KIT_DIR/$f" "$CLAUDE_DIR/dwarves-kit/$f"
     echo "[ok] compat symlink ~/.claude/dwarves-kit/$f -> $KIT_DIR/$f"
   done
@@ -490,16 +611,38 @@ if [ -n "${PLUGIN_LIB:-}" ] && [ -z "${KIT_FORCE_FULL:-}" ]; then
   unset _mod _cli
   echo "[ok] CLI shims written to ~/.local/bin"
   echo ""
-  # The board pane runs live from this checkout, like the bin/lib symlinks above: no copy.
+  # The mods run live from this checkout, like the bin/lib symlinks above: no copy.
   if [ "$KIT_NO_MODS" -eq 1 ]; then
     echo "[skip] Claude Code mods not installed (--no-mods)"
-  elif [ -d "$KIT_DIR/$KIT_MOD_REL" ]; then
+  elif [ -d "$KIT_DIR/$KIT_MOD_BASE" ]; then
     [ -f "$SETTINGS_FILE" ] && { mkdir -p "$BACKUP_DIR"; cp "$SETTINGS_FILE" "$BACKUP_DIR/settings-pre-compat-$(date +%Y%m%d-%H%M%S).json"; }
-    kit_register_mod_dir "$KIT_DIR/$KIT_MOD_REL" "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_REL"
+    for _m in $KIT_MODS; do
+      [ -d "$KIT_DIR/$KIT_MOD_BASE/$_m" ] || continue
+      kit_mod_skip_dup "$_m" && continue
+      kit_register_mod_dir "$KIT_DIR/$KIT_MOD_BASE/$_m" "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m"
+    done
+    unset _m
   fi
+  # Link skills into ~/.agents/skills only (the plugin serves Claude's kit: skills,
+  # so linking ~/.claude/skills would double them). Never overwrite a folder or link the kit does not own.
+  mkdir -p "$HOME/.agents/skills"
+  for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
+    [ -f "$SKILL_FILE" ] || continue
+    SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
+    SKILL_SRC="$(cd -P "$KIT_DIR/.agents/skills/$SKILL_NAME" && pwd)"
+    SKILL_DST="$HOME/.agents/skills/$SKILL_NAME"
+    [ "$(cd -P "$SKILL_DST" 2>/dev/null && pwd)" = "$SKILL_SRC" ] && continue
+    if [ -L "$SKILL_DST" ]; then
+      case "$(readlink "$SKILL_DST")" in "$KIT_DIR"/*) ;; *) echo "[warn] $SKILL_DST links elsewhere; left as is"; continue ;; esac
+    elif [ -e "$SKILL_DST" ]; then
+      echo "[warn] $SKILL_DST is not the kit's; left as is"; continue
+    fi
+    ln -sfn "$KIT_DIR/.agents/skills/$SKILL_NAME" "$SKILL_DST"
+    echo "[ok] Linked skill: $SKILL_NAME"
+  done
   echo ""
   echo "Legacy doc paths (bash ~/.claude/dwarves-kit/lib/*.sh) now resolve."
-  echo "Full bash install anyway: KIT_FORCE_FULL=1 bash install.sh"
+  echo "Full bash install anyway (hooks then fire twice): bash install.sh --force-both"
   exit 0
 fi
 # --- end plugin-aware compat mode ----------------------------------------
@@ -514,7 +657,7 @@ echo "[ok] Hook scripts are executable"
 # 1b. Ensure the hook scripts exist at the path settings.json references.
 # settings.json hard-codes $HOME/.claude/dwarves-kit/hooks/<script>.sh, so the
 # scripts must live there. Two layouts:
-#   in-place : the kit was cloned to ~/.claude/dwarves-kit (README Option 2), so
+#   in-place : the kit was cloned to ~/.claude/dwarves-kit (docs/reference/install.md, Option 3), so
 #              KIT_DIR already IS ~/.claude/dwarves-kit and the scripts are in
 #              place. Linking would point each script at itself, so skip it.
 #   elsewhere: a dev checkout, CI, or template dir. Link each hooks/*.sh into
@@ -569,8 +712,15 @@ else
   mkdir -p "$CLAUDE_DIR/dwarves-kit"
   [ -L "$LIB_DEST" ] && rm "$LIB_DEST"
   [ -d "$LIB_DEST" ] && [ ! -L "$LIB_DEST" ] && rm -rf "$LIB_DEST"
-  cp -R "$KIT_DIR/lib" "$LIB_DEST"
-  echo "[ok] Copied lib into $LIB_DEST (pinned, SPEC-066)"
+  # Skip gitignored build output: a venv is not relocatable and `bin/stats` (`uv run --project`)
+  # rebuilds it on first use; the retired prose-rag Rust crate left target/ and bin/*-rs behind
+  # (419M + 5M) and nothing under bin/ or lib/ resolves them (bin/prose-rag never looks under lib/).
+  # Patterns mirror the .gitignore build-output rules.
+  (cd "$KIT_DIR" && tar -cf - \
+    --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' \
+    --exclude='lib/*/rust/target' --exclude='lib/*/bin/*-rs' lib) \
+    | tar -xpf - -C "$CLAUDE_DIR/dwarves-kit"
+  echo "[ok] Copied lib into $LIB_DEST (pinned, SPEC-066; build output skipped)"
 fi
 
 # 1c-bis. Deploy bin/ -- the STABLE consumer entrypoint dir (SPEC-184). Consumers (an
@@ -645,6 +795,19 @@ else
   echo "[ok] Copied docs/impl-playbook into $PLAYBOOK_DEST (pinned, SPEC-066)"
 fi
 
+# 1d-ter. Deploy root settings.json so lib/adopt.sh run from the installed path can wire
+# enabled module hooks into a project's .claude/settings.json. Copied rather than symlinked;
+# any prior compat symlink is dropped first so we never write through into the checkout.
+if [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ]; then
+  echo "[ok] Kit is installed in place; settings.json already at \$HOME/.claude/dwarves-kit/settings.json"
+elif [ -f "$KIT_DIR/settings.json" ]; then
+  SETTINGS_TEMPLATE_DEST="$CLAUDE_DIR/dwarves-kit/settings.json"
+  mkdir -p "$CLAUDE_DIR/dwarves-kit"
+  [ -L "$SETTINGS_TEMPLATE_DEST" ] && rm "$SETTINGS_TEMPLATE_DEST"
+  cp "$KIT_DIR/settings.json" "$SETTINGS_TEMPLATE_DEST"
+  echo "[ok] Copied settings.json into $SETTINGS_TEMPLATE_DEST (pinned)"
+fi
+
 # 1e. Version stamp (SPEC-066): records WHAT is installed so kit-health can flag a stale
 # install (the upgrade path is: pull the repo, re-run install.sh). Skipped for in-place
 # installs (the clone IS the install).
@@ -659,18 +822,22 @@ if [ -z "$DEST_REAL" ] || [ "$KIT_REAL" != "$DEST_REAL" ]; then
 fi
 
 # 1f. Resolve the enabled module set (spine always; optionals additive across
-# re-installs unless --prune). Three inputs feed the union so a re-run NEVER
+# re-installs unless --prune). Four inputs feed the union so a re-run NEVER
 # retroactively un-wires a hook a prior run (or a hand-edited settings.json) wired:
 #   (a) kit.toml's prior [modules] (this consumer's own record)
 #   (b) hooks ALREADY present in settings.json that map to a known module (covers
 #       a consumer who ran the OLD all-hooks installer, e.g. ops-toolkit/
 #       console-labs/family-office, before this manifest existed)
 #   (c) this run's --with request
-# --prune drops (a)+(b) and trims to exactly --with (spine-only if --with is empty).
+#   (d) the table's `core` modules, on a FRESH install only. Fresh = no install record and no
+#       module hook in settings.json. An existing install keeps what it has: a change to the
+#       core set reaches new installs, never a re-run on a machine that already chose.
+# --prune drops (a)+(b)+(d) and trims to exactly --with (spine-only if --with is empty).
 KIT_TOML="$CLAUDE_DIR/dwarves-kit/kit.toml"
 
 KIT_PRIOR_MODULES=""
-if [ -f "$KIT_TOML" ]; then
+# A kit.toml that is a symlink is a compat install's link into the checkout, not an install record.
+if [ -f "$KIT_TOML" ] && [ ! -L "$KIT_TOML" ]; then
   KIT_PRIOR_MODULES="$( (kit_toml_modules_section_true "$KIT_TOML" | grep -v '^team_mode$' | tr '\n' ' ') || true)"
 fi
 
@@ -688,12 +855,22 @@ if [ -f "$SETTINGS_FILE" ] && command -v jq >/dev/null 2>&1; then
   unset _mod _h
 fi
 
+KIT_DEFAULT_MODULES=""
+if [ -z "$KIT_PRIOR_MODULES" ] && [ -z "$KIT_EXISTING_WIRED_MODULES" ] \
+  && { [ ! -f "$KIT_TOML" ] || [ -L "$KIT_TOML" ] \
+    || { [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ] && { [ ! -f "$SETTINGS_FILE" ] || ! grep -q 'dwarves-kit/hooks/' "$SETTINGS_FILE" 2>/dev/null; }; }; }; then
+  KIT_DEFAULT_MODULES="$KIT_CORE_MODULES"
+fi
+
 if [ "$KIT_PRUNE" -eq 1 ]; then
   KIT_ENABLED_MODULES="$KIT_REQUESTED_MODULES"
   echo "[ok] --prune: trimming enabled modules to exactly: ${KIT_ENABLED_MODULES:-<spine-only>}"
 else
-  KIT_ENABLED_MODULES="$(printf '%s %s %s\n' "$KIT_PRIOR_MODULES" "$KIT_EXISTING_WIRED_MODULES" "$KIT_REQUESTED_MODULES" \
+  KIT_ENABLED_MODULES="$(printf '%s %s %s %s\n' "$KIT_PRIOR_MODULES" "$KIT_EXISTING_WIRED_MODULES" "$KIT_REQUESTED_MODULES" "$KIT_DEFAULT_MODULES" \
     | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' ' | xargs)"
+  if [ -n "$KIT_DEFAULT_MODULES" ]; then
+    echo "[ok] Fresh install: core modules on by default: $KIT_DEFAULT_MODULES (the rest are opt-in: --with <a,b,c>)"
+  fi
 fi
 
 KIT_ENABLED_HOOK_NAMES="$KIT_SPINE_HOOKS"
@@ -718,7 +895,7 @@ unset _h _esc
 KIT_STATUSLINE_ON=0
 case " $KIT_ENABLED_HOOK_NAMES " in *" statusline.sh "*) KIT_STATUSLINE_ON=1 ;; esac
 
-KIT_SETTINGS_FILTERED="$(mktemp)"
+KIT_SETTINGS_FILTERED="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
 jq --arg re "$KIT_HOOK_RE" --argjson sl "$KIT_STATUSLINE_ON" '
   .hooks |= (
     to_entries | map(
@@ -798,65 +975,78 @@ rm -f "$KIT_SETTINGS_FILTERED"
 # ([ledger]/[mega]/[gate]/[features]/[team]) rides through verbatim, so the kit-root
 # default -> install render -> resolver read chain stays coherent (the resolver,
 # lib/config/kit-config.sh, reads this same file in a prod install).
-mkdir -p "$(dirname "$KIT_TOML")"
-# A compat install leaves kit.toml as a symlink into the checkout. Writing through it
-# would rewrite the checkout's own kit.toml, so the full install drops that link first.
-if [ -L "$KIT_TOML" ]; then
-  rm -f "$KIT_TOML"
-fi
-if [ -f "$KIT_DIR/kit.toml" ]; then
-  kit_render_install_toml "$KIT_DIR/kit.toml" "$KIT_TOML"
+if [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ]; then
+  echo "[ok] Kit is installed in place; kit.toml already at $KIT_TOML"
 else
-  # Defensive fallback (should not happen in a real checkout: kit.toml ships at
-  # repo root). Falls back to the pre-SPEC-183 minimal [modules]-only manifest so
-  # install still succeeds.
-  echo "[warn] repo-root kit.toml not found at $KIT_DIR/kit.toml; writing a minimal [modules]-only manifest"
-  {
-    echo "# dwarves-kit module manifest. Generated by install.sh -- do not hand-edit;"
-    echo "# use \`install.sh --with <modules>\` (or \`--prune --with <modules>\` to trim) to change it."
-    echo "# This is a shell-install RECORD, not a runtime feature-registry: no hook reads it."
-    echo ""
-    echo "[modules]"
-    echo "team_mode = false"
-    for _mod in $KIT_KNOWN_MODULES; do
-      case " $KIT_ENABLED_MODULES " in
-        *" $_mod "*) echo "$_mod = true" ;;
-        *) echo "$_mod = false" ;;
-      esac
-    done
-    unset _mod
-  } > "$KIT_TOML"
+  mkdir -p "$(dirname "$KIT_TOML")"
+  # A compat install leaves kit.toml as a symlink into the checkout. Writing through it
+  # would rewrite the checkout's own kit.toml, so the full install drops that link first.
+  if [ -L "$KIT_TOML" ]; then
+    rm -f "$KIT_TOML"
+  fi
+  if [ -f "$KIT_DIR/kit.toml" ]; then
+    kit_render_install_toml "$KIT_DIR/kit.toml" "$KIT_TOML"
+  else
+    # Defensive fallback (should not happen in a real checkout: kit.toml ships at
+    # repo root). Falls back to the pre-SPEC-183 minimal [modules]-only manifest so
+    # install still succeeds.
+    echo "[warn] repo-root kit.toml not found at $KIT_DIR/kit.toml; writing a minimal [modules]-only manifest"
+    {
+      echo "# dwarves-kit module manifest. Generated by install.sh -- do not hand-edit;"
+      echo "# use \`install.sh --with <modules>\` (or \`--prune --with <modules>\` to trim) to change it."
+      echo "# This is a shell-install RECORD, not a runtime feature-registry: no hook reads it."
+      echo ""
+      echo "[modules]"
+      echo "team_mode = false"
+      for _mod in $KIT_KNOWN_MODULES; do
+        case " $KIT_ENABLED_MODULES " in
+          *" $_mod "*) echo "$_mod = true" ;;
+          *) echo "$_mod = false" ;;
+        esac
+      done
+      unset _mod
+    } > "$KIT_TOML"
+  fi
+  echo "[ok] Wrote kit.toml: $KIT_TOML"
 fi
-echo "[ok] Wrote kit.toml: $KIT_TOML"
 echo "[ok] Enabled modules: ${KIT_ENABLED_MODULES:-<spine-only>}"
 
-# 2c. Claude Code mods (display only, integrations/claude-code/): the board pane loads in
-# every session. The mod runs from the install dir, and its absolute path joins
-# env.CLAUDE_CODE_PLUGIN_DIRS in settings.json: appended with ':' to any existing value,
-# never duplicated, never clobbering another entry. `--no-mods` skips the whole step.
+# 2c. Claude Code mods (integrations/claude-code/, list in KIT_MODS): each loads in every
+# session. A mod runs from the install dir, and its absolute path joins env.CLAUDE_CODE_PLUGIN_DIRS
+# in settings.json: appended with ':' to any existing value, never duplicated, never clobbering
+# another entry. A mod whose plugin name is already loaded from another entry is skipped, so
+# one plugin never loads twice. `--no-mods` skips the whole step.
 # A pure marketplace install has no checkout to run this from, so it cannot register a second
-# plugin dir; the plugin-compat branch registers the checkout path instead. /kit:onboard discloses it.
-KIT_MOD_PATH="$CLAUDE_DIR/dwarves-kit/$KIT_MOD_REL"
+# plugin dir; the plugin-compat branch registers the checkout paths instead. /kit:onboard discloses it.
 if [ "$KIT_NO_MODS" -eq 1 ]; then
   echo "[skip] Claude Code mods not installed (--no-mods)"
-elif [ ! -d "$KIT_DIR/$KIT_MOD_REL" ]; then
-  echo "[skip] Claude Code mods not installed (no $KIT_MOD_REL in this checkout)"
+elif [ ! -d "$KIT_DIR/$KIT_MOD_BASE" ]; then
+  echo "[skip] Claude Code mods not installed (no $KIT_MOD_BASE in this checkout)"
 else
-  if [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ]; then
-    echo "[ok] Kit is installed in place; board pane mod already at $KIT_MOD_PATH"
-  else
-    # Copy, never symlink (SPEC-066). Only what the mod loads: tests and generated types stay behind.
-    rm -rf "$KIT_MOD_PATH"
-    mkdir -p "$KIT_MOD_PATH"
-    for _part in .claude-plugin hooks types; do
-      [ -e "$KIT_DIR/$KIT_MOD_REL/$_part" ] && cp -R "$KIT_DIR/$KIT_MOD_REL/$_part" "$KIT_MOD_PATH/$_part"
-    done
-    unset _part
-    rm -rf "$KIT_MOD_PATH/.claude-plugin/types"
-    echo "[ok] Copied board pane mod into $KIT_MOD_PATH (pinned, SPEC-066)"
-  fi
-  # A checkout path left by an earlier plugin-compat run leaves the list: one plugin dir, one load.
-  kit_register_mod_dir "$KIT_MOD_PATH" "$KIT_DIR/$KIT_MOD_REL"
+  for _m in $KIT_MODS; do
+    _mod_rel="$KIT_MOD_BASE/$_m"
+    KIT_MOD_PATH="$CLAUDE_DIR/dwarves-kit/$_mod_rel"
+    if [ ! -d "$KIT_DIR/$_mod_rel" ]; then
+      echo "[skip] mod $_m not in this checkout"
+      continue
+    fi
+    kit_mod_skip_dup "$_m" && continue
+    if [ -n "$DEST_REAL" ] && [ "$KIT_REAL" = "$DEST_REAL" ]; then
+      echo "[ok] Kit is installed in place; mod $_m already at $KIT_MOD_PATH"
+    else
+      # Copy, never symlink (SPEC-066). Only what the mod loads: tests and generated types stay behind.
+      rm -rf "$KIT_MOD_PATH"
+      mkdir -p "$KIT_MOD_PATH"
+      for _part in $KIT_MOD_PARTS; do
+        [ -e "$KIT_DIR/$_mod_rel/$_part" ] && cp -R "$KIT_DIR/$_mod_rel/$_part" "$KIT_MOD_PATH/$_part"
+      done
+      rm -rf "$KIT_MOD_PATH/.claude-plugin/types"
+      echo "[ok] Copied mod $_m into $KIT_MOD_PATH (pinned, SPEC-066)"
+    fi
+    # A checkout path left by an earlier plugin-compat run leaves the list: one plugin dir, one load.
+    kit_register_mod_dir "$KIT_MOD_PATH" "$KIT_DIR/$_mod_rel"
+  done
+  unset _m _mod_rel _part
 fi
 
 # 3. Symlink commands. Skipped when the kit is also installed as a Claude Code
@@ -864,17 +1054,8 @@ fi
 # bare-name symlinks would duplicate the slash menu and shadow same-named Anthropic
 # built-ins (/design was the first real collision). On a plugin install this step
 # instead removes any kit-owned bare symlinks a previous shell install left behind.
-PLUGINS_FILE="$CLAUDE_DIR/plugins/installed_plugins.json"
-if [ -f "$PLUGINS_FILE" ] && jq -e '.plugins | keys[] | select(startswith("kit@"))' "$PLUGINS_FILE" >/dev/null 2>&1; then
-  for CMD_FILE in "$KIT_DIR/commands/"*.md; do
-    CMD_NAME=$(basename "$CMD_FILE")
-    LINK="$CLAUDE_DIR/commands/$CMD_NAME"
-    if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$CMD_FILE" ]; then
-      rm "$LINK"
-      echo "[ok] Removed bare command symlink (plugin serves kit:${CMD_NAME%.md}): /${CMD_NAME%.md}"
-    fi
-  done
-  echo "[ok] Plugin install detected: commands served as kit:*, no bare symlinks"
+if [ "$KIT_PLUGIN_PRESENT" -eq 1 ]; then
+  kit_retire_bare_command_links
 else
   for CMD_FILE in "$KIT_DIR/commands/"*.md; do
     CMD_NAME=$(basename "$CMD_FILE")
@@ -887,16 +1068,28 @@ else
   done
 fi
 
-# 4. Copy skills (symlinks don't always work for skills). Loop over every
-# skills/*/SKILL.md the kit ships (glob, not a hardcoded single skill), so a newly
-# promoted top-level skill installs regardless of merge order with whatever branch
-# added it.
-for SKILL_FILE in "$KIT_DIR/skills/"*/SKILL.md; do
+# 4. Link skills from .agents/skills into Claude and user .agents roots.
+mkdir -p "$CLAUDE_DIR/skills" "$HOME/.agents/skills"
+for SKILL_FILE in "$KIT_DIR/.agents/skills/"*/SKILL.md; do
   [ -f "$SKILL_FILE" ] || continue
   SKILL_NAME="$(basename "$(dirname "$SKILL_FILE")")"
-  mkdir -p "$CLAUDE_DIR/skills/$SKILL_NAME"
-  cp "$SKILL_FILE" "$CLAUDE_DIR/skills/$SKILL_NAME/SKILL.md"
-  echo "[ok] Installed skill: $SKILL_NAME"
+  SKILL_SRC="$(cd -P "$KIT_DIR/.agents/skills/$SKILL_NAME" && pwd)"
+  for SKILL_DST in "$CLAUDE_DIR/skills/$SKILL_NAME" "$HOME/.agents/skills/$SKILL_NAME"; do
+    # Already the kit's folder (a link, or a skills root aliased to the kit): nothing to do.
+    [ "$(cd -P "$SKILL_DST" 2>/dev/null && pwd)" = "$SKILL_SRC" ] && continue
+    # An old install left a real folder holding only the copied SKILL.md under ~/.claude/skills.
+    if [ "$SKILL_DST" = "$CLAUDE_DIR/skills/$SKILL_NAME" ] && [ -d "$SKILL_DST" ] && [ ! -L "$SKILL_DST" ] \
+       && [ "$(ls -A "$SKILL_DST")" = "SKILL.md" ]; then
+      rm -rf "$SKILL_DST"
+    fi
+    if [ -L "$SKILL_DST" ]; then
+      case "$(readlink "$SKILL_DST")" in "$KIT_DIR"/*) ;; *) echo "[warn] $SKILL_DST links elsewhere; left as is"; continue ;; esac
+    elif [ -e "$SKILL_DST" ]; then
+      echo "[warn] $SKILL_DST is not the kit's; left as is"; continue
+    fi
+    ln -sfn "$KIT_DIR/.agents/skills/$SKILL_NAME" "$SKILL_DST"
+  done
+  echo "[ok] Linked skill: $SKILL_NAME"
 done
 
 # 4a. Output styles (SPEC-252): symlink every output-styles/<name>.md into
@@ -922,9 +1115,9 @@ fi
 
 # 4b. Install subagent definitions. Skipped when the plugin is cached: the plugin
 # already serves every agent under the kit: namespace, so a bare copy here is the
-# duplicate the compat branch retires. KIT_FORCE_FULL=1 bypasses compat for hooks
+# duplicate the compat branch retires. --force-both bypasses compat for hooks
 # and commands, not for agents, or the escape hatch reopens the duplicate.
-if [ -n "${PLUGIN_LIB:-}" ]; then
+if [ "$KIT_PLUGIN_PRESENT" -eq 1 ]; then
   echo "[ok] Agents served by the cached plugin; bare copies not installed"
 elif [ -d "$KIT_DIR/agents" ]; then
   # Note (ID-905): kit-internal dispatch references are plugin-qualified
@@ -962,10 +1155,10 @@ if [ -n "$KIT_CLI_NAMES" ]; then
 fi
 
 # 6. Install path-scoped rules templates
-if [ -d "$KIT_DIR/rules" ]; then
+if [ -d "$KIT_DIR/templates/rules" ]; then
   mkdir -p ".claude/rules"
   RULES_INSTALLED=0
-  for RULE_FILE in "$KIT_DIR/rules/"*.md; do
+  for RULE_FILE in "$KIT_DIR/templates/rules/"*.md; do
     RULE_NAME=$(basename "$RULE_FILE")
     # Only copy if the project doesn't already have this rule
     if [ ! -f ".claude/rules/$RULE_NAME" ]; then
@@ -1019,7 +1212,7 @@ if [ -f "$KIT_DIR/kit.toml" ] && [ -f "$SETTINGS_FILE" ] && command -v jq >/dev/
     source "$KIT_DIR/lib/config/kit-config.sh"
   }
   if _kit_load_config_resolver_for_style 2>/dev/null; then
-    KIT_STYLE_SCRATCH="$(mktemp -d)"
+    KIT_STYLE_SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")"
     OUTPUT_STYLE_NAME="$(KIT_CONFIG_ROOT="$KIT_DIR" KIT_PROJECT_ROOT="$KIT_STYLE_SCRATCH" \
       kit_config_get "output.style" "")"
     rmdir "$KIT_STYLE_SCRATCH" 2>/dev/null || true
@@ -1047,7 +1240,7 @@ fi
 # 6. Verify
 echo ""
 echo "=== Verification ==="
-echo "Modules: spine (always on) + ${KIT_ENABLED_MODULES:-<none opted in>}"
+echo "Modules: spine (always on) + ${KIT_ENABLED_MODULES:-<none opted in>}  (core by default: ${KIT_CORE_MODULES:-none})"
 KIT_NOT_ENABLED=""
 for _mod in $KIT_KNOWN_MODULES; do
   case " $KIT_ENABLED_MODULES " in
@@ -1058,7 +1251,7 @@ done
 unset _mod
 echo "  Not enabled:${KIT_NOT_ENABLED} team_mode(reserved)"
 echo "  --with <modules> to opt in, --prune --with <modules> to trim, kit.toml: $KIT_TOML"
-echo "  --no-mods to skip the Claude Code board pane mod"
+echo "  --no-mods to skip the Claude Code mods"
 echo "Hooks wired into settings.json:"
 printf '%s\n' $KIT_ENABLED_HOOK_NAMES | sort -u | while read -r h; do [ -n "$h" ] && echo "  [hook] $h"; done
 echo "Hooks directory (all shipped, not all wired): $KIT_DIR/hooks/"
@@ -1071,7 +1264,7 @@ ls -1 "$CLAUDE_DIR/commands/"*.md 2>/dev/null | while read f; do
 done
 
 echo "Skills:"
-find "$CLAUDE_DIR/skills" -name "SKILL.md" 2>/dev/null | while read f; do
+find -L "$CLAUDE_DIR/skills" -name "SKILL.md" 2>/dev/null | while read f; do
   DIR=$(dirname "$f")
   echo "  $(basename "$DIR")"
 done
@@ -1099,8 +1292,8 @@ echo "OFF by default. Turn one on per repo in <repo>/.kit.toml [gate] (adopt see
 echo "each key explained), or machine-wide in ~/.config/dwarves-kit/kit.toml. Safety gates are"
 echo "always on. Detail: $KIT_DIR/lib/gate/README.md 'Turning a gate on'."
 echo ""
-echo "Tip: opt into a module (board, session, advisor, cosmetic, queue, stats, quiz_gate,"
-echo "weekend_batch): bash $KIT_DIR/install.sh --with board,stats"
+echo "Tip: opt into a module ($(echo "$KIT_KNOWN_MODULES" | sed 's/ /, /g')):"
+echo "  bash $KIT_DIR/install.sh --with session,stats"
 echo "Tip: trim to exactly a set (drops anything previously wired, incl. an old all-hooks"
 echo "install): bash $KIT_DIR/install.sh --prune --with board"
 echo ""

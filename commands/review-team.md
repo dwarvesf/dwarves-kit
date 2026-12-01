@@ -104,7 +104,7 @@ problem (spaghetti growth), never a style nit , name the structural cause.
 [paste diff or list changed files]
 
 ## Architecture context (if available)
-[contents of this feature's dated research file, docs/research/*-<slug>-architecture.md, or the legacy docs/research/architecture.md, or CLAUDE.md patterns]
+[contents of this feature's dated research file, docs/research/*-<slug>-architecture.md, or the legacy docs/research/foundations/architecture.md, or CLAUDE.md patterns]
 ```
 
 **Lens 3: Test-coverage**
@@ -235,7 +235,7 @@ previously-rejected `bare-except:tools/notify.py` matches ONLY a fresh finding w
 finding-key. A different defect at the SAME file (a different slug) is a different finding-key
 and is NOT a match -- it always stays in the main findings set. Matching on file path alone
 would wrongly suppress every future novel defect at a file that has ANY prior rejection; see
-`docs/verification/spec-144-review-findings-memory.md` for the proof (a deliberately-broken
+`history/2026-10-27:docs/verification/spec-144-review-findings-memory.md` for the proof (a deliberately-broken
 file-only match rule going RED, restored to finding-key matching going GREEN).
 
 ### Step 3b: Validate verdict-driving findings
@@ -302,10 +302,10 @@ cross-lens WINNER in the summary is masking.
 - Test coverage: [X]/10
 - Combined: [X]/10
 
-## Verdict: SHIP / FIX THEN SHIP / DO NOT SHIP
+### Verdict: SHIP / FIX THEN SHIP / DO NOT SHIP
 ```
 
-Write the unified report as a `## Review` section IN the active spec (`docs/specs/SPEC-NNN-<slug>.md`, the active-spec review-section convention), **replacing** any prior `## Review` (replace-not-stack). Keep the per-lens findings as subsections (`### Security`, `### Architecture`, `### Test coverage`) and the open items under `### TODOs`. If no active spec exists, output the report inline in chat instead. NEVER write the review (or per-lens files) to fixed-name files in the repo root; that pattern collides across concurrent worktrees and sessions.
+Write the unified report as a `## Review` section IN the active spec (`docs/specs/SPEC-NNN-<slug>.md`, the active-spec review-section convention), **replacing** any prior `## Review` (replace-not-stack). Keep the per-lens findings as subsections (`### Security`, `### Architecture`, `### Test coverage`) and the open items under `### TODOs`. Inside the spec the verdict is a `### Verdict: SHIP / FIX THEN SHIP / DO NOT SHIP` line (a level-3 heading, so it stays inside `## Review`): `hooks/ship-gate.sh` reads the last such line there and refuses the push on `DO NOT SHIP`. If no active spec exists, output the report inline in chat instead. NEVER write the review (or per-lens files) to fixed-name files in the repo root; that pattern collides across concurrent worktrees and sessions.
 
 Record the verdict for lane telemetry, one line, now carrying the
 rejected-findings-memory counts: `findings=<K>` counts FRESH unsuppressed findings
@@ -315,6 +315,8 @@ only (unchanged meaning), `rejected=<M>` counts the Step 3a previously-rejected 
 ```
 bash lib/gate/gate-ledger.sh record <rid> review ran "<verdict> findings=<K> suppressed=<S> rejected=<M> actor=$(git config user.name)"
 ```
+
+Write `<verdict>` exactly as in the spec's `### Verdict:` line (`SHIP`, `FIX THEN SHIP` or `DO NOT SHIP`) and put it FIRST in the reason: `hooks/ship-gate.sh` reads it back (`gate-ledger.sh review-verdict <rid>`) and refuses the push when the spec's verdict line differs from it. Record it after the spec is written, and re-run both on a re-review.
 
 Close the `review` timing bracket opened at the top of this Process section:
 `bash lib/gate/gate-ledger.sh outcome <rid> review end caught=<true if the verdict is not SHIP, else false>`.

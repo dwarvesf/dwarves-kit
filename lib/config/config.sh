@@ -17,6 +17,7 @@
 #                               provenance, owning module
 #   config get <key>        -- the resolved effective value only (for scripting)
 #   config explain <key>    -- the full 4-level provenance chain + which level won
+#   config data [...]       -- where the runtime data lives and the opt-in move (lib/config/data.sh)
 # <key> is either the env var name (WAVE_CAP) or the dotted kit.toml key (mega.wave_cap).
 set -euo pipefail
 CONFIG_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -112,13 +113,22 @@ _seam_rows() {
 # (ledger.location: KIT_LEDGER_DIR is listed before DWARVES_KIT_LOG_DIR before the toml-only
 # default row, so a lookup by the bare key resolves to the canonical env var's row).
 _find_row() {
-  local key="$1" row env tk
-  while IFS= read -r row; do
-    [ -n "$row" ] || continue
-    env="$(_row_get "$row" 1)"; tk="$(_row_get "$row" 2)"
-    if [ "$env" = "$key" ] || [ "$tk" = "$key" ]; then printf '%s' "$row"; return 0; fi
-  done < <(_registry_rows)
-  return 1
+  local key="$1"
+  # One awk pass instead of two `$(_row_get)` forks per row. The split mirrors _row_get: swap
+  # the escaped pipe for a sentinel, split on `|`, trim, so an escaped pipe never opens a cell.
+  # No early exit: the writer behind the process substitution must never see a closed pipe.
+  K="$key" awk '
+    BEGIN { key = ENVIRON["K"] }
+    function cell(s) { gsub(/\001/, "|", s); gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    found || $0 == "" { next }
+    {
+      line = $0
+      gsub(/\\\|/, "\001", line)
+      split(line, f, "|")
+      if (cell(f[2]) == key || cell(f[3]) == key) { printf "%s", $0; found = 1 }
+    }
+    END { exit found ? 0 : 1 }
+  ' < <(_registry_rows)
 }
 
 # _default_value <cell> -- the MACHINE value of a registry Default cell. The cell is authored
@@ -489,13 +499,14 @@ cmd_seams() {
 
 usage() {
   cat <<'EOF'
-usage: config {list|get|explain|seams} [args...]
+usage: config {list|get|explain|seams|data} [args...]
 
   config list             every declared knob: key, status, effective value, provenance, module
   config get <key>        the resolved effective value only (env var name or dotted kit.toml key)
   config explain <key>    the full 4-level provenance chain (env > project > kit-root > default)
   config seams [--check]  cross-kit seam report: KEY KIND VALUE STATUS FILLED-BY;
                           --check exits 1 if any row is unresolved
+  config data [where|path|move]  where the runtime data lives, and the opt-in move (config data --help)
 
 `config set` is not built. Hand-edit <project>/.kit.toml to change a project-level value; the
 kit-root default lives in kit.toml. See this module's own config-surface design doc.
@@ -520,6 +531,7 @@ main() {
     get) shift; cmd_get "$@" ;;
     explain) shift; cmd_explain "$@" ;;
     seams) shift; cmd_seams "$@" ;;
+    data) shift; exec bash "$CONFIG_SELF/data.sh" "$@" ;;
     ""|-h|--help|help) usage ;;
     *) echo "config: unknown verb '$verb'" >&2; usage >&2; return 64 ;;
   esac

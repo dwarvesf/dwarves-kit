@@ -1,0 +1,14 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{HOME}}/transcript.jsonl",
+  "cwd": "{{REPO}}",
+  "hook_event_name": "PreToolUse",
+  "model": "model",
+  "permission_mode": "default",
+  "turn_id": "{{TURN}}",
+  "tool_name": "Bash",
+  "tool_use_id": "{{CALL_ID}}",
+  "tool_input": {
+    "command": "{{COMMAND}}"
+  }
+}

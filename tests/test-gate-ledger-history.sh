@@ -9,6 +9,8 @@
 # Run: bash tests/test-gate-ledger-history.sh   (exit 0 = all AC green)
 
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 GL="$KIT_DIR/lib/gate/gate-ledger.sh"
 
@@ -17,12 +19,14 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ]; then echo -e "  ${GREEN}PASS${NC} $1"; PASS=$((PASS+1)); else echo -e "  ${RED}FAIL${NC} $1"; FAIL=$((FAIL+1)); fi; }
 
 TMPS=()
-_mk() { local d; d="$(mktemp -d)"; TMPS+=("$d"); printf '%s' "$d"; }
+_mk() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; TMPS+=("$d"); printf '%s' "$d"; }
 cleanup() { local d; for d in "${TMPS[@]:-}"; do [ -n "$d" ] && rm -rf "$d" 2>/dev/null; done; }
 trap cleanup EXIT
 
 LOGD=""
-gl() { env DWARVES_KIT_LOG_DIR="$LOGD" bash "$GL" "$@"; }
+# `study` is a vertical kit's overlay lane: a plain START may use it once its plan sits in lanes.d.
+LANES_D="$(_mk)"; printf ' 1. study  required\n' > "$LANES_D/study.plan"
+gl() { env DWARVES_KIT_LOG_DIR="$LOGD" DWARVES_KIT_LANES_D="$LANES_D" bash "$GL" "$@"; }
 new_log() { LOGD="$(_mk)/logs"; mkdir -p "$LOGD/runs"; }
 
 echo "=== gate-ledger history (ID-444) ==="

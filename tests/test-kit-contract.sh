@@ -2,7 +2,7 @@
 # always: the naming contract scans every module in the tree
 # test-kit-contract.sh -- SPEC-200: the standing contract EVERY kit module must satisfy.
 #
-# The rules in docs/kit-contract.md, executable. Not style policing: each rule below exists
+# The rules in docs/reference/kit-contract.md, executable. Not style policing: each rule below exists
 # because its violation already shipped and cost something (the cite is in the rule's header).
 #
 # C1  NAMING     no kit-owned name carries the host-agent prefix (`cc-` / `CC_*`).
@@ -34,6 +34,8 @@
 #
 # Run: bash tests/test-kit-contract.sh
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$KIT" || exit 1
 
@@ -43,9 +45,9 @@ ok()  { printf "  ${GREEN}PASS${NC} %s\n" "$1"; PASS=$((PASS+1)); }
 bad() { printf "  ${RED}FAIL${NC} %s %s\n" "$1" "${2:-}"; FAIL=$((FAIL+1)); }
 chk() { if [ -z "$2" ]; then ok "$1"; else bad "$1" "(offenders: $(echo "$2" | tr '\n' ' '))"; fi; }
 
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; trap 'rm -rf "$TMP"' EXIT
 
-# Modules = the kit's DECLARED module list (install.sh KIT_KNOWN_MODULES, the same list
+# Modules = the kit's DECLARED module list (lib/config/modules.tsv, the same list
 # lib/config/module-registry.md is completeness-checked against) mapped to their lib/ dirs,
 # UNION any lib/ dir carrying a tool.toml.
 #
@@ -69,7 +71,7 @@ module_home() {  # module_home <module> -> its dir, or "" for "documented elsewh
   case "$1" in
     quiz-gate)      echo "lib/gate" ;;        # lib/gate/quiz-gate.sh
     weekend-batch)  echo "lib/reflect" ;;     # lib/reflect/weekend-batch.sh (renamed from lib/learn by ADR-0036)
-    bridge)         echo "lib/board" ;;       # lib/board/board-mirror.sh + board-writeback.sh
+    bridge)         echo "lib/board" ;;       # lib/adapters/hermes/board-mirror.sh + board-writeback.sh; the home stays lib/board (board.sh)
     worktree)       echo "lib/worktree-provision" ;;
     advisor)        echo "" ;;                # an AGENT (agents/advisor.md), not a lib module
     *)              for d in "lib/$1" "lib/${1//-/_}"; do [ -d "$d" ] && { echo "$d"; return; }; done
@@ -78,7 +80,7 @@ module_home() {  # module_home <module> -> its dir, or "" for "documented elsewh
 }
 modules() {
   {
-    grep -o '^KIT_KNOWN_MODULES="[^"]*"' install.sh | sed 's/.*"\(.*\)"/\1/' | tr ' ' '\n' \
+    bash -c "source lib/config/modules.sh; kit_modules_known" | tr ' ' '\n' \
       | sed 's/_/-/g' | while read -r m; do
           [ -n "$m" ] || continue
           h="$(module_home "$m")"
@@ -143,6 +145,14 @@ echo "== C2 wiring: every module executable is reachable from an operator surfac
 # only the session family (dispatched by lib/session/session.sh, asserted below) and
 # add-backlog (called by board.sh).
 WIRING_EXEMPT='session-observe|session-report|session-semantic|session-intel|session-recall|session-audit|add-backlog'
+c2_wired() {  # c2_wired <name> <paths...>: whole-token code match outside comments
+  local name="${1:-}" pat; [ $# -ge 2 ] && [ -n "$name" ] || return 1; shift
+  pat="$(printf '%s\n' "$name" | LC_ALL=C sed 's/[][\\^$.*+?(){}|]/\\&/g')"
+  { LC_ALL=C grep -rhIF -- "$name" "$@" 2>/dev/null || :; } \
+    | LC_ALL=C sed -e '/^[[:space:]]*#/d' -e 's/[[:blank:]]#.*//' \
+    | LC_ALL=C grep -E "(^|[^A-Za-z0-9_.-])${pat}(\$|[^A-Za-z0-9_./-])" >/dev/null
+}
+c2_unwired() { ( cd "$1" || exit 1
 unwired=""
 while IFS= read -r exe; do
   base="$(basename "$exe")"
@@ -153,9 +163,10 @@ while IFS= read -r exe; do
   # it exists so an old call-site keeps working. Requiring a bin/ shim for the shim is silly.
   grep -q 'is deprecated, use' "$exe" 2>/dev/null && continue
   # reachable if a bin/ entry mentions it, a lib/*/*.sh dispatcher execs it, or a hook calls it
-  if ! grep -rqF "$base" bin lib/*/*.sh hooks 2>/dev/null; then unwired="$unwired$exe\n"; fi
+  if ! c2_wired "$base" bin lib/*/*.sh hooks; then unwired="$unwired$exe\n"; fi
 done < <(find lib -path '*/bin/*' -type f -perm -u+x -not -path '*/.venv/*' -not -path '*/target/*' 2>/dev/null | sort)
-chk "no module executable is unreachable from bin/ or a dispatcher" "$(printf "%b" "$unwired")"
+printf "%b" "$unwired"; ); }
+chk "no module executable is unreachable from bin/ or a dispatcher" "$(c2_unwired .)"
 
 # C2b: the exempt list is not a free pass. Every exempt name must be provably reached by a
 # dispatcher case or a wrapper, or it is unwired and merely hiding behind the exemption.
@@ -218,7 +229,9 @@ chk "every module has a test (module-local or repo-root)" "$(printf "%b" "$untes
 
 # ---------------------------------------------------------------- C5 proposal currency
 echo "== C5 currency: proposers stage blocks, never write a board =="
-# Anything that writes a `## [staged]` block must get it from the ONE renderer.
+# Anything that writes a `## [staged]` block must get it from the ONE renderer. The jq twin
+# lib/reflect/staging-format.jq is the one file allowed to define a second copy: the bash hooks
+# cannot import the Python, and tests/test-staging-format-jq.sh pins the twin to it byte for byte.
 bespoke=""
 while IFS= read -r f; do
   case "$f" in
@@ -245,7 +258,7 @@ while IFS= read -r f; do
 # lint had never seen.)
 done < <(grep -rlI '## \[staged\]' lib hooks --exclude='*.md' --exclude-dir=.venv \
            --exclude-dir=target --exclude-dir=__pycache__ 2>/dev/null \
-         | grep -v 'staging-format.py' | sort)
+         | grep -v 'staging-format\.py\|staging-format\.jq' | sort)
 chk "every staged-block writer goes through the one renderer" "$(printf "%b" "$bespoke")"
 
 # No proposer appends to a BACKLOG.md (the human gate `board promote` owns that write).
@@ -317,7 +330,7 @@ chk "no unquoted workflow scalar carries a colon-space (breaks the whole file)" 
 
 # ---------------------------------------------------------------- C9 dispatch claims are true
 echo "== C9 lens wiring: every 'dispatched by /X' claim is real =="
-# README's agent roster and each agent's own frontmatter both name the command that dispatches
+# The MANUAL agent roster and each agent's own frontmatter both name the command that dispatches
 # them. Three README cells and one frontmatter were WRONG on 2026-07-14 (acceptance-verifier
 # claimed /execute, brief-reviewer claimed /spec, security-reviewer claimed /review; none of
 # those commands mentions the agent). A prose claim about wiring is a claim a grep can check.
@@ -340,12 +353,12 @@ for agent_md in agents/*.md; do
     [ -f "commands/$cmd.md" ] || continue                       # not a command name, skip
     dispatches "commands/$cmd.md" "$a" || badclaim="$badclaim $a:frontmatter-claims-/$cmd"
   done
-  # commands named in README's roster row for this agent (that column IS a wiring claim)
-  row="$(grep -m1 "^| $a |" README.md || true)"
+  # commands named in the MANUAL roster row for this agent (that column IS a wiring claim)
+  row="$(grep -m1 "^| \`$a\` |" docs/MANUAL.md || true)"
   [ -n "$row" ] || continue
   for cmd in $(printf '%s' "$row" | cut -d'|' -f3 | grep -oE '/(kit:)?[a-z-]+' | sed 's|^/||; s|^kit:||' | sort -u); do
     [ -f "commands/$cmd.md" ] || continue
-    dispatches "commands/$cmd.md" "$a" || badclaim="$badclaim $a:README-claims-/$cmd"
+    dispatches "commands/$cmd.md" "$a" || badclaim="$badclaim $a:MANUAL-claims-/$cmd"
   done
 done
 chk "no agent claims a dispatcher that does not dispatch it" "$badclaim"
@@ -373,7 +386,13 @@ rm -f "$TMP/nc/plant.py" "$TMP/nc/plant.sh" "$TMP/nc/plant2.sh"
 
 # C2: an unwired executable in a module bin/ (the session-audit / skill-improve shape)
 printf '#!/usr/bin/env bash\necho hi\n' > "$TMP/nc/bin/totally-unwired"; chmod +x "$TMP/nc/bin/totally-unwired"
-if ! grep -rqF "totally-unwired" bin lib/*/*.sh hooks 2>/dev/null; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
+if ! c2_wired "totally-unwired" bin lib/*/*.sh hooks; then ok "C2 would catch an unwired module executable"; else bad "C2 is vacuous"; fi
+mkdir -p "$TMP/nc/c2/lib/m/bin" "$TMP/nc/c2/bin" "$TMP/nc/c2/hooks"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP/nc/c2/lib/m/bin/c2-whole"; chmod +x "$TMP/nc/c2/lib/m/bin/c2-whole"
+printf '# c2-whole\necho ok # c2-trail\nexec bar-c2-pre\nexec c2-post-bar\nexec "$DIR/c2-dir/sub"\nexec c2Xdot # c2.dot\necho "\303\251c2-real"\nexec "$DIR/c2-real" "$@"\n' > "$TMP/nc/c2/bin/disp"
+[ "$(c2_unwired "$TMP/nc/c2")" = "lib/m/bin/c2-whole" ] && ok "C2 loop catches comment-only exe" || bad "C2 loop missed comment-only exe"
+for n in c2-whole c2-trail c2-pre c2-post c2-dir c2.dot; do ! c2_wired "$n" "$TMP/nc/c2/bin" && ok "C2 rejects $n" || bad "C2 accepted $n"; done
+LC_ALL= LC_CTYPE= LANG=en_US.UTF-8 c2_wired "c2-real" "$TMP/nc/c2/bin" && LC_ALL= LC_CTYPE= LANG=C c2_wired "c2-real" "$TMP/nc/c2/bin" && ok "C2 accepts real call under UTF-8 and C" || bad "C2 rejected real call"
 
 # C5: a bespoke writer that name-drops the renderer IN A COMMENT (the evasion that passed)
 printf '# uses staging-format.py conventions\nprint("## [staged] forged")\n' > "$TMP/nc/lib/bespoke.py"

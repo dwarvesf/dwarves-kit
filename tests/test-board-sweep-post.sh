@@ -26,7 +26,7 @@ PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf "  ok   %s\n" "$1"; }
 bad() { FAIL=$((FAIL+1)); printf "  FAIL %s\n" "$1"; }
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'command rm -rf "$WORK"' EXIT
 
 BOARDS="$WORK/boards.txt"
@@ -131,7 +131,7 @@ case "$stored" in
   *) ok "long token shape redacted from the stored reason";;
 esac
 [ -n "$stored" ] && ok "a (scrubbed) reason was still stashed" || bad "reason lost entirely by redaction"
-perm="$(stat -f %Lp "$WORK/state-redact.json" 2>/dev/null || stat -c %a "$WORK/state-redact.json" 2>/dev/null)"
+perm="$(stat -c %a "$WORK/state-redact.json" 2>/dev/null || stat -f %Lp "$WORK/state-redact.json" 2>/dev/null)"
 [ "$perm" = "600" ] && ok "state file written 0600" || bad "state file perms $perm (want 600)"
 
 echo "case embed-budget (8 fat repos on one rail -> total <= 6000, summary field):"

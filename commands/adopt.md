@@ -2,7 +2,7 @@
 description: "Adopt the current (or a target) repo into the dwarves-kit operate-contract: write a small AGENTS.md pointer (never over a repo's own file) + a CLAUDE.md loader + a WORKFLOW pointer + the proof marker, idempotently, and wire the lane/loop-type/proof classifiers so the ship-gate engages."
 ---
 
-You are adopting a repo into the dwarves-kit operating layer. This installs the operate-contract
+You are adopting a repo into the devkit operating layer. This installs the operate-contract
 so that, from now on, an agent working in that repo classifies the work and picks a lane before
 coding, and the ship-gate engages on push.
 
@@ -24,25 +24,39 @@ or `--single-source` (see below).
 
 ## What adoption installs
 
-- `AGENTS.md` -- a small pointer (about 1KB: four rules plus where the full contract lives), not a
+- `AGENTS.md` -- a small pointer (about 1KB: four default rules that yield to the repo's own rules, plus where the full contract lives), not a
   copy of the 18KB contract. A repo's own `AGENTS.md` is never overwritten; an unmodified old kit
   copy is replaced only by `--refresh --swap-agents`, and an edited file gets a drift line.
-- a `CLAUDE.md` loader pointer (Claude Code auto-loads CLAUDE.md, not AGENTS.md).
+- a `CLAUDE.md` loader pointer (Claude Code auto-loads CLAUDE.md, not AGENTS.md). Skipped when the repo sets `[adopt] agents_only = true` (see `## adopt.agents_only` below).
 - `WORKFLOW.md` -- a pointer to the installed kit's lane x phase matrix (not a 49KB copy).
 - `docs/verification/README.md` -- the proof marker that makes the ship-gate engage.
 - `.kit.toml` -- an OPT-IN starter override of the kit-root defaults. Created
   only on a fresh adopt (never overwritten afterward); `--with` seeds the named modules
-  `true` instead of inheriting the kit-root default. Edit `[modules]` any time and re-run
+  `true` instead of inheriting the kit-root default. `--with` names the exact set, so a core module
+  you leave out starts `false` (`install.sh --with` differs: it adds to the core set). Without `--with`
+  only `core` modules, today `board`, start `true`; every other module is opt-in. Edit `[modules]` any time and re-run
   `/kit:adopt` (or `--refresh`) to re-wire. Its `[gate]` block is where the blocking quality
-  gates are turned on for this repo (they are OFF by default): adopt seeds `proof_of_done`,
-  `lane_gates`, `understanding_gate`, and `commit_format` with the values that resolved at adopt
-  time and a comment explaining each; set one to `true`, commit, and it applies from the next
-  hook fire (no re-adopt). Safety gates have no key. Detail: `lib/gate/README.md` "Turning a gate on".
+  gates are set for this repo. A fresh seed turns `proof_of_done` and `lane_gates` ON (the kit
+  root keeps them off for a raw install, so a repo adopted before this change keeps whatever its
+  file says); an operator `kit.toml` that names either key still wins. `understanding_gate` and
+  `commit_format` are seeded with the values that resolved at adopt time (off by default), and
+  `board_row_gate`, `fixture_identities` and `review_verdict` default ON. Every key gets a comment,
+  and the block says how to turn each seeded gate off: set `proof_of_done = false` or
+  `lane_gates = false` and commit. Changes apply from the next hook fire (no re-adopt). Adopt only
+  seeds a fresh file: an existing `.kit.toml` is never touched, so a key the repo set or deleted
+  stays as it is. Safety gates have no key. Detail: `lib/gate/README.md` "Turning a gate on".
+- A one-time move of old kit logs into the durable ledger root (`lib/telemetry/kit-migrate.sh`),
+  which `install.sh` also runs. It is the only place logs are copied; a hook or resolver never
+  copies. `--check` and `--dry-run` skip it.
 - `.claude/settings.json` hook entries for this project's currently-enabled hook-bearing
-  modules (`board`, `session`, `advisor`, `cosmetic`) -- a targeted jq MERGE, re-wired on
-  every adopt run from the project's CURRENT `.kit.toml`, never a wholesale file rewrite.
-  Command/skill modules (`queue`, `stats`, `quiz_gate`, `weekend_batch`, `bridge`) need no
-  settings.json entry.
+  modules -- a targeted jq MERGE, re-wired on every adopt run from the project's CURRENT
+  `.kit.toml`, never a wholesale file rewrite. The module list and each module's hooks come from
+  `lib/config/modules.tsv`, the one table `install.sh` reads too; a module with no hook there
+  (`queue`, `stats`, ...) needs no settings.json entry. On a machine with the kit plugin installed
+  adopt leaves the project's `settings.json` alone (it adds no hooks and strips none), because the
+  plugin's `hooks.json` already registers every hook under a different command string, a second set
+  would fire twice, and the project file is committed and shared; the output line says so. A hook your
+  own `~/.claude/settings.json` also wires is fine: Claude Code runs an identical handler once.
 
 To adopt several repos at once, use `bin/wrap adopt <repo>...` instead of running the driver per repo. It dry-runs by default, and with `--apply` it opens and lands one adoption PR per repo. See the `adopt` bullet in `commands/wrap.md`.
 
@@ -59,6 +73,17 @@ Already in that shape: a no-op. Both files exist and genuinely differ, or neithe
 refuses (exit 1) and writes nothing, so the operator merges by hand. The root-only knob
 `adopt.single_source` (default `false`) turns this mode on without the flag; `--no-single-source`
 overrides a `true` knob back off.
+
+## `adopt.agents_only`
+
+For a repo that wants `AGENTS.md` as its ONLY instruction file. Set `[adopt] agents_only = true`
+in the repo's `.kit.toml` (or in the operator `kit.toml`). Then `adopt` and `adopt --refresh` never
+create, restore or edit `CLAUDE.md`, and an existing `CLAUDE.md` is left exactly as found. The
+operate-contract block lands in `AGENTS.md` (the block `--single-source` writes), `--check` no
+longer needs `CLAUDE.md`, and the knob wins over `--single-source`. Default `false`: the
+`CLAUDE.md` loader, as before. Needs Claude Code v2.1.277 or later, which reads `AGENTS.md`
+directly when no `CLAUDE.md` exists in the working directory or above it; before v2.1.281 some
+sessions (Bedrock, telemetry off) read only `CLAUDE.md`.
 
 ## Overlays and seams
 

@@ -50,14 +50,21 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# The CC-only-enforcement statement (PHILOSOPHY honesty rule: never over-claim
-# portable enforcement). A drift to "enforcement is portable" would be a lie.
+# The enforcement-boundary statement (PHILOSOPHY honesty rule: never over-claim
+# portable enforcement). Claude Code enforces everything; Codex, Antigravity (agy),
+# and Devin route the 12 shared PreToolUse and Stop guards through hooks/anchor-root.sh --runtime
+# (with explicit owner trust/registration); any other runtime is advisory. A drift to
+# "enforcement is portable" would be a lie.
 TOTAL=$((TOTAL + 1))
-if grep -qF 'Enforcement is Claude-Code-only' "$AGENTS_MD" 2>/dev/null; then
-  echo -e "  ${GREEN}PASS${NC} AGENTS.md states enforcement is Claude-Code-only"
+if grep -qF '**Claude Code** enforces everything' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'hooks/anchor-root.sh --runtime' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'Codex, Antigravity' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'Devin' "$AGENTS_MD" 2>/dev/null \
+   && grep -qF 'advisory only' "$AGENTS_MD" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} AGENTS.md states the enforcement boundary (Claude Code all, Codex/agy/Devin shared entry, others advisory)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} AGENTS.md lost the CC-only-enforcement statement"
+  echo -e "  ${RED}FAIL${NC} AGENTS.md lost the enforcement-boundary statement"
   FAIL=$((FAIL + 1))
 fi
 
@@ -75,31 +82,28 @@ for SECTION in "Context-to-read" "Constraints" "Operating rules" "Validation loo
   fi
 done
 
-# Low-cost regression guards: TASK-003 (hello-spec AGENTS.md w/ "Pause if") and
-# TASK-006 (spec.md template's "## After state"). Pin both so they cannot silently
-# regress.
+# Low-cost regression guards: the hello-spec AGENTS.md is the pointer file adopt writes
+# (lib/adopt/AGENTS.pointer.md), and TASK-006 (spec.md template's "## After state").
+# Pin both so they cannot silently regress.
 DEMO_AGENTS="$KIT_DIR/examples/hello-spec/AGENTS.md"
 TOTAL=$((TOTAL + 1))
-if [ -f "$DEMO_AGENTS" ] && grep -qF 'Pause if' "$DEMO_AGENTS" 2>/dev/null; then
-  echo -e "  ${GREEN}PASS${NC} examples/hello-spec/AGENTS.md exists + carries 'Pause if' (TASK-003)"
+if [ -f "$DEMO_AGENTS" ] && grep -qF 'kit:agents-pointer' "$DEMO_AGENTS" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} examples/hello-spec/AGENTS.md exists + carries the kit:agents-pointer marker"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} examples/hello-spec/AGENTS.md missing or lost 'Pause if'"
+  echo -e "  ${RED}FAIL${NC} examples/hello-spec/AGENTS.md missing or lost the kit:agents-pointer marker"
   FAIL=$((FAIL + 1))
 fi
 
-# Review issue 2: the downstream template (the file real projects copy) must pin
-# all four zone headings too, not just "Pause if" - same teeth as the kit root.
-for ZONE in "## 1. Read in this order" "## 2. Task loop" "## 3. Done means" "## 4. Pause if (ask a human)"; do
-  TOTAL=$((TOTAL + 1))
-  if grep -qF "$ZONE" "$DEMO_AGENTS" 2>/dev/null; then
-    echo -e "  ${GREEN}PASS${NC} examples/hello-spec/AGENTS.md has zone '$ZONE'"
-    PASS=$((PASS + 1))
-  else
-    echo -e "  ${RED}FAIL${NC} examples/hello-spec/AGENTS.md missing zone '$ZONE'"
-    FAIL=$((FAIL + 1))
-  fi
-done
+# The example must stay what adopt writes today: same text as the pointer template.
+TOTAL=$((TOTAL + 1))
+if [ -f "$DEMO_AGENTS" ] && cmp -s "$DEMO_AGENTS" "$KIT_DIR/lib/adopt/AGENTS.pointer.md"; then
+  echo -e "  ${GREEN}PASS${NC} examples/hello-spec/AGENTS.md matches lib/adopt/AGENTS.pointer.md"
+  PASS=$((PASS + 1))
+else
+  echo -e "  ${RED}FAIL${NC} examples/hello-spec/AGENTS.md drifted from lib/adopt/AGENTS.pointer.md"
+  FAIL=$((FAIL + 1))
+fi
 
 TOTAL=$((TOTAL + 1))
 if grep -qF '## After state' "$KIT_DIR/commands/spec.md" 2>/dev/null; then
@@ -138,7 +142,7 @@ done
 # exercises the jq clean+merge path. This test pre-seeds settings.json with a
 # THIRD-PARTY hook (a command that does NOT contain "dwarves-kit") and asserts the
 # merge preserves it, yields valid JSON, and still pulls in a dwarves-kit hook.
-MERGE_HOME=$(mktemp -d)
+MERGE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX") || exit 1
 mkdir -p "$MERGE_HOME/.claude"
 THIRD_PARTY_CMD="/opt/acme/hooks/audit-log.sh"
 # Build the pre-existing settings via jq so it is always well-formed JSON.

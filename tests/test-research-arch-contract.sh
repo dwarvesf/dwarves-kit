@@ -5,7 +5,7 @@
 # research subagent with no prior spec or test coverage) AND its dispatch
 # contract in commands/spec.md Step 2, from both sides. One assertion per
 # SPEC-210 Test plan row (rows 1-24; row 25 is the one-time recorded live
-# negative control, see docs/verification/backfill-research-arch.md).
+# negative control, see history/2026-10-27:docs/verification/backfill-research-arch.md).
 # Exact-string pins are the point: the tested contract IS the prose, so a
 # reword breaks the row and prompts a re-verify (same stance as SPEC-208/209).
 #
@@ -125,7 +125,7 @@ echo "=== Row 24: in-suite NEGATIVE CONTROL (scratch copy, never the tracked fil
 # discriminate. Substring strip, not line delete: row 16's pin and row 17's pin
 # share one physical line of the agent body (SPEC-210 coverage notes), so only
 # a substring removal keeps the blast radius at exactly one pin.
-NC_DIR="$(mktemp -d -t research-arch-contract-nc.XXXXXX)"
+NC_DIR="$(mktemp -d "${TMPDIR:-/tmp}/research-arch-contract-nc.XXXXXX")" || exit 1
 trap 'rm -rf "$NC_DIR"' EXIT
 sed 's/ Patterns, not exhaustive listings\.//' "$A" > "$NC_DIR/mut.md"
 

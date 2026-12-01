@@ -6,7 +6,7 @@
 
 Backfilled design record for `dashboard.py` (operator direction 2026-07-25: "clone them
 all, every feature and render, using our session data... apply the kit... backfill
-design docs"). Feature source: `docs/research/2026-07-25-fiddler-control-plane-features.md`
+design docs"). Feature source: `history/2026-10-27:docs/research/2026-07-25-fiddler-control-plane-features.md`
 (blog + screenshots + docs-index scan). Consuming rows: ID-425 (+ ID-424 replay).
 
 ## Surface map (ours ↔ data source ↔ Fiddler analogue)
@@ -35,12 +35,15 @@ appear in output).
 ## Alert rule schema (plain files, template-based)
 
 ```json
-{"id": "override-rate", "metric": "override_rate", "op": ">", "threshold": 0.15,
+{"id": "override-rate", "metric": "hand_override_rate", "op": ">", "threshold": 0.15,
  "severity": "warn", "note": "..."}
 ```
 
 Metrics available: runs, repos, gate_records, ran, skipped, overridden,
-override_rate, skip_rate, misfires, misfire_rate, full_conformance, conf_known.
+override_rate, hand_overridden, hand_override_rate, skip_rate, misfires, misfire_rate, full_conformance, conf_known.
+`hand_override_rate` counts overrides tagged `via=hand` (or untagged, an old row) on phases the
+run's lane requires, over all gate records; plan, batch, inherit and lane-lower overrides are not
+a person waiving a required gate. `override_rate` still counts every override.
 Default rules ship in code (`DEFAULT_ALERTS`) and as `examples/alerts.json`;
 `--alerts FILE` overrides. Evaluation is at build time by design (N6
 propose-never-dispose; a live alerting daemon is a separately-argued step).

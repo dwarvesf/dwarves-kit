@@ -161,19 +161,20 @@ STRAY_PLANNING=$(grep -rn '\.planning' "$KIT_DIR/commands/" "$KIT_DIR/hooks/" 2>
 assert_eq "no .planning/ refs in commands/ or hooks/ (fallback removed)" "0" "$STRAY_PLANNING"
 
 # SPEC-005: the state model is documented (the dual-mode detection itself is
-# behavior-tested in test-hooks.sh). Backlog schema + architecture state-model
-# section + the goal-registry ADR must exist; agents/ carry no stray .planning ref.
+# behavior-tested in test-hooks.sh). The backlog status vocabulary (the board itself is not
+# in the public tree) + architecture state-model section + the goal-registry ADR must
+# exist; agents/ carry no stray .planning ref.
 TOTAL=$((TOTAL + 1))
-if grep -qF '## Schema' "$KIT_DIR/_meta/BACKLOG.md" 2>/dev/null; then
-  echo -e "  ${GREEN}PASS${NC} BACKLOG.md has the Active-queue Schema section (SPEC-005)"
+if bash "$KIT_DIR/lib/board/backlog.sh" states 2>/dev/null | grep -qx 'claimed'; then
+  echo -e "  ${GREEN}PASS${NC} backlog.sh states carries the Active-queue status vocabulary (SPEC-005)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} BACKLOG.md missing the Schema section"
+  echo -e "  ${RED}FAIL${NC} backlog.sh states lost the status vocabulary"
   FAIL=$((FAIL + 1))
 fi
 
 TOTAL=$((TOTAL + 1))
-if grep -qF '## State model' "$KIT_DIR/docs/architecture.md" 2>/dev/null; then
+if grep -qF '## State model' "$KIT_DIR/docs/reference/architecture.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} architecture.md has the State model section (SPEC-005)"
   PASS=$((PASS + 1))
 else
@@ -225,7 +226,7 @@ else
   FAIL=$((FAIL + 1))
 fi
 TOTAL=$((TOTAL + 1))
-if grep -qF 'Loop boundaries' "$KIT_DIR/docs/PHILOSOPHY.md" 2>/dev/null; then
+if grep -qF 'Loop boundaries' "$KIT_DIR/docs/reference/PHILOSOPHY.md" 2>/dev/null; then
   echo -e "  ${GREEN}PASS${NC} PHILOSOPHY has the bounded/unbounded loop note (SPEC-006)"
   PASS=$((PASS + 1))
 else
@@ -256,7 +257,7 @@ else
 fi
 
 # SPEC-004: the absorption ritual + the /kit:absorb command exist with their contract.
-ABS_DOC="$KIT_DIR/docs/ABSORPTION.md"
+ABS_DOC="$KIT_DIR/docs/absorption/README.md"
 for HEADING in "## The external lane" "## Interest areas" "## Seed list" "## The adoption rubric" "## The gate"; do
   TOTAL=$((TOTAL + 1))
   if grep -qF "$HEADING" "$ABS_DOC" 2>/dev/null; then
@@ -267,7 +268,7 @@ for HEADING in "## The external lane" "## Interest areas" "## Seed list" "## The
     FAIL=$((FAIL + 1))
   fi
 done
-for ABSFILE in "docs/ABSORPTION.md" "docs/absorption/TEMPLATE.md" "docs/absorption/README.md" "commands/absorb.md"; do
+for ABSFILE in "docs/absorption/README.md" "docs/absorption/TEMPLATE.md" "docs/absorption/README.md" "commands/absorb.md"; do
   TOTAL=$((TOTAL + 1))
   if [ -f "$KIT_DIR/$ABSFILE" ]; then
     echo -e "  ${GREEN}PASS${NC} $ABSFILE exists (SPEC-004)"
@@ -369,7 +370,7 @@ RC=0; fhas "$VALIDATE_CMD" "A finding is CRITICAL only if the spec's own tests w
 assert_eq "spec-validate.md: critical only if the spec's own tests would miss it" "0" "$RC"
 RC=0; fhas "$SPEC_CMD_F" 'one reviewer reads only the fold diff' || RC=1
 assert_eq "spec.md step 5: fold-diff check is the default re-check" "0" "$RC"
-RC=0; fhas "$SPEC_CMD_F" 'Validate ran "fold-diff check pass after NEEDS REVISION"' || RC=1
+RC=0; fhas "$SPEC_CMD_F" 'Validate ran "fold-diff check pass after NEEDS-REVISION"' || RC=1
 assert_eq "spec.md step 5: a clean normal-lane fold-diff check records Validate ran" "0" "$RC"
 RC=0; grep -rqE '^\|\|\|\|\|\|\| ' "$KIT_DIR/commands" && RC=1
 assert_eq "commands/: no leftover diff3 conflict-base markers" "0" "$RC"
@@ -377,8 +378,8 @@ RC=0; fhas "$SPEC_CMD_F" 'docs/implementation-notes/<slug>.md` for the builder' 
 assert_eq "spec.md and spec-validate.md route build-catchable warnings to implementation notes" "0" "$RC"
 RC=0; fhas "$KIT_DIR/docs/WORKFLOW.md" 'copies its `Lane:` from `lib/classify/lane-classify.sh`' && fhas "$KIT_DIR/docs/WORKFLOW.md" 'a misroute' || RC=1
 assert_eq "WORKFLOW.md: a kit spec copies its lane from the classifier; full by habit is a misroute" "0" "$RC"
-RC=0; fhas "$SPEC_CMD_F" 'Validate ran "APPROVED critical=0 warnings=<K> fresh agent=<id>"' && fhas "$SPEC_CMD_F" 'Validate skipped "NEEDS REVISION: <criticals>"' || RC=1
-assert_eq "spec.md: the lead records ran on APPROVED, skipped otherwise" "0" "$RC"
+RC=0; fhas "$SPEC_CMD_F" 'Validate ran "APPROVED critical=0 warnings=<K> fresh agent=<id>"' && fhas "$SPEC_CMD_F" 'Validate rejected "NEEDS-REVISION: <criticals>"' || RC=1
+assert_eq "spec.md: the lead records ran on APPROVED, rejected otherwise" "0" "$RC"
 RC=0; fhas "$SPEC_CMD_F" 'VALIDATE PENDING: <spec path>' || RC=1
 assert_eq "spec.md: no subagent tool stops with VALIDATE PENDING" "0" "$RC"
 RC=0; fhas "$SPEC_CMD_F" 'Remind the user they can run `/kit:spec-validate`' && RC=1
@@ -403,12 +404,12 @@ RC=0; fhas "$WRAP_CMD_F" 'runs the `kit:spec-validate` lenses' && RC=1
 assert_eq "wrap.md: the self-run validate sentence is gone" "0" "$RC"
 RC=0; fhas "$WRAP_CMD_F" 'nothing is committed and the item stays' && RC=1
 assert_eq "wrap.md: the nothing-is-committed BLOCK sentence is gone" "0" "$RC"
-RC=0; fhas "$VALIDATE_CMD" 'On APPROVED only' && fhas "$VALIDATE_CMD" 'Validate skipped "NEEDS REVISION: <criticals>"' || RC=1
-assert_eq "spec-validate.md records ran on APPROVED only, skipped otherwise" "0" "$RC"
+RC=0; fhas "$VALIDATE_CMD" 'On APPROVED only' && fhas "$VALIDATE_CMD" 'Validate rejected "NEEDS-REVISION: <criticals>"' || RC=1
+assert_eq "spec-validate.md records ran on APPROVED only, rejected otherwise" "0" "$RC"
 RC=0; fhas "$VALIDATE_CMD" 'design-record skipped "critical: <finding>"' || RC=1
 assert_eq "spec-validate.md records a Reviewer 6 critical as design-record skipped" "0" "$RC"
-RC=0; fhas "$VALIDATE_CMD" 'Validate ran "<APPROVED|NEEDS REVISION>' && RC=1
-assert_eq "spec-validate.md no longer records ran on NEEDS REVISION" "0" "$RC"
+RC=0; fhas "$VALIDATE_CMD" 'Validate ran "<APPROVED|NEEDS-REVISION>' && RC=1
+assert_eq "spec-validate.md no longer records ran on NEEDS-REVISION" "0" "$RC"
 
 # ============================================================
 echo ""
@@ -433,6 +434,17 @@ RC=0; grep -qF 'not installed on this host' "$WRAPF" || RC=1
 assert_eq "wrap.md carries the inactive-host STATE row (knob resolves as true)" 0 $RC
 RC=0; grep -qF 'sweep will also see this session' "$WRAPF" || RC=1
 assert_eq "wrap.md carries the explicit-distill override FYI" 0 $RC
+
+echo ""
+echo "=== wrap.md scans the target session's transcript when wrapping another session ==="
+RC=0; grep -qF '**Wrapping another session.**' "$WRAPF" || RC=1
+assert_eq "wrap.md carries the wrapping-another-session rule" 0 $RC
+RC=0; grep -qF 'session recall --name' "$WRAPF" || RC=1
+assert_eq "wrap.md resolves the target by its /rename name" 0 $RC
+RC=0; grep -qF 'session recall --subagents' "$WRAPF" || RC=1
+assert_eq "wrap.md lists the target's subagent transcripts with the existing verb" 0 $RC
+RC=0; grep -qF 'The lead never reads a transcript into its own context.' "$WRAPF" || RC=1
+assert_eq "wrap.md keeps the transcript out of the lead's context" 0 $RC
 
 # Validate by size: a small normal-lane spec records an override instead of the 7-reviewer round;
 # the battery review leg rides Sonnet on normal and Opus on full.

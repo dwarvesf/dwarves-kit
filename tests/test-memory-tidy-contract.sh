@@ -4,7 +4,7 @@
 # Pins the contract claims of skills/memory-tidy/SKILL.md, a prompt-file skill
 # with no prior spec or test coverage. One assertion per SPEC-208 Test plan row
 # (rows 1-25; row 26 is the one-time recorded live negative control, see
-# docs/verification/backfill-memory-tidy.md). Exact-string pins are the point:
+# history/2026-10-27:docs/verification/backfill-memory-tidy.md). Exact-string pins are the point:
 # the tested contract IS the prose, so a reword breaks the row and prompts a
 # re-verify (same stance as tests/test-test-writer-contract.sh).
 #
@@ -54,8 +54,8 @@ assert "row 7: two-direction files-vs-index diff required" $?
 echo ""
 echo "=== AC-4: four-slot verdict grammar with evidence ==="
 
-grep -qE '^[[:space:]]*\| KEEP \|' "$S" && grep -qE '^[[:space:]]*\| MERGE' "$S" && grep -qE '^[[:space:]]*\| STALE \|' "$S" && grep -qE '^[[:space:]]*\| UNSURE \|' "$S"
-assert "row 8: KEEP/MERGE/STALE/UNSURE all present as verdict table cells" $?
+grep -qE '^[[:space:]]*\| OK \(keep\) \|' "$S" && grep -qE '^[[:space:]]*\| REMOVE \(merged into' "$S" && grep -qE '^[[:space:]]*\| REMOVE \(stale\) \|' "$S" && grep -qE '^[[:space:]]*\| UNSURE \|' "$S"
+assert "row 8: OK (keep)/REMOVE (merged into)/REMOVE (stale)/UNSURE all present as verdict table cells" $?
 
 grep -qF 'distinct fact, referents spot-checked alive' "$S"
 assert "row 9: KEEP evidence rule pinned" $?
@@ -126,7 +126,7 @@ echo "=== Row 25: in-suite NEGATIVE CONTROL (scratch copy, never the tracked fil
 # Mirrors tests/test-test-writer-contract.sh AC3: prove the pins discriminate.
 # Substring strip, not line delete: rows 13 and 14 share one physical line in
 # the SKILL body, so a line delete would flip both (SPEC-208 critique, CRITICAL 1).
-NC_DIR="$(mktemp -d -t memory-tidy-contract-nc.XXXXXX)"
+NC_DIR="$(mktemp -d "${TMPDIR:-/tmp}/memory-tidy-contract-nc.XXXXXX")" || exit 1
 trap 'rm -rf "$NC_DIR"' EXIT
 sed 's/ UNSURE notes are never deleted; list them in the report\.//' "$S" > "$NC_DIR/mut.md"
 

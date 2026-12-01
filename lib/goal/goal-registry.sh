@@ -18,7 +18,9 @@
 # GOAL_REGISTRY_DIR for tests.
 #
 # Each goal is ONE file (single-writer: only that goal's session writes it):
-#   <slug>.goal      key=value claim record (slug/lane/status/branch/worktree/touches/...)
+#   <slug>.goal      key=value claim record (slug/lane/branch/worktree/touches/...). A record
+#                    is live until `release`, so `list` shows STATUS "running" unless an old
+#                    record still carries its own `status=` line.
 #   <slug>.attempts  append-only, timestamped, human-legible "what it tried" log
 #
 # The disjointness rule is REUSED from dispatch-gate.sh (gate_normalize_glob +
@@ -29,7 +31,6 @@
 #                                   on overlap, name the colliding goal (exit 1)
 #   list                            print a table of every active goal (the monitor)
 #   log <slug> <message...>         append one timestamped line to <slug>.attempts
-#   status <slug> <state>           update the record's status= (running|blocked|ready|done)
 #   release <slug>                  remove the goal's files (call on completion)
 #   dir                             print the resolved registry root
 
@@ -40,6 +41,7 @@ LIB_ROOT="$(cd "$REG_SELF_DIR/.." && pwd)"  # the lib/ dir; cross-subsystem sibl
 # Reuse the gate's normalize + overlap functions (single source for disjointness).
 # shellcheck source=lib/gate/dispatch-gate.sh
 . "$LIB_ROOT/gate/dispatch-gate.sh"
+. "$REG_SELF_DIR/goal-lock.sh"
 
 # Empty globs expand to nothing instead of staying literal (safe iteration under set -e).
 shopt -s nullglob
@@ -84,8 +86,10 @@ _reg_check_slug() {
 # (kept exit-0 so it is safe inside command substitution under set -e).
 reg_get() {
   local file="$1" key="$2"
-  [ -f "$file" ] || return 0
-  awk -F= -v k="$key" '$1==k {sub(/^[^=]*=/,""); print; exit}' "$file"
+  local line; [ -e "$file" ] || [ -L "$file" ] || return 0
+  if [ -f "$file" ] && [ -r "$file" ] && { while IFS= read -r line || [ -n "$line" ]; do case "$line" in "$key="*) printf '%s\n' "${line#*=}"; return 0;; esac; done < "$file"; } 2>/dev/null; then return 0; fi
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  echo "REFUSED: goal-registry: cannot read record '$file'" >&2; return 1
 }
 
 # --- disjointness against active goals --------------------------------------
@@ -103,7 +107,7 @@ _reg_overlap() {
     [ -n "$a" ] || continue
     na="$(gate_normalize_glob "$a")"
     case "$na" in '?'*) return 0;; esac
-    for b in "${blist[@]}"; do
+    for b in "${blist[@]+"${blist[@]}"}"; do
       [ -n "$b" ] || continue
       nb="$(gate_normalize_glob "$b")"
       case "$nb" in '?'*) return 0;; esac
@@ -121,9 +125,9 @@ _reg_first_collision() {
   local self="$1" raw="$2" dir f other ot
   dir="$(registry_dir)" || return $?
   for f in "$dir"/*.goal; do
-    other="$(reg_get "$f" slug)"
+    other="$(reg_get "$f" slug)" || return $?
     [ "$other" = "$self" ] && continue
-    ot="$(reg_get "$f" touches)"
+    ot="$(reg_get "$f" touches)" || return $?
     if _reg_overlap "$raw" "$ot"; then
       printf '%s\n' "$other"
       return 0
@@ -144,35 +148,34 @@ reg_claim() {
   fi
   _reg_check_slug "$slug" || return $?
   local dir; dir="$(registry_dir)" || return $?
-  mkdir -p "$dir"
+  goal_lock "$dir/.claim.lock" || return $?
 
   # Gate this goal's declared globs against every active registered goal.
   local collision
-  collision="$(_reg_first_collision "$slug" "${globs[*]}")"
+  collision="$(_reg_first_collision "$slug" "${globs[*]}")" || return $?
   if [ -n "$collision" ]; then
     echo "REFUSED: goal '$slug' overlaps running goal '$collision' (declared globs not disjoint). Serialize or repick." >&2
     return 1
   fi
 
   # Write my record. Single-writer: only this session writes <slug>.goal.
-  local now branch worktree
+  local now branch worktree tmp="$dir/.$slug.tmp.$$"
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
   worktree="$(git rev-parse --show-toplevel 2>/dev/null || echo '?')"
   {
     printf 'slug=%s\n' "$slug"
     printf 'lane=%s\n' "$lane"
-    printf 'status=running\n'
     printf 'branch=%s\n' "$branch"
     printf 'worktree=%s\n' "$worktree"
     printf 'touches=%s\n' "${globs[*]}"
     printf 'started=%s\n' "$now"
     printf 'updated=%s\n' "$now"
-  } > "$dir/$slug.goal"
+  } > "$tmp" && mv -f "$tmp" "$dir/$slug.goal" || { rm -f "$tmp"; return 1; }
 
   # Last-writer-loud re-read (edge case 1): if a conflicting active goal
   # appeared between the gate and the write, back out and fail loud.
-  collision="$(_reg_first_collision "$slug" "${globs[*]}")"
+  collision="$(_reg_first_collision "$slug" "${globs[*]}")" || { rm -f "$dir/$slug.goal"; return 1; }
   if [ -n "$collision" ]; then
     rm -f "$dir/$slug.goal"
     echo "REFUSED (race): goal '$slug' overlaps '$collision' on re-read; re-run." >&2
@@ -191,12 +194,13 @@ reg_list() {
     return 0
   fi
   printf '%-22s %-9s %-9s %-22s %s\n' SLUG LANE STATUS BRANCH STARTED
-  local f
+  local f recorded
   for f in "${files[@]}"; do
+    recorded="$(reg_get "$f" status)"
     printf '%-22s %-9s %-9s %-22s %s\n' \
       "$(reg_get "$f" slug)" \
       "$(reg_get "$f" lane)" \
-      "$(reg_get "$f" status)" \
+      "${recorded:-running}" \
       "$(reg_get "$f" branch)" \
       "$(reg_get "$f" started)"
   done
@@ -213,25 +217,6 @@ reg_log() {
   local dir; dir="$(registry_dir)" || return $?
   mkdir -p "$dir"
   printf '%s  %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >> "$dir/$slug.attempts"
-}
-
-reg_status() {
-  local slug="${1:-}" new="${2:-}"
-  if [ -z "$slug" ] || [ -z "$new" ]; then
-    echo "usage: goal-registry status <slug> <state>" >&2
-    return 64
-  fi
-  _reg_check_slug "$slug" || return $?
-  local dir; dir="$(registry_dir)" || return $?
-  local file="$dir/$slug.goal"
-  [ -f "$file" ] || { echo "goal-registry: no such goal '$slug'" >&2; return 1; }
-  local now tmp; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; tmp="$file.tmp.$$"
-  awk -F= -v s="$new" -v u="$now" '
-    $1=="status"  {print "status=" s; next}
-    $1=="updated" {print "updated=" u; next}
-    {print}
-  ' "$file" > "$tmp" && mv "$tmp" "$file"
-  echo "STATUS $slug -> $new"
 }
 
 reg_release() {
@@ -251,10 +236,9 @@ main() {
     claim)   reg_claim "$@";;
     list)    reg_list "$@";;
     log)     reg_log "$@";;
-    status)  reg_status "$@";;
     release) reg_release "$@";;
     dir)     registry_dir;;
-    *) echo "usage: goal-registry.sh {claim|list|log|status|release|dir} ..." >&2; return 64;;
+    *) echo "usage: goal-registry.sh {claim|list|log|release|dir} ..." >&2; return 64;;
   esac
 }
 

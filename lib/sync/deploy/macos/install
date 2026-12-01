@@ -96,7 +96,7 @@ apps="$(kit_config_get sync.apps "")"
 [ -n "$apps" ] || apps="$(kit_config_get sync.sources "")"
 if [ -z "$apps" ]; then
   echo "install: sync.mode=cron but no [sync] apps configured in $REPO/.kit.toml" >&2
-  printf '  add e.g.:\n  [sync]\n  apps = "reminders"\n' >&2
+  printf '  add e.g.:\n  [sync]\n  apps = "<app>"\n' >&2
   exit 2
 fi
 
@@ -118,7 +118,7 @@ esac
 # Slug is the REPO's own name (git toplevel basename, else the backlog's
 # grandparent dir), so the label reads board-sync-<repo> everywhere the label
 # is the identity: BTM rows, launchctl, the vps-mon catalog. The original
-# full-path slug (board-sync-Users-tieubao-workspace-...-BACKLOG-md) was
+# full-path slug (board-sync-Users-<user>-workspace-...-BACKLOG-md) was
 # unreadable in every one of those surfaces (2026-08-25 catalog review).
 # Uniqueness is NOT assumed: two repos can share a dirname, and the existing
 # collision guard below refuses a takeover by comparing the backlog path

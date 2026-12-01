@@ -63,7 +63,7 @@ repo without fixtures.
 | Probe model | the synthetic probe | Sonnet, DELIBERATELY not frontier: a smarter model succeeds despite a bad artifact and destroys the signal |
 | Probe credentials | the ONLY secret the clean room gets | one spend-capped model API key; never CF / 1P / GitHub credentials |
 | Round cap | hard stop | 3 |
-| Runner host | where rounds physically run | `kit.toml` `[gauntlet] runner_host`: "local", or an ssh alias (an always-on host suits long campaigns and the resume scenario); `run-remote.sh` ships committed state, runs there, pulls the record back. The probe key resolves ON the runner host from `gauntlet.probe_key_ref`, never traveling over ssh. One shared pair for every preset; the key shape is frozen (root-only-readable) |
+| Runner host | where rounds physically run | `kit.toml` `[gauntlet] runner_host`: "local", or an ssh alias (an always-on host suits long campaigns and the resume scenario); `run-remote.sh` ships committed state, runs there, pulls the record back. The probe key resolves ON the runner host from `gauntlet.probe_key_ref`, never traveling over ssh. The shipped default is empty; the operator sets it in `~/.config/dwarves-kit/kit.toml`, and a remote run with no ref exits 65 before any ssh. One shared pair for every preset; the key shape is frozen (root-only-readable) |
 
 ## Presets
 
@@ -116,6 +116,7 @@ free. Point the user at `docs/guides/gauntlet.md` for the full checklist.
   `... record <rid> gauntlet ran "rounds=N verdict=<V> unaided=<bool>"`.
   The phase name stays the literal `gauntlet` for every preset; the preset is
   recorded in ROUNDS.md, never in the phase name or the marker.
+- At loop start, and after any context loss, run `bash lib/loop/ql-verdict.sh resume <run-dir>/ROUNDS.md` and continue from the printed `round=` and `clean_streak=` (the two-pass SOLID rule reads the streak). Never count rounds in context.
 - After each round's scoring, emit the observe-parseable marker:
   `[[QL-VERDICT round=N clean=<K==0> findings=K]]` (same grammar as
   test-plan-review-team, byte-identical across presets; observe needs no change).
@@ -123,7 +124,7 @@ free. Point the user at `docs/guides/gauntlet.md` for the full checklist.
   the economics telemetry.
 - On RECONSIDER, write one debt row so the weekend paydown surfaces it:
   `bash lib/gate/gate-ledger.sh debt <rid> significance=high worthiness=high
-  verdict=wave reason="gauntlet: artifact not converging | gaps: <list> | next: <one line>"`.
+  verdict=log reason="gauntlet: artifact not converging | gaps: <list> | next: <one line>"`.
   When a finding graduates into Tier 1 (rule 10), append one ROUNDS.md line
   naming the finding and its new deterministic check.
 - Corpus-level projection: `bash lib/gauntlet/stats.sh` prints one convergence
@@ -192,6 +193,7 @@ docs/verification/gauntlet/<YYYY-MM-DD>-<preset>-<slug>/
     findings.md          # severity-classified findings, each with a
                          # transcript quote as evidence
     transcript.md        # the probe agent's full session log
+    transcript.jsonl     # raw stream (may be large): NOT committed, see below
     submission/          # what the probe produced: output, checker log,
                          # verification-run log
     artifact-diff.patch  # what the reviser changed AFTER this round
@@ -206,6 +208,13 @@ eval artifact and the proof-of-done for the artifact; the round dirs are its evi
 Never trim a failed round's record: the failure trail is what justifies each artifact
 change (same rule as the debug loop's evidence ledger). Failed rounds persist their
 logs too, and rule 8's scrub applies to them before any commit.
+
+**Large artifacts stay out of git.** Raw `transcript.jsonl` streams, `fixture-repo.tar.gz`
+and any file over 200 KB go into a release asset on `consolelabs/devkit`
+(`gauntlet-corpus-<YYYY-MM>`, created with `--latest=false`), never the tree; `.gitignore`
+blocks them under `docs/verification/gauntlet/`. `docs/verification/gauntlet/CORPUS.md` records
+each release tag, asset name, sha256, fetch and unpack steps, and a per-file table: update it
+in the same commit as a new run. `ROUNDS.md`, findings, patches and small text stay committed.
 
 ## Rules (engine-level; no preset may weaken one)
 

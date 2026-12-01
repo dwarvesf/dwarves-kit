@@ -3,13 +3,15 @@
 # adversarial path-traversal slug cannot escape proposals/; the reviewer model has no write.
 # Run: bash tests/test-staging-gate.sh
 set -uo pipefail
+export SKILL_CURATOR_SIGNAL_GATE=false   # tests the reviewer pipeline on marker-free fixtures; the gate itself is test-signal-gate.sh
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RUN="$DIR/lib/reviewer-run.sh"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
 ok(){ echo "  ok: $*"; pass=$((pass+1)); }
 no(){ echo "  FAIL: $*" >&2; fail=$((fail+1)); }
 export SKILL_CURATOR_STATE_DIR="$TMP/state" SKILL_CURATOR_PROPOSALS_DIR="$TMP/proposals" SKILL_CURATOR_SKILLS_DIR="$TMP/skills"
+export KIT_LEDGER_DIR="$TMP/ledger"   # a failed model call is ledgered (lib/telemetry/egress-fail.sh); keep it in the sandbox
 mkdir -p "$SKILL_CURATOR_SKILLS_DIR"
 PAY="$TMP/pay.json"; jq -n --arg tp "$DIR/tests/fixtures/sample-transcript.jsonl" '{session_id:"g",transcript_path:$tp}' > "$PAY"
 mk_env(){ jq -nc --arg r "$1" '{type:"result",total_cost_usd:0.001,result:$r,usage:{input_tokens:1,output_tokens:1}}'; }
@@ -38,7 +40,8 @@ echo "[4] the reviewer model has NO write: source pins --allowedTools \"\""
 if grep -Eq -- '--allowedTools[[:space:]]+""' "$DIR/lib/reviewer-run.sh"; then ok "reviewer pins --allowedTools \"\""; else no "reviewer missing empty allowedTools"; fi
 
 echo "[5] the reviewer wrapper never writes under skills/ (only proposals/ + ledger)"
-if ! grep -qE '"?\$SKILL_CURATOR_SKILLS_DIR' "$DIR/lib/reviewer-run.sh"; then ok "reviewer-run.sh does not reference skills dir as a target"; else no "reviewer-run.sh references skills dir"; fi
+# The one allowed reference is the read-only `[ -e ... ]` live-slug check (skip-live); any other use is a write risk.
+if ! grep -E '"?\$SKILL_CURATOR_SKILLS_DIR' "$DIR/lib/reviewer-run.sh" | grep -vE '^[[:space:]]*if \[ -e "\$SKILL_CURATOR_SKILLS_DIR/\$slug" \]; then$' | grep -q .; then ok "reviewer-run.sh does not reference skills dir as a target"; else no "reviewer-run.sh references skills dir"; fi
 
 echo
 if [[ $fail -gt 0 ]]; then echo "test-staging-gate: $pass passed, $fail FAILED" >&2; exit 1; fi

@@ -2,7 +2,7 @@
 
 Instance files for running `/kit:gauntlet` against the kit's own contributor
 surface. Two personas, two runs, run the USER persona first (it finds the louder
-gaps). Guide: `docs/guides/gauntlet.md` (worked example); engine:
+gaps). Guide: `docs/guides/gauntlet.md` (how to run one); engine:
 `commands/gauntlet.md`.
 
 ## Inputs table, persona A: the kit USER
@@ -21,7 +21,7 @@ gaps). Guide: `docs/guides/gauntlet.md` (worked example); engine:
 
 | Input | Value |
 |---|---|
-| Surface globs | `README.md` (contributing sections), `docs/PHILOSOPHY.md`, `docs/WORKFLOW.md`, `AGENTS.md`, `tests/README*` |
+| Surface globs | `README.md` (contributing sections), `docs/reference/PHILOSOPHY.md`, `docs/WORKFLOW.md`, `AGENTS.md`, `tests/README*` |
 | Tier 1 | `bash tests/gauntlet/tier1.sh` (same suite) |
 | Clean room | same runner; the card differs, not the room |
 | Seed card | `seed-card-contributor.md` (one small kit fix through the kit's own gates) |
@@ -88,3 +88,26 @@ pair per row (`make-card.sh J4` .. `make-card.sh J11`).
 
 Rule 7 note (no answer key): the clean-room image excludes `tests/gauntlet/`
 and `docs/verification/gauntlet/`; the runner does this, do not undo it.
+
+## Consumer-repo persona
+
+Another repository can reuse `tests/gauntlet/cleanroom/run.sh` without staging
+the kit's own card or fixture:
+
+```bash
+bash tests/gauntlet/cleanroom/run.sh consumer \
+  --src-tar <tar-from-git-archive-HEAD> \
+  --card <card.md> \
+  --checker <check-submission.sh> \
+  [--prereq <prereq.sh>]
+```
+
+This unpacks `--src-tar` into `/work/repo` with one seed commit on `main`,
+places `--card` at `/work/CARD.md`, and stages `--checker` under
+`/work/checks/<basename>`. The kit's rule-7 exclusions apply only to `user` and
+`contributor`; the consumer owns stripping its own answer key when building
+`--src-tar`. When `--prereq <prereq.sh>` is passed, `run.sh` builds a
+content-hashed variant image (`kit-gauntlet-room-consumer-<hash>`) once on top
+of `kit-gauntlet-room` with zero secrets and zero repo mounts in the build
+context, so extra system tools (such as `python3` or `corepack enable`) install
+on global `PATH` for `-u node` and reuse Docker's layer cache across rounds.

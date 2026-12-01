@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-wrap-merge.sh -- the merge cases; split out of tests/test-wrap.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
 
@@ -338,6 +338,25 @@ chk_has "merge --pr dry run still gates the draft as a draft" "$out" "SKIP #41 a
 chk_no "merge --pr dry run calls gh pr ready" "$(cat "$GH_STUB_CALLS")" "pr ready"
 chk "merge --pr dry run calls no pr merge" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 
+# (e) --pr N --apply that does not merge the named PR exits 4, so `wrap merge --apply --pr N
+# && <deploy>` cannot read a SKIP as a merge. Bare and dry-run forms keep exit 0. A caller that
+# chained on exit 0 once dispatched a preview deploy of the old code after a pending-checks SKIP.
+PEND_OPEN='[{"number":43,"title":"pending pr","headRefName":"feat/pending"}]'
+PEND_PR_43='{"number":43,"title":"pending pr","headRefName":"feat/pending","headRefOid":"4343434343434343434343434343434343434343","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"conclusion":"SUCCESS"},{"status":"PENDING"}]}'
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="$PEND_OPEN" GH_STUB_PR_43="$PEND_PR_43" \
+  "$WRAP" merge --apply --pr 43 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --apply --pr on a pending-checks PR exits 4" "$([ "$rc" -eq 4 ]; echo $?)"
+chk_has "merge --apply --pr on a pending-checks PR still names the SKIP" "$out" "SKIP #43 pending pr: checks are pending or failing"
+chk "merge --apply --pr on a pending-checks PR calls no pr merge" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+out="$(GH_STUB_OPEN_PRS="$PEND_OPEN" GH_STUB_PR_43="$PEND_PR_43" \
+  "$WRAP" merge --apply "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --apply without --pr, nothing eligible: exits 0" "$rc"
+chk_has "merge --apply without --pr, nothing eligible: says so" "$out" "nothing eligible to merge."
+out="$(GH_STUB_OPEN_PRS="$PEND_OPEN" GH_STUB_PR_43="$PEND_PR_43" \
+  "$WRAP" merge --pr 43 "$TMPD/clone-scan-main" 2>&1)"; rc=$?
+chk "merge --pr 43 dry run on a pending-checks PR exits 0" "$rc"
+
 # ===========================================================================
 echo "=== merge: one bounded re-merge when GitHub conflicts on a union-marked log ==="
 # ===========================================================================
@@ -428,6 +447,74 @@ chk "re-merge with a real conflict left no half-merged tree" \
   "$([ -z "$(git -C "$RM_BAD" status --porcelain)" ]; echo $?)"
 chk "re-merge with a real conflict called no pr merge" \
   "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+
+# --- apply: a consumer repo with NO merge=union declaration, conflicting on a proof file
+# Foreign repos (circle, vps-mon, foundation-ops) carry no .gitattributes, so two PRs that
+# each appended a row to docs/proof-of-done.md conflict on the PR once a sibling squash-merges,
+# and the re-merge used to refuse it as "beyond the union-marked files". Run through --pr,
+# the verb a lead uses; its first detail read is the draft check, so the re-merged answer is
+# read 3. PR numbers 4101 and up are unused elsewhere (the stub keeps a read counter per number).
+build_proofmerge() { # build_proofmerge <name> [--also-conflict|--edit-base]
+  local name="$1" mode="${2:-}" work="$TMPD/pf-work-$1" clone="$TMPD/pf-clone-$1"
+  mkdir -p "$work/docs"; git -C "$work" init -q; gitc "$work"
+  git -C "$work" symbolic-ref HEAD refs/heads/main
+  printf '| slug | result |\n|---|---|\n| base | pass |\n' > "$work/docs/proof-of-done.md"
+  printf 'shared\n' > "$work/a.txt"
+  git -C "$work" add -A; git -C "$work" commit -qm base
+  git -C "$work" checkout -q -b feat/union
+  if [ "$mode" = "--edit-base" ]; then
+    printf '| slug | result |\n|---|---|\n| base | PASS EDITED |\n| branch | pass |\n' > "$work/docs/proof-of-done.md"
+  else
+    printf '| branch | pass |\n' >> "$work/docs/proof-of-done.md"
+  fi
+  [ "$mode" = "--also-conflict" ] && printf 'branch side\n' > "$work/a.txt"
+  git -C "$work" commit -qam "branch row"
+  git -C "$work" checkout -q main
+  printf '| sibling | pass |\n' >> "$work/docs/proof-of-done.md"
+  [ "$mode" = "--also-conflict" ] && printf 'main side\n' > "$work/a.txt"
+  git -C "$work" commit -qam "sibling row"
+  git clone -q --bare "$work" "$TMPD/pf-bare-$name"
+  git clone -q "$TMPD/pf-bare-$name" "$clone"; gitc "$clone"
+  git -C "$clone" remote set-head origin main >/dev/null 2>&1
+  git -C "$clone" checkout -q -b feat/union origin/feat/union
+}
+build_proofmerge ok
+PF_OK="$TMPD/pf-clone-ok"; PF_OK_TIP="$(git -C "$PF_OK" rev-parse feat/union)"
+chk "proof fixture has no merge=union declaration" "$([ ! -e "$PF_OK/.gitattributes" ]; echo $?)"
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="$(open_one 4101)" GH_STUB_PR_4101="$(conflict_json 4101 "$PF_OK_TIP")" \
+  GH_STUB_PR_4101_3='{"number":4101,"title":"log entry","headRefName":"feat/union","headRefOid":"%REMERGE_TIP%","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"conclusion":"SUCCESS"}]}' \
+  GH_STUB_LAND_REPO="$PF_OK" GH_STUB_LAND_REMOTE="$TMPD/pf-bare-ok" GH_STUB_LAND_BRANCH="feat/union" GH_STUB_LAND_DEF="main" \
+  "$WRAP" merge --apply --pr 4101 "$PF_OK" 2>&1)"; rc=$?
+chk "proof-file re-merge --apply exits 0" "$rc"
+chk_has "proof-file re-merge pushed the merge" "$out" "re-merged origin/main into feat/union, pushed"
+chk_has "proof-file re-merge re-gates the PR" "$out" "eligible #4101 after the re-merge"
+chk_has "proof-file re-merge merges the PR" "$out" "merged #4101"
+chk_no "proof-file re-merge is no longer refused" "$out" "nothing eligible to merge"
+chk "proof-file re-merge kept both rows" \
+  "$(grep -q '| branch | pass |' "$PF_OK/docs/proof-of-done.md" && grep -q '| sibling | pass |' "$PF_OK/docs/proof-of-done.md"; echo $?)"
+chk "proof-file re-merge left no conflict markers" \
+  "$(grep -qE '^(<<<<<<<|>>>>>>>)' "$PF_OK/docs/proof-of-done.md" && echo 1 || echo 0)"
+
+# Negative controls: the proof file is not a blanket pass. A real conflict beside it, or an
+# edit to a row that already existed, refuses by name and pushes nothing.
+pf_num=4102
+for mode in --also-conflict --edit-base; do
+  nm="${mode#--}"; build_proofmerge "$nm" "$mode"
+  PF_N="$TMPD/pf-clone-$nm"; PF_N_TIP="$(git -C "$PF_N" rev-parse feat/union)"
+  : > "$GH_STUB_CALLS"
+  out="$(env GH_STUB_OPEN_PRS="$(open_one $pf_num)" "GH_STUB_PR_${pf_num}=$(conflict_json $pf_num "$PF_N_TIP")" \
+    "$WRAP" merge --apply --pr "$pf_num" "$PF_N" 2>&1)"
+  chk_has "proof-file negative control ($nm): refused by name" "$out" "REFUSED feat/union: conflict in "
+  chk_has "proof-file negative control ($nm): nothing eligible" "$out" "nothing eligible to merge."
+  chk "proof-file negative control ($nm): branch tip untouched" \
+    "$([ "$(git -C "$PF_N" rev-parse feat/union)" = "$PF_N_TIP" ]; echo $?)"
+  chk "proof-file negative control ($nm): remote branch untouched" \
+    "$([ "$(git -C "$TMPD/pf-bare-$nm" rev-parse feat/union)" = "$PF_N_TIP" ]; echo $?)"
+  chk "proof-file negative control ($nm): no pr merge" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+  [ "$nm" = "edit-base" ] && chk_has "proof-file edit-base refusal names the proof file" "$out" "conflict in docs/proof-of-done.md"
+  pf_num=$((pf_num + 1))
+done
 
 # --- apply: a tip that is not the gated head is never pushed
 build_remerge tip
@@ -568,7 +655,7 @@ out="$(GH_STUB_OPEN_PRS="$(open_one 50)" \
   GH_STUB_PR_51='{"number":51,"title":"log entry","headRefName":"feat/union-squash","headRefOid":"%SQUASH_TIP%","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"conclusion":"SUCCESS"}]}' \
   GH_STUB_LAND_REPO="$CB_OK" GH_STUB_LAND_REMOTE="$TMPD/cb-bare-ok" GH_STUB_LAND_BRANCH=feat/union \
   "$WRAP" merge --apply "$CB_OK" 2>&1)"; rc=$?
-SQ_OK="$(git -C "$CB_OK" rev-parse feat/union-squash 2>/dev/null)"
+SQ_OK="$(git -C "$TMPD/cb-bare-ok" rev-parse refs/heads/feat/union-squash 2>/dev/null)"
 SQ_CALLS="$(cat "$GH_STUB_CALLS")"
 chk "squash fallback exits 0" "$rc"
 chk_has "squash fallback names why the re-merge could not run" "$out" \
@@ -591,15 +678,42 @@ chk "squash fallback merged #51, never #50" \
 chk_has "squash fallback pinned the squash commit it built" "$SQ_CALLS" \
   "--squash --match-head-commit ${SQ_OK}"
 chk "the squash commit's tree is the stuck head's tree" \
-  "$([ "$(git -C "$CB_OK" rev-parse 'feat/union-squash^{tree}')" = "$(git -C "$CB_OK" rev-parse 'feat/union^{tree}')" ]; echo $?)"
+  "$([ -n "$SQ_OK" ] && [ "$(git -C "$CB_OK" rev-parse "${SQ_OK}^{tree}")" = "$(git -C "$CB_OK" rev-parse 'feat/union^{tree}')" ]; echo $?)"
 chk "the squash commit's parent is the origin/main tip it fetched" \
-  "$([ "$(git -C "$CB_OK" rev-parse 'feat/union-squash^')" = "$CB_OK_MAIN" ]; echo $?)"
+  "$([ -n "$SQ_OK" ] && [ "$(git -C "$CB_OK" rev-parse "${SQ_OK}^")" = "$CB_OK_MAIN" ]; echo $?)"
 chk "the -squash branch reached the remote" \
-  "$([ "$(git -C "$TMPD/cb-bare-ok" rev-parse feat/union-squash)" = "$SQ_OK" ]; echo $?)"
+  "$([ -n "$SQ_OK" ]; echo $?)"
 chk "the stuck branch was left alone" \
   "$([ "$(git -C "$CB_OK" rev-parse feat/union)" = "$CB_OK_TIP" ]; echo $?)"
 chk "the checkout stayed clean" \
   "$([ -z "$(git -C "$CB_OK" status --porcelain)" ]; echo $?)"
+
+# --- gh prints a hint block after the replacement PR's URL: the number still comes from the URL line
+build_carried hint
+CB_H="$TMPD/cb-clone-hint"; CB_H_TIP="$(git -C "$CB_H" rev-parse feat/union)"
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="$(open_one 60)" GH_STUB_PR_60="$(conflict_json 60 "$CB_H_TIP")" \
+  GH_STUB_CREATE_NUM=61 GH_STUB_CREATE_HINT=after \
+  GH_STUB_PR_61='{"number":61,"title":"log entry","headRefName":"feat/union-squash","headRefOid":"%SQUASH_TIP%","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"conclusion":"SUCCESS"}]}' \
+  GH_STUB_LAND_REPO="$CB_H" GH_STUB_LAND_REMOTE="$TMPD/cb-bare-hint" GH_STUB_LAND_BRANCH=feat/union \
+  "$WRAP" merge --apply "$CB_H" 2>&1)"; rc=$?
+chk "hint after the URL: the squash fallback exits 0" "$rc"
+chk_has "hint after the URL: the replacement PR is #61" "$out" "opened replacement PR #61 on feat/union-squash (supersedes #60)"
+chk_no "hint after the URL: no refusal" "$out" "PR REFUSED"
+chk "hint after the URL: #61 merged" "$(grep -c '^pr merge 61 ' "$GH_STUB_CALLS" | grep -qx 1; echo $?)"
+
+# --- gh prints only the hint block, its PR URL mid-line and no URL line: the fallback refuses and merges nothing
+build_carried hintonly
+CB_Y="$TMPD/cb-clone-hintonly"; CB_Y_TIP="$(git -C "$CB_Y" rev-parse feat/union)"
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="$(open_one 62)" GH_STUB_PR_62="$(conflict_json 62 "$CB_Y_TIP")" \
+  GH_STUB_CREATE_HINT=only \
+  GH_STUB_LAND_REPO="$CB_Y" GH_STUB_LAND_REMOTE="$TMPD/cb-bare-hintonly" GH_STUB_LAND_BRANCH=feat/union \
+  "$WRAP" merge --apply "$CB_Y" 2>&1)"; rc=$?
+chk_has "hint only: the fallback names the missing PR number" "$out" "PR REFUSED: gh pr create named no PR number"
+chk_has "hint only: the output did carry the PR URL mid-line" "$out" "    gh event listen --resource https://github.com/o/r/pull/42 --event"
+chk_no "hint only: the mid-line URL is not taken as the replacement PR" "$out" "opened replacement PR #"
+chk "hint only: the fallback merged nothing" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 
 # --- a stuck PR that is also red elsewhere refuses before any git write
 build_carried red
@@ -748,6 +862,7 @@ chk "settle: polled past UNKNOWN and the stale CONFLICTING (4 detail reads)" \
   "$([ "$(views 80)" -eq 4 ]; echo $?)"
 chk "settle: pinned the merge to the pushed head" \
   "$(grep -q -- "^pr merge 80 .*--match-head-commit ${ST_PUSHED}" "$GH_STUB_CALLS"; echo $?)"
+chk "settle: a late settle never closes the PR" "$(grep -q '^pr close' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 
 # --- a verdict that stays CONFLICTING past the bound still skips with the existing message
 build_remerge stuck
@@ -765,6 +880,7 @@ chk "settle: the wait is bounded (initial read plus 4 reads over 6s)" \
   "$([ "$(views 82)" -eq 5 ]; echo $?)"
 chk "settle: a stuck CONFLICTING never merges #82" \
   "$(grep -q '^pr merge 82 ' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+chk "settle: a stuck CONFLICTING on the pushed head never closes the PR" "$(grep -q '^pr close' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 
 # --- a head someone else pushed during the wait is refused at once, never merged
 build_remerge moved
@@ -780,6 +896,7 @@ chk_has "settle: a moved head is named" "$out" "SKIP #84 after the re-merge: hea
 chk "settle: a moved head stops the wait at once (3 detail reads)" \
   "$([ "$(views 84)" -eq 3 ]; echo $?)"
 chk "settle: a moved head is never merged" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+chk "settle: a moved head never closes the PR" "$(grep -q '^pr close' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 
 # --- a push GitHub never registers is refused once the bound runs out
 build_remerge lost
@@ -792,6 +909,7 @@ chk "settle: an unregistered push exits 0 without merging" "$rc"
 chk_has "settle: an unregistered push names the stale head" "$out" \
   "SKIP #86 after the re-merge: head is $(printf '%s' "$LS_TIP" | cut -c1-7), not the pushed"
 chk "settle: an unregistered push is never merged" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+chk "settle: a stale head with no state field never closes the PR" "$(grep -q '^pr close' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 
 # --- a first read of UNKNOWN is re-read, never a SKIP on its own
 build_remerge first
@@ -899,13 +1017,48 @@ out="$(GH_STUB_OPEN_PRS="$(tv_open_one 25 feat/tv)" GH_STUB_PR_25="$(tv_pr_json 
 chk "tree-verify: a merge commit off main exits 3" "$([ "$rc" -eq 3 ]; echo $?)"
 chk_has "tree-verify: names the merge commit off main" "$out" "is not on origin/main"
 
-echo "--- an unreachable head object: never a false pass, exits 3"
+echo "--- an unreachable head object: the ship-gate cannot read it, so the merge is refused before gh runs"
 BOGUS_OID="0000000000000000000000000000000000000f"
+: > "$GH_STUB_CALLS"
 out="$(GH_STUB_OPEN_PRS="$(tv_open_one 22 feat/tv)" GH_STUB_PR_22="$(tv_pr_json 22 feat/tv "$BOGUS_OID")" \
   "$WRAP" merge --apply "$TVM" 2>&1)"; rc=$?
-chk "tree-verify: an unreachable head object exits 3" "$([ "$rc" -eq 3 ]; echo $?)"
-chk_has "tree-verify: names it unverifiable rather than passing silently" "$out" \
-  "tree UNVERIFIABLE the PR head is not a local object"
+chk "tree-verify: an unreachable head object exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "tree-verify: names the unreadable head rather than merging" "$out" \
+  "MERGE REFUSED: could not fetch the PR head for the ship-gate"
+chk "tree-verify: an unreachable head object never reaches pr merge" "$(grep -q '^pr merge' "$GH_STUB_CALLS" && echo 1 || echo 0)"
+
+echo "--- _tree_verify itself still never passes an unreachable head object"
+out="$(bash -c 'source "$1/lib/wrap/wrap-common.sh"; source "$1/lib/wrap/wrap-land.sh"; _tree_verify "$2" main "$3" "$4"' _ \
+  "$KIT_DIR" "$TVM" "$BOGUS_OID" "$(git -C "$TVM" rev-parse origin/main)" 2>&1)"
+chk_has "tree-verify: _tree_verify names an unreachable head unverifiable" "$out" \
+  "UNVERIFIABLE the PR head is not a local object"
+
+echo "--- _tree_verify fetch: retried once, and a final failure names git's own stderr"
+TVF_WT="$TMPD/tv-fetch-wt"
+git -C "$TVM" worktree add -q --detach "$TVF_WT" origin/main
+TVF_OID="$(git -C "$TVF_WT" rev-parse HEAD)"
+TVF_REAL="$(command -v git)"
+mkdir -p "$TMPD/fakegit"
+# fake git: FAKE_FETCH=once fails the first fetch only; all fails every fetch with a message.
+cat > "$TMPD/fakegit/git" <<GITEOF
+#!/bin/bash
+case " \$* " in *" fetch "*)
+  case "\${FAKE_FETCH:-}" in
+    once) if [ ! -e "$TMPD/fakegit/seen" ]; then : > "$TMPD/fakegit/seen"; echo "fatal: transient boom" >&2; exit 128; fi ;;
+    all) printf 'fatal: unable to read\nsecond line\n' >&2; exit 128 ;;
+  esac ;;
+esac
+exec "$TVF_REAL" "\$@"
+GITEOF
+chmod +x "$TMPD/fakegit/git"
+tvf() { PATH="$TMPD/fakegit:$PATH" KIT_WRAP_FETCH_RETRY_SECS=0 FAKE_FETCH="$1" bash -c \
+  'source "$1/lib/wrap/wrap-common.sh"; source "$1/lib/wrap/wrap-land.sh"; _tree_verify "$2" main "$3" "$3"' _ \
+  "$KIT_DIR" "$TVF_WT" "$TVF_OID" 2>&1; }
+rm -f "$TMPD/fakegit/seen"
+chk_has "tree-verify fetch: a transient first failure is retried and verifies" "$(tvf once)" "OK"
+out="$(tvf all)"
+chk_has "tree-verify fetch: a persistent failure is UNVERIFIABLE" "$out" "UNVERIFIABLE fetch of main failed"
+chk_has "tree-verify fetch: the reason carries git's stderr on one line" "$out" "fatal: unable to read second line"
 
 echo "--- scoped match: another PR landed on main meanwhile, only the touched path must agree"
 build_tv_repo scoped
@@ -992,18 +1145,18 @@ REAL_GIT_BIN="$(command -v git)"
 
 # build_remerge_reg <name> [--branch-gen] -- the registry layout on the merge fixture's
 # shape: a bare origin, a clone holding feat/union in its main worktree, both sides having
-# regenerated docs/FEATURES.md (a conflict the union driver cannot touch). The stub
+# regenerated docs/reference/FEATURES.md (a conflict the union driver cannot touch). The stub
 # generator also touches gen-ran.marker, an ignored path, so a cycle that ran it leaves the
 # marker behind even after a restore: its absence proves the generator never ran.
 # --branch-gen edits the generator on feat/union only, which must withhold it from the
 # cycle (the two sides disagree on it).
 build_remerge_reg() {
   local name="$1" bgen="${2:-}" work="$TMPD/rr-work-$1" clone="$TMPD/rr-clone-$1"
-  mkdir -p "$work/lib/registry" "$work/specs" "$work/docs"
+  mkdir -p "$work/lib/registry" "$work/specs" "$work/docs/reference"
   git -C "$work" init -q; gitc "$work"
   git -C "$work" symbolic-ref HEAD refs/heads/main
   { printf '#!/usr/bin/env bash\nroot="$(cd "$(dirname "$0")/../.." && pwd)"\n'
-    printf 'ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"\n'
+    printf 'ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"\n'
     printf 'touch "$root/gen-ran.marker"\n'
   } > "$work/lib/registry/feature-registry.sh"
   chmod +x "$work/lib/registry/feature-registry.sh"
@@ -1056,7 +1209,7 @@ chk "merge-cycle: the merge commit has both parents" \
 chk_has "merge-cycle: the merge commit carries the conventional subject" \
   "$(git -C "$RR" log --format=%s -1 feat/union)" "chore(merge): merge origin/main"
 chk "merge-cycle: FEATURES in the pushed head equals a fresh generate" \
-  "$([ "$(git -C "$RR" show feat/union:docs/FEATURES.md)" = "$(printf 'a.md\nb.md\no.md\n')" ]; echo $?)"
+  "$([ "$(git -C "$RR" show feat/union:docs/reference/FEATURES.md)" = "$(printf 'a.md\nb.md\no.md\n')" ]; echo $?)"
 chk "merge-cycle: the generator ran (its ignored marker exists)" \
   "$([ -f "$RR/gen-ran.marker" ]; echo $?)"
 
@@ -1068,7 +1221,7 @@ out="$(GH_STUB_OPEN_PRS="$(open_one 101)" GH_STUB_PR_101="$(conflict_json 101 "$
   "$WRAP" merge --apply "$RRG" 2>&1)"; rc=$?
 chk "merge-cycle: a branch-changed generator exits 0 without merging" "$rc"
 chk_has "merge-cycle: FEATURES is refused by name" "$out" \
-  "REFUSED feat/union: conflict in docs/FEATURES.md"
+  "REFUSED feat/union: conflict in docs/reference/FEATURES.md"
 chk "merge-cycle: the generator never ran (marker absent)" \
   "$([ ! -e "$RRG/gen-ran.marker" ]; echo $?)"
 chk "merge-cycle: the branch tip is untouched" \
@@ -1150,7 +1303,6 @@ chk "merge-cycle: wrap --help names --verify" \
   "$("$WRAP" --help 2>/dev/null | grep -q -- '--verify'; echo $?)"
 chk "merge-cycle: bin/wrap usage names --verify on both verbs" \
   "$([ "$(grep -c -- '--verify' "$WRAP")" -ge 2 ]; echo $?)"
-
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-merge: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

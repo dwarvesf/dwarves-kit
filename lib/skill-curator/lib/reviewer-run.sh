@@ -15,6 +15,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/common.sh"
 # shellcheck source=lib/transcript.sh
 . "$HERE/transcript.sh"
+# Egress visibility (lib/telemetry/egress-fail.sh): a failed model call stays fail-open but is ledgered.
+# The tool still runs standalone when lib/telemetry is absent, so the helper degrades to a no-op.
+if [ -f "$HERE/../../telemetry/egress-fail.sh" ]; then
+  # shellcheck source=../../telemetry/egress-fail.sh
+  . "$HERE/../../telemetry/egress-fail.sh"
+else
+  egress_fail() { :; }
+fi
 
 main() {
   local payload_file="${1:-}"
@@ -27,11 +35,11 @@ main() {
   local summary; summary="$(transcript_compact "$transcript_path" "$(cfg transcript_k 40)")"
   if [ -z "${summary//[[:space:]]/}" ]; then si_log "reviewer: empty transcript, nothing to review"; return 0; fi
 
-  # Deterministic signal-marker pre-gate (opt-in via signal_gate): skip the model call for a summary
+  # Deterministic signal-marker pre-gate (default on; opt out with signal_gate=false): skip the model call for a summary
   # with zero cheap markers of a draftable signal, preserving quota. Conservative by design (broad
   # pattern biases toward KEEPING a session over dropping a real one); skips are ledgered so the
   # false-negative rate is auditable before the gate is trusted. Runs before the lock + the model.
-  if [ "$(cfg signal_gate false)" = "true" ] && ! has_signal_markers "$summary"; then
+  if [ "$(cfg signal_gate true)" = "true" ] && ! has_signal_markers "$summary"; then
     si_log "reviewer: signal-gate , no signal markers in summary, skipping (quota preserved)"
     _ledger false "" 0 0 0 "skip-no-signal"; return 0
   fi
@@ -48,6 +56,7 @@ main() {
   envelope="$(printf '%s' "$input" | run_reviewer)"
   if [ -z "${envelope//[[:space:]]/}" ]; then
     si_log "reviewer: empty claude output (missing/auth/non-zero); no draft"
+    egress_fail skill-review "empty claude output"
     _ledger false "" 0 0 0 "no-output"; return 0
   fi
 
@@ -57,8 +66,13 @@ main() {
   itok="$(jq -r '.usage.input_tokens // 0' <<<"$envelope" 2>/dev/null | grep -Eo '^[0-9]+' | head -1)"; itok="${itok:-0}"
   otok="$(jq -r '.usage.output_tokens // 0' <<<"$envelope" 2>/dev/null | grep -Eo '^[0-9]+' | head -1)"; otok="${otok:-0}"
   result="$(jq -r '.result // empty' <<<"$envelope" 2>/dev/null)"
+  # An error envelope (not logged in, rate limit) carries its message in .result; never parse it as a verdict.
+  if [ "$(jq -r '.is_error // false' <<<"$envelope" 2>/dev/null)" = "true" ]; then
+    si_log "reviewer: claude returned an error envelope; no draft"; egress_fail skill-review "claude error envelope"
+    _ledger false "" "$cost" "$itok" "$otok" "api-error"; return 0
+  fi
   if [ -z "$result" ]; then
-    si_log "reviewer: envelope had no .result; no draft"; _ledger false "" "$cost" "$itok" "$otok" "no-result"; return 0
+    si_log "reviewer: envelope had no .result; no draft"; egress_fail skill-review "envelope had no result"; _ledger false "" "$cost" "$itok" "$otok" "no-result"; return 0
   fi
 
   # Inner layer: the model's JSON {draft|null, reason}. Tolerate a stray code fence / canary line.
@@ -87,6 +101,20 @@ main() {
     _ledger false "$slug" "$cost" "$itok" "$otok" "dropped-secret"; return 0
   fi
 
+  # Do not re-stage what the human already decided: a rejected draft (plain or timestamped
+  # _rejected/<slug>-YYYYMMDD-HHMMSS) or a slug that is already a live skill.
+  local rej
+  for rej in "$SKILL_CURATOR_PROPOSALS_DIR/_rejected/$slug" "$SKILL_CURATOR_PROPOSALS_DIR/_rejected/$slug"-[0-9]*-[0-9]*; do
+    if [ -e "$rej" ]; then
+      si_log "reviewer: draft '$slug' skipped , already rejected ($rej)"
+      _ledger false "$slug" "$cost" "$itok" "$otok" "skip-rejected"; return 0
+    fi
+  done
+  if [ -e "$SKILL_CURATOR_SKILLS_DIR/$slug" ]; then
+    si_log "reviewer: draft '$slug' skipped , a live skill with that slug exists"
+    _ledger false "$slug" "$cost" "$itok" "$otok" "skip-live"; return 0
+  fi
+
   # The only place the wrapper ever writes a draft: skill-proposals/<slug>/SKILL.md (NOT skills/).
   local dir="$SKILL_CURATOR_PROPOSALS_DIR/$slug"
   if ! mkdir -p "$dir" 2>/dev/null; then
@@ -100,11 +128,13 @@ main() {
 
 # run_reviewer: stdin = prompt; stdout = claude -p envelope JSON. CLAUDE_REVIEWING set for the
 # reentrancy guard. SKILL_CURATOR_REVIEWER_CMD overrides the model call (tests). Model = no write.
+# --safe-mode (not --bare): it strips hooks, CLAUDE.md and plugins too, but keeps OAuth/keychain auth.
+# --bare reads only ANTHROPIC_API_KEY, so on a subscription login every call returned "Not logged in".
 run_reviewer() {
   if [ -n "${SKILL_CURATOR_REVIEWER_CMD:-}" ]; then
     CLAUDE_REVIEWING=1 bash -c "$SKILL_CURATOR_REVIEWER_CMD"
   else
-    CLAUDE_REVIEWING=1 claude -p --bare --no-session-persistence \
+    CLAUDE_REVIEWING=1 claude -p --safe-mode --no-session-persistence \
       --allowedTools "" --model "$(cfg model haiku)" --max-turns "$(cfg max_turns 2)" \
       --output-format json 2>>"$SKILL_CURATOR_LOG"
   fi

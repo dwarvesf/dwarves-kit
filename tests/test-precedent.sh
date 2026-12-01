@@ -27,7 +27,7 @@ assert() {
   else echo -e "  ${RED}FAIL${NC} $1"; FAIL=$((FAIL+1)); fi
 }
 
-TMPDIR_T="$(mktemp -d "${TMPDIR:-/tmp}/dk-precedent-test.XXXXXX")"
+TMPDIR_T="$(mktemp -d "${TMPDIR:-/tmp}/dk-precedent-test.XXXXXX")" || exit 1
 TMPDIR_T="$(cd "$TMPDIR_T" && pwd)"   # normalize a double slash, same reason as test-board.sh
 trap 'rm -rf "$TMPDIR_T"' EXIT
 
@@ -59,7 +59,7 @@ make_fixture() {
 
   mkdir -p "$FIX_HOME/eta-repo/scripts" "$FIX_LEDGER"
   mkdir -p "$FIX_REPO/tools/alpha/bin" "$FIX_REPO/scripts" "$FIX_REPO/.claude/memory" \
-           "$FIX_REPO/.claude/skills/delta" "$FIX_REPO/docs/specs" "$FIX_REPO/docs/decisions" \
+           "$FIX_REPO/.claude/skills/delta" "$FIX_REPO/docs/specs" "$FIX_REPO/docs/decisions" "$FIX_REPO/docs/reference" \
            "$FIX_REPO/experiments/eps"
   # Restored-iterator fixtures (research records, tool helper dirs, a second experiment whose
   # subject lives only in `tech:` + the lede, a PEP-723 script, a duplicate skill dir).
@@ -101,7 +101,7 @@ description: sync notion pages
 Body mentions the payroll desk this skill supports.
 FIX
 
-  cat > "$FIX_REPO/docs/FEATURES.md" <<'FIX'
+  cat > "$FIX_REPO/docs/reference/FEATURES.md" <<'FIX'
 # Features
 
 | Command | Icon | Trigger | Description | Since | Owner |
@@ -280,6 +280,14 @@ FIX
 
 A nested memory note carrying the unique term iotaunique.
 FIX
+
+  # A long note (a reference card): its only match sits past the first 8 KB, so the note
+  # reader must read the whole note, as the body_flat docstring promises.
+  {
+    printf -- '---\nname: kappa\ndescription: A long reference card.\n---\n\n# kappa\n\n'
+    i=0; while [ "$i" -lt 200 ]; do printf 'Filler line %s of a long reference card body.\n' "$i"; i=$((i+1)); done
+    printf 'The last line carries the unique term kappadeepterm.\n'
+  } > "$FIX_MEMORY/kappa.md"
 
   # ~-expansion case (TASK-003): a second `repo` registry row under $HOME, distinct from
   # $FIX_REPO. "zorbington" is a unique word this row's own scripts/ dir carries, so a hit
@@ -884,6 +892,14 @@ if { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'proj-a/memo
   assert "nested */memory/*.md registry row: the one-level-down note surfaces" 0
 else
   assert "nested */memory/*.md registry row: the one-level-down note surfaces" 1
+fi
+
+# A memory note longer than 8 KB: a term past the old head-read cap still matches.
+OUT="$("$PRECEDENT_BIN" find kappadeepterm --surface inventory 2>&1)"
+if { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'kappa.md'; then
+  assert "long memory note: a term past the first 8 KB still matches" 0
+else
+  assert "long memory note: a term past the first 8 KB still matches" 1
 fi
 
 # ---------------------------------------------------------------------------

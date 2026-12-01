@@ -49,6 +49,8 @@ After the lenses complete:
 
 ### Step 4: Bounded revise loop (tighten the plan, never block)
 
+At loop start, and after any context loss, run `bash lib/loop/ql-verdict.sh resume <spec> --section '## Test plan critique'` and continue from the printed `round=` and `last_findings=` (the strictly-falling rule compares against it). Never count rounds in context.
+
 If round N found K > 0 findings AND N < 3:
 
 1. Dispatch a **distinct reviser** subagent (NOT one of the lens reviewers , producer must not be reviewer) with the merged findings and the current `## Test plan`. Its job: revise the spec's `## Test plan` to address the findings (add the missing AC's test row, name the missing negative control, replace a vague proof with a concrete command, etc.), writing the revised matrix back via the replace-not-stack rule below. It changes the `## Test plan`, nothing else.
@@ -106,7 +108,7 @@ Under bypassPermissions the per-section `AskUserQuestion` approvals auto-resolve
 
 ## Source
 
-Mirrors the parallel multi-lens pattern in `commands/devs-team.md` + `commands/review-team.md`, at the test-design altitude (the `## Test plan`, not the solution design or the code). Lenses 1-5 encode `docs/verification/test-design-standard.md` (the senior-test-lead standard, which previously had no executor). The bounded revise loop + `[[QL-VERDICT round=N clean=BOOL findings=K]]` marker + strictly-falling-findings rule are the verify contract from `docs/verification/README.md`. Verdict vocabulary `SOLID / REVISE / RECONSIDER` is shared with `/kit:devs-team` and `/kit:visual-team`. Lens 6 (Tiering & floor) realizes `docs/briefs/DECISION-BRIEF-behavioral-test-tiering.md`'s second sub-goal: the test-plan review team catches a plan that mis-tiers a behavior/security claim or lets a smoke run gate a ship, the pre-registered negative control being a boundary claim parked in the `mechanical` (config) tier.
+Mirrors the parallel multi-lens pattern in `commands/devs-team.md` + `commands/review-team.md`, at the test-design altitude (the `## Test plan`, not the solution design or the code). Lenses 1-5 encode `docs/verification/test-design-standard.md` (the senior-test-lead standard, which previously had no executor). The bounded revise loop + `[[QL-VERDICT round=N clean=BOOL findings=K]]` marker + strictly-falling-findings rule are the verify contract from `docs/verification/README.md`. Verdict vocabulary `SOLID / REVISE / RECONSIDER` is shared with `/kit:devs-team` and `/kit:visual-team`. Lens 6 (Tiering & floor) realizes `history/2026-10-27:docs/briefs/DECISION-BRIEF-behavioral-test-tiering.md`'s second sub-goal: the test-plan review team catches a plan that mis-tiers a behavior/security claim or lets a smoke run gate a ship, the pre-registered negative control being a boundary claim parked in the `mechanical` (config) tier.
 
 After the verdict, record it for lane telemetry, one line:
 `bash lib/gate/gate-ledger.sh record <rid> test-plan ran "<SOLID|REVISE|RECONSIDER> rounds=<N> findings=<K>"`.

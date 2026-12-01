@@ -1,0 +1,17 @@
+{
+  "session_id": "{{SESSION}}",
+  "transcript_path": "{{HOME}}/transcript.jsonl",
+  "cwd": "{{REPO}}",
+  "prompt_id": "{{PROMPT_ID}}",
+  "permission_mode": "bypassPermissions",
+  "effort": {
+    "level": "high"
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "{{COMMAND}}",
+    "description": "Run one command"
+  },
+  "tool_use_id": "{{CALL_ID}}"
+}

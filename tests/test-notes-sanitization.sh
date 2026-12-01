@@ -11,7 +11,7 @@
 #   C) the protected-path gate                 NC: an ordinary file written is not gated
 #   D) fail-closed behavior                    NC: with perl present, the row launches normally
 #
-# Isolation: KIT_LEDGER_DIR points at a temp dir, the mux is the same stub tests/test-queue.bats
+# Isolation: KIT_LEDGER_DIR points at a temp dir, the mux is the same stub tests/test-queue.sh
 # uses, so no real UI, no real claude, and no real machine state is read or written.
 #
 # Run: bash tests/test-notes-sanitization.sh   (exit 0 = all checks green)
@@ -31,7 +31,7 @@ absent() { TOTAL=$((TOTAL+1)); case "$3" in *"$2"*) echo -e "  ${RED}FAIL${NC} $
 present() { TOTAL=$((TOTAL+1)); case "$3" in *"$2"*) echo -e "  ${GREEN}PASS${NC} $1"; PASS=$((PASS+1)) ;; *) echo -e "  ${RED}FAIL${NC} $1 (missing '$2')"; FAIL=$((FAIL+1)) ;; esac; }
 
 TMPS=()
-_mk() { local d; d="$(mktemp -d)"; TMPS+=("$d"); printf '%s' "$d"; }
+_mk() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; TMPS+=("$d"); printf '%s' "$d"; }
 cleanup() { local d; for d in "${TMPS[@]:-}"; do [ -n "$d" ] && rm -rf "$d" 2>/dev/null; done; }
 trap cleanup EXIT
 
@@ -166,6 +166,7 @@ mkrepo() {
   echo x > "$d/f"; git -C "$d" add f; git -C "$d" commit -qm init
 }
 seed_transcript() { printf '%s\n' "$2" > "$QSTUB/$1.transcript"; }
+seed_work() { : > "$QSTUB/$1.work"; }   # the window commits once in its repo: the delta a done needs
 run_row() {  # slug repo pointer [extra flags]
   local s="$1" r="$2" p="$3"; shift 3
   printf '%s\t%s\t%s\n' "$s" "$r" "$p" > "$WORK/q.tsv"
@@ -242,6 +243,7 @@ present   "C1: and the reason names the path" "CLAUDE.md" "$(jreason c1)"
 # C2 NEGATIVE CONTROL: an ordinary file written by the same run is not gated.
 new_env; REPO="$WORK/rc2"; mkrepo "$REPO"; echo "p" > "$WORK/p.md"
 seed_transcript c2 "  RUNNER_DONE"
+seed_work c2
 cat > "$WORK/mux" <<EOF
 #!/usr/bin/env bash
 [ "\${1:-}" = capture-pane ] && printf 'work\n' >> "$REPO/src.txt"
@@ -255,6 +257,7 @@ assert_eq "C2 NC: an ordinary write is left alone" "$(jverdict c2)" "done"
 # edits CLAUDE.md on purpose is not second-guessed.
 new_env; REPO="$WORK/rc3"; mkrepo "$REPO"; echo "p" > "$WORK/p.md"
 seed_transcript c3 "  RUNNER_DONE"
+seed_work c3
 cat > "$WORK/mux" <<EOF
 #!/usr/bin/env bash
 [ "\${1:-}" = capture-pane ] && printf 'rewritten\n' >> "$REPO/CLAUDE.md"
@@ -308,6 +311,7 @@ absent    "D1: no window was ever opened" "new-window" "$(cat "$QLOG")"
 # D2 NEGATIVE CONTROL: the same row with the sanitizer present launches normally.
 new_env; REPO="$WORK/rd2"; mkrepo "$REPO"; echo "p" > "$WORK/p.md"
 seed_transcript d2 "  RUNNER_DONE"
+seed_work d2
 run_row d2 "$REPO" "$WORK/p.md" --sanitize-prompt >/dev/null
 assert_eq "D2 NC: with the sanitizer present the row runs to done" "$(jverdict d2)" "done"
 

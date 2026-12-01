@@ -7,7 +7,9 @@ through the same poster contract. One short line per item, in this order:
 
   extra    each stdout line of --line C=CMD (facts only the operator knows)
   hub      the one hub named by --hub C=NAME: `NAME: <active> active, <parked>
-           parked · Hermes mirror <n> open = hub`, where <n> counts the open
+           parked · <label> mirror <n> open = hub`, where <label> is the mirror
+           target's display word (the `mirror-label` constant of the adapter that
+           declares one, else `mirror target`) and <n> counts the open
            cards of the kanban board NAME whose body names `origin: NAME:`. A
            mismatch is a fault line instead. Active and parked rows are read
            from `git blame` on the origin copy of the board file.
@@ -47,12 +49,12 @@ Run flags:
   --registry F          boards registry (name path [bridge] [rail=<rail>])
   --cluster-map M       cluster=rail,cluster=rail (as for the digest)
   --state-file F        the digest state, read for FLAPPING ids and carried errors
-  --health-state-file F health state (default ~/.cache/backlog-sync/health-state.json)
+  --health-state-file F health state (default: health-state.json in `config data path state backlog-sync`)
   --every-days N        cadence (default 3); a failed post is not stamped, so it stays due and retries
   --stale-days N        staleness threshold (default 7)
   --sync-stale-hours N  a sweep record older than this is itself a problem (default 6)
   --kanban C=CMD        reader for cluster C: CMD is run as `CMD boards list --json`
-                        and `CMD --board SLUG list --json` (a `hermes kanban` wrapper)
+                        and `CMD --board SLUG list --json` (a kanban wrapper command)
   --line C=CMD          extra lines for cluster C: each stdout line of CMD is added;
                         a line that opens with the warning mark counts as a fault
   --hub C=NAME          the one hub that gets a line for cluster C (see above)
@@ -82,19 +84,44 @@ import sys
 import time
 from pathlib import Path
 
-ACTIVE = ("queued", "claimed", "speccing", "validated", "executing")
+# The active set comes from the declared board machine (lib/board/states.tsv) through
+# sync_core, in declared order, never a hand copy.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "config"))
+import kit_data  # noqa: E402
+from sync_core import ACTIVE_STATUSES, BOARD_STATES  # noqa: E402
+ACTIVE = tuple(s for s in BOARD_STATES if s in ACTIVE_STATUSES)
 ID_RE = re.compile(r"^\|\s*([A-Z]+-[0-9]+)\s*\|")
 SPOKE_RE = re.compile(r"^\s*(?:synced|dry-run)\s+([A-Za-z0-9_-]+):")
 ROW_ID_RE = re.compile(r"^[A-Z]+-[0-9]+$")
 ERR_WORD_RE = re.compile(r"\b(ERROR|FAILED|Traceback)\b")
 DAY = 86400
 
-DEFAULT_HEALTH_STATE = os.path.expanduser("~/.cache/backlog-sync/health-state.json")
-DEFAULT_DIGEST_STATE = os.path.expanduser("~/.cache/backlog-sync/digest-state.json")
+_SYNC_STATE = kit_data.path("state", "backlog-sync")
+DEFAULT_HEALTH_STATE = os.path.join(_SYNC_STATE, "health-state.json")
+DEFAULT_DIGEST_STATE = os.path.join(_SYNC_STATE, "digest-state.json")
 
 
 def log(msg):
     print(f"health: {msg}", file=sys.stderr)
+
+
+_REGISTRY = None
+
+
+def registry():
+    """The adapter registry, read on first use: `record` runs once per repo per sweep tick and never needs it."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        import adapters
+        _REGISTRY = adapters.load()
+    return _REGISTRY
+
+
+def mirror_label():
+    """The display word for the mirror target in digest lines: the `mirror-label` constant of the adapter that
+    declares one, else `mirror target`."""
+    return registry().const("mirror-label", "mirror target")
 
 
 def redact(text, cap=160):
@@ -291,7 +318,8 @@ class KanbanError(Exception):
 
 
 def kanban_json(cmd, args):
-    r = subprocess.run(shlex.split(cmd) + args, capture_output=True, text=True, timeout=120)
+    # cwd=/: a user-switching reader (sudo -u) dies at startup if the job's cwd is unreadable to it
+    r = subprocess.run(shlex.split(cmd) + args, capture_output=True, text=True, timeout=120, cwd="/")
     if r.returncode != 0:
         raise KanbanError(redact((r.stderr or r.stdout) or f"exit {r.returncode}"))
     try:
@@ -304,8 +332,8 @@ ORIGIN_RE = re.compile(r"^origin:\s*([^\s:]+):", re.M)
 
 
 def kanban_stats(cmd, stale_days, now, last_run=None, detail=()):
-    """Per board: open, stale, triage, status mix, mirror cards per origin repo, and
-    tickets created since `last_run`. Cards are listed only for boards with open
+    """Per board: open, stale, triage, status mix, mirror cards per origin repo, the
+    oldest stale and oldest triage cards, three of each (title, age), and tickets created since `last_run`. Cards are listed only for boards with open
     cards, or named in `detail`."""
     boards = {}
     for b in kanban_json(cmd, ["boards", "list", "--json"]):
@@ -314,7 +342,7 @@ def kanban_stats(cmd, stale_days, now, last_run=None, detail=()):
         counts = b.get("counts") or {}
         open_n = sum(n for st, n in counts.items() if st not in ("done", "archived"))
         info = {"open": open_n, "stale": 0, "oldest_days": 0, "triage": 0, "triage_oldest_days": 0,
-                "by_status": {}, "origins": {}, "new_since": 0,
+                "by_status": {}, "origins": {}, "new_since": 0, "cards": [],
                 "done": counts.get("done", 0), "archived_total": counts.get("archived", 0)}
         if open_n or b["slug"] in detail:
             for c in kanban_json(cmd, ["--board", b["slug"], "list", "--json"]):
@@ -327,14 +355,27 @@ def kanban_stats(cmd, stale_days, now, last_run=None, detail=()):
                 age = max(0, int((now - last) // DAY))
                 info["oldest_days"] = max(info["oldest_days"], age)
                 info["by_status"][st] = info["by_status"].get(st, 0) + 1
-                if now - last > stale_days * DAY:
+                is_stale = now - last > stale_days * DAY
+                if is_stale:
                     info["stale"] += 1
+                if (is_stale or st == "triage") and c.get("title"):
+                    info["cards"].append({"title": str(c["title"]), "age": age, "stale": is_stale, "triage": st == "triage"})
                 if st == "triage":
                     info["triage"] += 1
                     info["triage_oldest_days"] = max(info["triage_oldest_days"], age)
                 m = ORIGIN_RE.search(c.get("body") or "")
                 if m:
                     info["origins"][m.group(1)] = info["origins"].get(m.group(1), 0) + 1
+        # the three oldest stale cards and the three oldest triage cards, oldest first, so a triage
+        # action can name its cards when older stale ones would fill the list
+        ranked, kept, taken = sorted(info["cards"], key=lambda x: -x["age"]), [], {"stale": 0, "triage": 0}
+        for c in ranked:
+            kinds = [k for k in ("stale", "triage") if c[k] and taken[k] < 3]
+            if kinds:
+                kept.append(c)
+                for k in kinds:
+                    taken[k] += 1
+        info["cards"] = kept
         boards[b["slug"]] = info
     return boards
 
@@ -354,7 +395,7 @@ def build_payload(cluster, rail, args, registry_rows, health, digest, last_run, 
     for cmd in args.line_map.get(cluster, []):
         try:
             r = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=120)
-            extra = [redact(l, 400) for l in r.stdout.splitlines() if l.strip()] if r.returncode == 0 else []
+            extra = [redact(l, 2000 if l.lstrip().startswith(("👉", "🤖")) else 400) for l in r.stdout.splitlines() if l.strip()] if r.returncode == 0 else []
             if r.returncode != 0:
                 log(f"WARN line hook exited {r.returncode} for {cluster}")
         except (OSError, subprocess.TimeoutExpired):
@@ -394,9 +435,9 @@ def build_payload(cluster, rail, args, registry_rows, health, digest, last_run, 
         if hub_name in kanban:
             mirrored = kanban[hub_name]["origins"].get(hub_name, 0)
             if mirrored == h["open"] + h["parked"]:
-                line += f" · Hermes mirror {mirrored} open = hub ✅"
+                line += f" · {mirror_label()} mirror {mirrored} open = hub ✅"
             else:
-                line, kind = "⚠️" + line[len("🗂️"):] + f" · Hermes mirror {mirrored} open ≠ hub", "fault"
+                line, kind = "⚠️" + line[len("🗂️"):] + f" · {mirror_label()} mirror {mirrored} open ≠ hub", "fault"
                 faults.append(line)
         fields.append({"name": kind, "value": line})
 
@@ -448,7 +489,7 @@ def build_payload(cluster, rail, args, registry_rows, health, digest, last_run, 
     for sp in sorted(spokes):
         parts.append(f"{sp} " + ("✅" if all(spokes[sp]) else "❌"))
     if mirror:
-        parts.append("hermes mirror " + ("❌" if mirror_bad else ("⏸" if mirror.get("skipped") else "✅")))
+        parts.append(mirror_label().lower() + " mirror " + ("❌" if mirror_bad else ("⏸" if mirror.get("skipped") else "✅")))
     n_err = len(failed) + (1 if mirror_bad else 0)
     if recs:
         fields.append({"name": "sync", "value": "🔄 sync: " + (" · ".join(parts) + " · " if parts else "")
@@ -459,7 +500,7 @@ def build_payload(cluster, rail, args, registry_rows, health, digest, last_run, 
         first = (recs[n].get("errors") or ["no detail"])[-1]
         attention.append(f"❌ sync failed: {n} · {first}")
     if mirror_bad:
-        attention.append("❌ hermes mirror failed: " + ((mirror.get("errors") or ["no detail"])[-1]))
+        attention.append(f"❌ {mirror_label().lower()} mirror failed: " + ((mirror.get("errors") or ["no detail"])[-1]))
     if lagging:
         newest = max(recs[n]["ts"] for n in recs)
         attention.append(f"⚠️ sweep record is {int((now - newest) // 3600)}h old: the sweep may not be running")
@@ -517,6 +558,7 @@ def cmd_run(args):
         print("board health run: empty or missing --registry", file=sys.stderr)
         return 64
     prepare_run_args(args)
+    mirror_label()   # a bad manifest stops the run here, before anything posts
     quiet = set(args.quiet or [])
     write = not (args.dry_run or args.no_state)
     health = read_json(args.health_state_file, {})
@@ -600,7 +642,7 @@ def prepare_run_args(args):
     args.board_map = per_cluster_flags(args.board)
 
 
-DEFAULT_CONFIG = os.path.expanduser("~/.config/dwarves-kit/board.json")
+DEFAULT_CONFIG = kit_data.path("config", "board.json")
 
 
 def expand_config(argv, mode):

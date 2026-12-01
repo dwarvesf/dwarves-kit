@@ -14,6 +14,11 @@ set -uo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SN="$KIT_DIR/lib/spec/spec-next.sh"
+# Hermetic host state: the operator config and the XDG dirs point at a scratch dir, so a runner's real
+# ~/.config and ~/.local/state (written by suites running beside this one) never reach the run.
+PIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-pin.XXXXXX")" || exit 1
+export KIT_CONFIG_OPERATOR="$PIN_DIR/operator" XDG_CONFIG_HOME="$PIN_DIR/config" XDG_STATE_HOME="$PIN_DIR/state" XDG_CACHE_HOME="$PIN_DIR/cache"
+trap 'rm -rf "$PIN_DIR"' EXIT
 # Hermetic by default: no test here needs the real open-PR gh scan, and leaving it on made
 # T21/T22 reach real `gh` (slow, and a false pass/fail on a machine without `gh` auth).
 export SPEC_NEXT_NO_PR_SCAN=1
@@ -30,7 +35,7 @@ count() { local c; c="$(grep -c "$1" "$2" 2>/dev/null)"; printf '%s' "${c:-0}"; 
 # A temp git repo whose only spec is SPEC-005 => next free is 006. `cd` into it so spec-next's
 # `git rev-parse --show-toplevel` resolves here; SPEC_RESERVE_FILE isolates the ledger.
 mk_repo() {
-  local r; r="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve.XXXXXX")"
+  local r; r="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve.XXXXXX")" || exit 1
   git -C "$r" init -q; git -C "$r" config user.email t@t.t; git -C "$r" config user.name t
   mkdir -p "$r/docs/specs"; : > "$r/docs/specs/SPEC-005-x.md"
   git -C "$r" add -A; git -C "$r" commit -qm init >/dev/null 2>&1
@@ -155,11 +160,11 @@ echo "=== T10: orchestrate _wave_reserve_spec wiring (mock spec-next) ==="
 # Source orchestrate.sh (its source-guard skips main) and drive the helper with a mock.
 # shellcheck disable=SC1090
 ( source "$KIT_DIR/lib/queue/orchestrate.sh" 2>/dev/null
-  MOCK="$(mktemp)"; printf '#!/usr/bin/env bash\necho 128\n' > "$MOCK"; chmod +x "$MOCK"
+  MOCK="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '#!/usr/bin/env bash\necho 128\n' > "$MOCK"; chmod +x "$MOCK"
   got="$(SPEC_NEXT_CMD="$MOCK" _wave_reserve_spec)"
   [ "$got" = "128" ] && echo "T10A-OK" || echo "T10A-BAD:$got"
   # degrade path: a mock that fails (nonzero, no output) => helper returns nonzero, empty
-  BADMOCK="$(mktemp)"; printf '#!/usr/bin/env bash\nexit 1\n' > "$BADMOCK"; chmod +x "$BADMOCK"
+  BADMOCK="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '#!/usr/bin/env bash\nexit 1\n' > "$BADMOCK"; chmod +x "$BADMOCK"
   if got2="$(SPEC_NEXT_CMD="$BADMOCK" _wave_reserve_spec)"; then echo "T10B-BAD:nonempty:$got2"; else
     [ -z "$got2" ] && echo "T10B-OK" || echo "T10B-BAD:$got2"; fi
 ) > "${TMPDIR:-/tmp}/t10.$$" 2>/dev/null
@@ -188,7 +193,7 @@ eq "T11 a foreign repo's LIVE line is preserved" "$FOREIGN_LIVE" "1"
 echo "=== T12: repo match is anchored (review #4: 'foo' != 'foo-bar') ==="
 # ============================================================
 # Reserve under a repo whose name is a prefix of the ledger line's repo; it must NOT count.
-R="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve.XXXXXX")"; mv "$R" "$R-bar"; R="$R-bar"
+R="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve.XXXXXX")" || exit 1; mv "$R" "$R-bar"; R="$R-bar"
 git -C "$R" init -q; git -C "$R" config user.email t@t.t; git -C "$R" config user.name t
 mkdir -p "$R/docs/specs"; : > "$R/docs/specs/SPEC-005-x.md"
 git -C "$R" add -A; git -C "$R" commit -qm init >/dev/null 2>&1
@@ -297,10 +302,17 @@ echo "=== T20: two WORKTREES of one repo reserve concurrently -> distinct number
 # The observed bug: worktrees at <repo>/.claude/worktrees/<slug> keyed their claims by slug,
 # so each saw zero live reservations and all claimed the same number.
 R="$(mk_repo)"; RES="$R/res.log"; ACC="$R/acc20"; : > "$ACC"
-git -C "$R" worktree add -q "$R/.claude/worktrees/wa" -b wa >/dev/null 2>&1
-git -C "$R" worktree add -q "$R/.claude/worktrees/wb" -b wb >/dev/null 2>&1
-for W in wa wb; do ( cd "$R/.claude/worktrees/$W" && SPEC_RESERVE_FILE="$RES" SPEC_NEXT_NO_PR_SCAN=1 bash "$SN" reserve >> "$ACC" 2>/dev/null ) & done
+WTLOG="$R/wt.log"
+git -C "$R" worktree add -q "$R/.claude/worktrees/wa" -b wa >"$WTLOG" 2>&1
+git -C "$R" worktree add -q "$R/.claude/worktrees/wb" -b wb >>"$WTLOG" 2>&1
+for W in wa wb; do ( cd "$R/.claude/worktrees/$W" && SPEC_RESERVE_FILE="$RES" SPEC_NEXT_NO_PR_SCAN=1 bash "$SN" reserve >> "$ACC" 2>"$R/err.$W" ) & done
 wait
+# When a claim goes missing, show why on lines run-all surfaces (it keeps only the FAIL lines and a tail).
+if [ "$(grep -c . "$ACC" | tr -d ' ')" != 2 ]; then
+  { echo "git log: $(git -C "$R" log --oneline 2>&1 | head -2 | tr '\n' ' ')"; echo "worktrees: $(git -C "$R" worktree list 2>&1 | tr '\n' ' ')"
+    echo "wt.log: $(tr '\n' ' ' < "$WTLOG")"; for W in wa wb; do echo "reserve $W stderr: $(tr '\n' ' ' < "$R/err.$W" 2>&1)"; done
+    echo "ledger: $(ls -la "$RES" 2>&1 | tr '\n' ' ')"; } | cut -c1-300 | while IFS= read -r l; do echo -e "  ${RED}FAIL${NC} T20 diag: $l"; done
+fi
 eq "T20 both worktrees got a number" "$(grep -c . "$ACC" | tr -d ' ')" "2"
 eq "T20 the two numbers differ" "$(sort -u "$ACC" | grep -c . | tr -d ' ')" "2"
 eq "T20 both claims carry the one repo key" "$(grep -c "repo=$(key "$R")\$" "$RES" | tr -d ' ')" "2"
@@ -310,7 +322,7 @@ eq "T20 the main checkout sees both worktree claims (008)" "$N20M" "008"
 # ============================================================
 echo "=== T21: two DIFFERENT repos sharing a folder name keep separate counters ==="
 # ============================================================
-P1="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-p1.XXXXXX")"; P2="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-p2.XXXXXX")"
+P1="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-p1.XXXXXX")" || exit 1; P2="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-p2.XXXXXX")"
 for P in "$P1" "$P2"; do
   mkdir -p "$P/same/docs/specs"; git -C "$P/same" init -q; git -C "$P/same" config user.email t@t.t; git -C "$P/same" config user.name t
   : > "$P/same/docs/specs/SPEC-005-x.md"; git -C "$P/same" add -A; git -C "$P/same" commit -qm init >/dev/null 2>&1
@@ -359,7 +371,7 @@ echo "=== T24: CDPATH must not hijack the bare 'cd' that computes the repo key (
 # `_reservations()` never sees a repo's own prior claims and every `reserve` re-derives the SAME
 # max+1, double-issuing a number.
 R="$(mk_repo)"; RES="$R/res.log"
-DECOY_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-decoy.XXXXXX")"
+DECOY_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-decoy.XXXXXX")" || exit 1
 mkdir -p "$DECOY_PARENT/decoy/.git"
 N24A="$(cd "$R" && CDPATH="$DECOY_PARENT/decoy" SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null)"
 N24B="$(cd "$R" && CDPATH="$DECOY_PARENT/decoy" SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null)"
@@ -367,6 +379,22 @@ if [ "$N24A" != "$N24B" ]; then ok "T24 two reserves under CDPATH get distinct n
 LEDGER_LINES="$(wc -l < "$RES" | tr -d ' ')"
 RESERVE_LINES="$(count '| RESERVE |' "$RES")"
 eq "T24 the ledger has exactly one physical line per RESERVE entry (no CDPATH-split key)" "$LEDGER_LINES" "$RESERVE_LINES"
+
+# ============================================================
+echo "=== T25: reserve on a fresh repo with zero specs mints 001 (empty scan must not abort) ==="
+# ============================================================
+# `_scan_numbers` ends in `grep -oE '[0-9]+'`, which exits 1 on empty input. Under pipefail that
+# made `realized="$(_scan_numbers)"` in `_prune_reservations` fail, and `set -e` killed `reserve`
+# after the ledger line was written: rc=1, no stdout. A repo with specs never hit it.
+R="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-empty.XXXXXX")" || exit 1
+git -C "$R" init -q; RES="$R/res.log"
+N25A="$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null; echo "rc=$?")"
+eq "T25 first reserve on an empty repo prints 001 and exits 0" "$N25A" "$(printf '001\nrc=0')"
+N25B="$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null; echo "rc=$?")"
+eq "T25 second reserve sees the first claim and prints 002" "$N25B" "$(printf '002\nrc=0')"
+eq "T25 next on the empty repo reads the ledger (003)" "$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" next 2>/dev/null)" "003"
+LOCKED=0; [ -d "$RES.lock" ] && LOCKED=1
+eq "T25 the lock is released after the empty-repo reserve" "$LOCKED" "0"
 
 echo ""
 echo "=== Results ==="

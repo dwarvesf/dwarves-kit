@@ -16,9 +16,10 @@
 # Run: bash tests/test-right-arm-parity.sh   (exit 0 = all AC green)
 
 set -uo pipefail
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 FIX="$KIT_DIR/tests/fixtures/right-arm-parity"
-ARCH="$KIT_DIR/docs/architecture.md"
+ARCH="$KIT_DIR/docs/reference/architecture.md"
 EXEC="$KIT_DIR/commands/execute.md"
 RECHECK="$KIT_DIR/agents/recheck-verifier.md"
 PASS=0; FAIL=0; TOTAL=0
@@ -51,7 +52,7 @@ for NAME in $AGENTS; do
 done
 
 # --- AC2: the Acceptance and System-test rows in the V-phase inventory are non-empty ---
-[ -f "$ARCH" ]; assert "AC2: docs/architecture.md exists" $?
+[ -f "$ARCH" ]; assert "AC2: docs/reference/architecture.md exists" $?
 grep -q 'acceptance-verifier' "$ARCH"; assert "AC2: architecture.md's Acceptance row names acceptance-verifier" $?
 grep -q 'system-verifier' "$ARCH"; assert "AC2: architecture.md's System-test row names system-verifier" $?
 grep -qi 'brief-reviewer' "$ARCH"; assert "AC2: architecture.md carries a brief-reviewer row (the brief mirror)" $?
@@ -111,6 +112,17 @@ for NAME in $AGENTS; do
   else
     assert "AC6 [NO-ORPHAN]: $NAME is dispatched by at least one file under commands/" 1
   fi
+done
+
+# --- AC7: the whole suite runs only on an explicit request (--full); the default skips it ---
+VERIFY="$KIT_DIR/commands/verify.md"
+STEP6=$(awk '/^### Step 6: /{f=1; next} /^### /{f=0} f' "$VERIFY")
+printf '%s' "$STEP6" | grep -qF 'SKIPPED: full suite runs only on request (--full)'; assert "AC7: verify.md Step 6 records SKIPPED without --full" $?
+printf '%s' "$STEP6" | grep -q 'only when the operator passed `--full`' && printf '%s' "$STEP6" | grep -q 'With `--full`, dispatch the \*\*kit:system-verifier\*\*'
+assert "AC7: verify.md Step 6 dispatches kit:system-verifier only with --full" $?
+! printf '%s' "$STEP6" | grep -qE 'kit_config_get|test\.suite'; assert "AC7: no config default stands in for the --full request" $?
+for c in execute ship; do
+  grep -q 'only when the operator passed `--full`' "$KIT_DIR/commands/$c.md"; assert "AC7: $c.md runs the whole suite only with --full" $?
 done
 
 echo ""

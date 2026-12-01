@@ -5,12 +5,14 @@
 # HANDOFF, stops at the first gate, and advances only when a sub-goal flips its ROADMAP box.
 # Negative control: a session that does NOT flip its box halts the loop (no self-claim).
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The kit-root config layer is $HOME/.claude/dwarves-kit by default, which CI does not have and
 # a dev machine has as an installed copy of THIS checkout. Pin it to the checkout so the
 # no-Model: expectations below (read from $KIT/kit.toml) hold in both places.
 export KIT_CONFIG_ROOT="${KIT_CONFIG_ROOT:-$KIT}"
-export KIT_PROJECT_ROOT="${KIT_PROJECT_ROOT:-$(mktemp -d)}"
+[ -n "${KIT_PROJECT_ROOT:-}" ] || KIT_PROJECT_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; export KIT_PROJECT_ROOT
 # The expectation comes from the resolver itself, never a re-implementation of its toml parse.
 kit_default_model() { ( cd "$KIT" && bash -c 'source lib/config/kit-config.sh; kit_config_get mega.default_model' ); }
 ORCH="$KIT/lib/queue/orchestrate.sh"
@@ -21,7 +23,7 @@ fails=0
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; fails=$((fails + 1)); }
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 # --- fixture: a mega-goal dir with 2 auto sub-goals then a gate ---
@@ -236,7 +238,7 @@ grep -q '^SG-01|.*--model sonnet --effort low' "$TMP/route.log" \
   && pass "run passes --model/--effort for hinted SG-01" || { fail "SG-01 routing flags missing"; cat "$TMP/route.log"; }
 # The inherit fallback (SPEC-087, "no config -> no flag") stays asserted: with BOTH config
 # layers pointed at empty dirs, SG-02 must dispatch with no --model at all.
-EMPTY_ROOT="$(mktemp -d)"
+EMPTY_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 DR3="$TMP/mgr3"; mk_routed "$DR3"; : > "$TMP/route3.log"
 KIT_CONFIG_ROOT="$EMPTY_ROOT" KIT_PROJECT_ROOT="$EMPTY_ROOT" ROUTE_LOG="$TMP/route3.log" ROUTE_RM="$DR3/ROADMAP.md" CLAUDE_FLAGS="" \
   CLAUDE_CMD="$TMP/claude-route" bash "$ORCH" run "$DR3" >/dev/null 2>&1
@@ -613,6 +615,138 @@ TLN="$TOKLOGN/runs/kit-tok-fxn.log"
 { [ ! -f "$TLN" ] || ! grep -q '| TOKENS |' "$TLN"; } \
   && pass "SPEC-110 NC: default no-capture path writes NO TOKENS line (usage=?)" \
   || { fail "SPEC-110 NC: a TOKENS line was written without a capture"; cat "$TLN" 2>&1; }
+
+# ============================ TEST 7: no-claim retry (box not flipped) ============================
+# A session that exits 0 without flipping its box is re-dispatched ONCE in a fresh session, then the
+# loop halts as before. The driver never flips a box itself: only a session's own flip advances.
+# Mock: invocation N flips the box only when N >= $MOCK_FLIP_AT (0 = never); $MOCK_EXIT sets its rc.
+cat > "$TMP/claude-retry" <<'EOF'
+#!/usr/bin/env bash
+prompt=$(cat)
+n=$(cat "$MOCK_COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$MOCK_COUNT"
+printf '%s\n' "$prompt" > "$MOCK_COUNT.prompt.$n"
+if [ "${MOCK_FLIP_AT:-0}" -gt 0 ] && [ "$n" -ge "$MOCK_FLIP_AT" ]; then
+  awk '{ if ($0 ~ /^- \[ \] SG-01 /) sub(/\[ \]/, "[x]"); print }' "$MOCK_RM" > "$MOCK_RM.tmp" && mv "$MOCK_RM.tmp" "$MOCK_RM"
+fi
+exit "${MOCK_EXIT:-0}"
+EOF
+chmod +x "$TMP/claude-retry"
+mk_retry_fixture() {  # dir -> one auto sub-goal whose goal file carries a HANDOFF-worthy marker
+  local d="$1"; mkdir -p "$d/goals"
+  printf '# Mega-goal: retry fixture\n## Sub-goals\n- [ ] SG-01 only thing , auto , PR #__\n' > "$d/ROADMAP.md"
+  echo "POINTER: resume from ROADMAP" > "$d/POINTER_PROMPT.md"
+  printf '# SG-01\n**Branch:** feat/noclaim-retry\n' > "$d/goals/01-only.md"
+  echo "HANDOFF-MARKER from the previous sub-goal" > "$d/HANDOFF.md"
+}
+run_retry() {  # dir flip_at retries exit -> rc; leaves $TMP/retry.out and the count in $TMP/retry.count
+  local d="$1"; rm -f "$TMP/retry.count" "$TMP/retry.count.prompt."*
+  MOCK_COUNT="$TMP/retry.count" MOCK_RM="$d/ROADMAP.md" MOCK_FLIP_AT="$2" NOCLAIM_RETRIES="$3" MOCK_EXIT="${4:-0}" TIER4_CLOSE=0 \
+    CLAUDE_CMD="$TMP/claude-retry" bash "$ORCH" run "$d" > "$TMP/retry.out" 2>&1 < /dev/null
+}
+
+# 7a: first session leaves the box unflipped, the retry flips it -> the run completes.
+R1="$TMP/mg-retry1"; mk_retry_fixture "$R1"; run_retry "$R1" 2 1; rc=$?
+{ [ "$rc" = 0 ] && [ "$(cat "$TMP/retry.count")" = 2 ] && grep -q '^- \[x\] SG-01' "$R1/ROADMAP.md"; } \
+  && pass "no-claim retry: unflipped first session -> one fresh retry flips the box, run completes (2 sessions)" \
+  || { fail "no-claim retry: expected rc 0, 2 sessions, box flipped (rc=$rc sessions=$(cat "$TMP/retry.count" 2>/dev/null))"; cat "$TMP/retry.out"; }
+{ ! grep -q 'RETRY' "$TMP/retry.count.prompt.1" && grep -q 'RETRY 1 of 1' "$TMP/retry.count.prompt.2"; } \
+  && pass "no-claim retry: only the second prompt carries the RETRY block" || fail "no-claim retry: RETRY block placement wrong"
+grep -q 'HANDOFF-MARKER' "$TMP/retry.count.prompt.2" \
+  && pass "no-claim retry: the retry prompt still carries the previous HANDOFF" || fail "no-claim retry: retry prompt lost the HANDOFF"
+grep -q 'retrying in a fresh session (1/1)' "$TMP/retry.out" \
+  && pass "no-claim retry: the loop says it is retrying" || fail "no-claim retry: no retry message"
+
+# 7b: NEGATIVE CONTROL for no-self-claim: a session that never flips is retried ONCE, then the loop
+# halts, the box stays unchecked, and the driver flipped nothing itself.
+R2="$TMP/mg-retry2"; mk_retry_fixture "$R2"; run_retry "$R2" 0 1; rc=$?
+{ [ "$rc" != 0 ] && [ "$(cat "$TMP/retry.count")" = 2 ] && grep -q '^- \[ \] SG-01' "$R2/ROADMAP.md" \
+  && grep -q 'did not check its ROADMAP box; halting' "$TMP/retry.out"; } \
+  && pass "no-claim retry NC: never flipping -> exactly 2 sessions, then halt, box still unchecked (no self-claim)" \
+  || { fail "no-claim retry NC: expected halt after 2 sessions with the box unchecked (rc=$rc sessions=$(cat "$TMP/retry.count" 2>/dev/null))"; cat "$TMP/retry.out"; }
+
+# 7c: NOCLAIM_RETRIES=0 restores the old halt-at-once behavior (one session).
+R3="$TMP/mg-retry3"; mk_retry_fixture "$R3"; run_retry "$R3" 0 0; rc=$?
+{ [ "$rc" != 0 ] && [ "$(cat "$TMP/retry.count")" = 1 ]; } \
+  && pass "no-claim retry: NOCLAIM_RETRIES=0 halts after one session (old behavior)" \
+  || { fail "no-claim retry: NOCLAIM_RETRIES=0 ran $(cat "$TMP/retry.count" 2>/dev/null) sessions (rc=$rc)"; cat "$TMP/retry.out"; }
+
+# 7d: a session that exits nonzero is a different failure and is NOT retried here.
+R4="$TMP/mg-retry4"; mk_retry_fixture "$R4"; run_retry "$R4" 0 1 1; rc=$?
+{ [ "$rc" != 0 ] && [ "$(cat "$TMP/retry.count")" = 1 ]; } \
+  && pass "no-claim retry: a nonzero session exit is not retried" \
+  || { fail "no-claim retry: nonzero exit ran $(cat "$TMP/retry.count" 2>/dev/null) sessions (rc=$rc)"; cat "$TMP/retry.out"; }
+
+# 7e: the retry budget is per sub-goal, not per run: NOCLAIM_RETRIES=2 allows two retries (3 sessions).
+R5="$TMP/mg-retry5"; mk_retry_fixture "$R5"; run_retry "$R5" 3 2; rc=$?
+{ [ "$rc" = 0 ] && [ "$(cat "$TMP/retry.count")" = 3 ] && grep -q 'RETRY 2 of 2' "$TMP/retry.count.prompt.3"; } \
+  && pass "no-claim retry: NOCLAIM_RETRIES=2 -> two retries, third session flips" \
+  || { fail "no-claim retry: NOCLAIM_RETRIES=2 wrong (rc=$rc sessions=$(cat "$TMP/retry.count" 2>/dev/null))"; cat "$TMP/retry.out"; }
+
+# 8: claude-backend `status` (no Orca run): read-only report of roadmap counts, running sub-goals with
+# stream size/age and live session state, the last 5 events, and driver liveness.
+SM="$TMP/mg-status"; mkdir -p "$SM/.orchestrate"
+cat > "$SM/ROADMAP.md" <<'RM'
+# Mega-goal: status fixture
+## Sub-goals
+- [x] SG-01 done thing , auto , PR #1
+- [x] SG-02 shipped thing , auto , PR #2
+- [ ] SG-03 running thing , auto , PR #__
+- [ ] SG-04 queued thing , auto , PR #__
+RM
+printf '%s\t%s\t%s\t%s\n' \
+  2026-01-01T00:00:00Z SG-01 executing m1 2026-01-01T00:01:00Z SG-01 shipped box \
+  2026-01-01T00:02:00Z SG-02 executing m2 2026-01-01T00:03:00Z SG-02 shipped box \
+  2026-01-01T00:04:00Z SG-03 executing "model=x" > "$SM/.orchestrate/events.log"
+printf '{"type":"x"}\n' > "$SM/.orchestrate/SG-03.stream.jsonl"
+touch -t 200001010000 "$SM/.orchestrate/SG-03.stream.jsonl"   # ancient: the age is huge, deterministically
+printf 'seed\n' > "$SM/.orchestrate/SG-02.stream.jsonl"       # a shipped sub-goal's leftover stream
+sm_before=$(cd "$SM" && find . -type f -exec cksum {} + | sort | cksum)
+sm_out=$(WATCHDOG_STALL_SECS=60 bash "$ORCH" status "$SM" 2>&1); sm_rc=$?
+sm_after=$(cd "$SM" && find . -type f -exec cksum {} + | sort | cksum)
+{ [ "$sm_rc" = 0 ] && ! printf '%s' "$sm_out" | grep -q 'no Orca run' \
+  && printf '%s\n' "$sm_out" | grep -qF 'roadmap: done 2 / 4; open: SG-03 SG-04'; } \
+  && pass "status (claude backend): exit 0, roadmap counts + open ids, no 'no Orca run'" \
+  || { fail "status (claude backend): wrong header/counts (rc=$sm_rc)"; printf '%s\n' "$sm_out"; }
+printf '%s\n' "$sm_out" | grep -E '^  SG-03 .*since 2026-01-01T00:04:00Z .*stream 13B age [0-9]+s.* STALE' >/dev/null \
+  && pass "status: running SG-03 listed with start time, stream size, age, STALE past WATCHDOG_STALL_SECS" \
+  || { fail "status: SG-03 running row wrong"; printf '%s\n' "$sm_out"; }
+printf '%s\n' "$sm_out" | grep -E '^  SG-0[12] ' >/dev/null \
+  && { fail "status: a shipped sub-goal is listed as running"; printf '%s\n' "$sm_out"; } \
+  || pass "status: shipped SG-01/SG-02 are not running"
+printf '%s\n' "$sm_out" | grep -qF 'driver: no driver' \
+  && pass "status: prints 'no driver' when no driver runs" || { fail "status: driver line wrong"; printf '%s\n' "$sm_out"; }
+[ "$sm_before" = "$sm_after" ] && pass "status: read-only (no file written or changed)" || fail "status: wrote into the megagoal dir"
+[ "$(printf '%s\n' "$sm_out" | sed -n '/^last events:/,/^driver:/p' | grep -c '^  2026')" = 5 ] \
+  && pass "status: prints the last 5 events" || { fail "status: last-5 events wrong"; printf '%s\n' "$sm_out"; }
+
+# 8b: live session state + driver, only where lsof exists (skipped cleanly otherwise).
+if command -v lsof >/dev/null 2>&1; then
+  sleep 20 >> "$SM/.orchestrate/SG-03.stream.jsonl" & SM_SESS=$!
+  mkdir -p "$TMP/fakedrv"; printf 'sleep 20\n' > "$TMP/fakedrv/orchestrate.sh"
+  WAVE_CAP=3 WAVE_ROLLING=1 bash "$TMP/fakedrv/orchestrate.sh" run "$SM" & SM_DRV=$!
+  sleep 1
+  sm_out=$(bash "$ORCH" status "$SM" 2>&1)
+  printf '%s\n' "$sm_out" | grep -E "^  SG-03 .*pid $SM_SESS state " | grep -v STOPPED >/dev/null \
+    && pass "status: live session pid + state found via the stream file" \
+    || { fail "status: session pid/state missing"; printf '%s\n' "$sm_out"; }
+  printf '%s\n' "$sm_out" | grep -qF "driver: pid $SM_DRV alive (WAVE_CAP=3 WAVE_ROLLING=1)" \
+    && pass "status: driver pid alive with WAVE_CAP/WAVE_ROLLING" \
+    || { fail "status: driver line wrong"; printf '%s\n' "$sm_out"; }
+  kill -STOP "$SM_SESS"; sleep 1
+  sm_out=$(bash "$ORCH" status "$SM" 2>&1)
+  printf '%s\n' "$sm_out" | grep -E "^  SG-03 .*pid $SM_SESS state T.* STOPPED" >/dev/null \
+    && pass "status: a stopped (T) session is flagged STOPPED" \
+    || { fail "status: STOPPED flag missing"; printf '%s\n' "$sm_out"; }
+  kill -CONT "$SM_SESS" 2>/dev/null; kill "$SM_SESS" "$SM_DRV" 2>/dev/null; wait "$SM_SESS" "$SM_DRV" 2>/dev/null
+else
+  pass "status: lsof absent, live-session checks skipped"
+fi
+
+# 8c: the Orca path is untouched: a dir WITH an Orca run never prints the claude report.
+mkdir -p "$SM/.orchestrate/orca"; echo run-1 > "$SM/.orchestrate/orca/run"
+sm_out=$(bash "$ORCH" status "$SM" 2>&1)
+printf '%s' "$sm_out" | grep -qF 'claude backend status:' \
+  && fail "status: a dir with an Orca run printed the claude report" || pass "status: an Orca run still takes the Orca status path"
 
 echo "----"
 [ "$fails" = 0 ] && { echo "ALL PASS"; exit 0; } || { echo "$fails FAILED"; exit 1; }

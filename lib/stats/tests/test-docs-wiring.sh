@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# requires: uv
 # The SG-05 no-orphan wiring check (kit-hardening c6fbd99 bug class): proves every claim the
 # docs make actually dispatches, and that the check itself is falsifiable (the OVER-CLAIM
 # negative control, D-nc, must genuinely catch a fabricated claim, not just "always pass").
@@ -77,7 +78,7 @@ fi
 
 # b1. skill frontmatter carries its trigger phrases (fires on the documented asks).
 FRONTMATTER="$(sed -n '/^---$/,/^---$/p' ../../skills/stats/SKILL.md)"
-for phrase in "show me the ledger state" "understanding debt" "token cost" "kit runs" \
+for phrase in "show me the ledger state" "waived gates" "token cost" "kit runs" \
               "render the ledger" "any ledger anomalies"; do
   has "skill frontmatter carries trigger: '$phrase'" "$phrase" "$FRONTMATTER"
 done
@@ -98,7 +99,7 @@ echo "$SKILL_CLAIMED" | grep -qx "anomalies" && ok "../../skills/stats/SKILL.md 
 
 # b3. `ledger anomalies --propose` actually feeds the cc-backlog staging buffer (work-intake
 # fed): call the real stager against a fixture anomaly, end to end, no mock of the write path.
-FIX="$(mktemp -d)"
+FIX="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 WI_OUT="$(cd "$ROOT" && uv run python3 - "$FIX" <<'PY'
 import sys
 sys.path.insert(0, "src")
@@ -108,7 +109,7 @@ fix = sys.argv[1]
 staging = f"{fix}/backlog-staging.md"
 backlog = f"{fix}/BACKLOG.md"
 a = Anomaly(key="wiring-check", title="Wiring-check fixture anomaly", intent="i",
-            approach="a", tags="#t", home="ops-toolkit", metric="m=1")
+            approach="a", tags="#t", home="acme-app", metric="m=1")
 staged, skipped = stage_proposals([a], staging, backlog, date="2026-07-04")
 print("staged" if staged and not skipped else "not-staged")
 with open(staging) as fh:
@@ -121,7 +122,7 @@ echo "$WI_OUT" | grep -q "HAS-BLOCK" && ok "staged proposal lands in the cc-back
   || bad "staged proposal missing the expected ## [staged] block"
 
 # ---- (c) OVER-CLAIM negative control (must be CAUGHT, load-bearing) -----------------------
-NC_DIR="$(mktemp -d)"
+NC_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 cp README.md "$NC_DIR/README.md"
 printf '\n# NC injection (temp only, never touches the real README)\n`uv run stats zzz-nonexistent --foo`\n' \
   >> "$NC_DIR/README.md"

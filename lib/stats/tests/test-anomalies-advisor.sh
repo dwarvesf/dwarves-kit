@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# requires: uv
 # Over-test for the ceremony / token-runaway / serial-when-parallel anomaly detectors
 # (SPEC-134 test plan). Self-contained: builds kit_gates fixtures (run-ledger log files, same
 # grammar adapters.py parses) + a generated git repo (same precedent as
@@ -7,9 +8,8 @@
 #
 # DELIBERATELY does not use `kit_runs` (lane-telemetry.sh) anywhere: confirmed during this
 # sub-goal's build that `read_kit()`'s subprocess into the installed `lane-telemetry.sh`
-# returns 0 rows in this local environment (a pre-existing, out-of-scope issue, see
-# `_meta/megagoals/harness-observatory/DECISIONS.md`) -- the SAME reason `test-feedback.sh`'s
-# debt/misfire fixtures currently fail here. `serial_when_parallel` is anchored on `git_fixes.ts`
+# returns 0 rows in this local environment (a pre-existing, out-of-scope issue) -- the SAME reason `test-feedback.sh`'s
+# waived-gates/misfire fixtures currently fail here. `serial_when_parallel` is anchored on `git_fixes.ts`
 # instead (the HANDOFF windowing lesson), so this suite never touches the broken path.
 #
 # The load-bearing cases:
@@ -36,7 +36,7 @@ has()  { case "$3" in *"$2"*) ok "$1";; *) bad "$1 (missing: $2)";; esac; }
 hasnt(){ case "$3" in *"$2"*) bad "$1 (unexpected: $2)";; *) ok "$1";; esac; }
 eq()   { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3', got '$2')"; fi; }
 
-FIX="$(mktemp -d)"
+FIX="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 GITREPO="$FIX/repo"
 KITLOG="$FIX/kit-runs"
 
@@ -135,6 +135,17 @@ has   "C-cut fires ceremony"       "$CER"        "$OUT"
 has   "C-cut action=CUT"           "action=CUT"  "$OUT"
 has   "C-cut names gate grill"     "gate=grill"  "$OUT"
 hasnt "C-cut no token_runaway (never armed, even while ceremony fires)" "$TRK" "$OUT"
+
+echo "== C-rejected: 5 ran rows plus a 6th, rejected, row on one rid -> a rejection is a catch, must NOT fire =="
+reset
+gate_row rj1 grill ran false
+gate_row rj2 grill ran false
+gate_row rj3 grill ran false
+gate_row rj4 grill ran false
+gate_row rj5 grill ran false
+gate_row rj6 grill rejected -
+REBUILD
+hasnt "C-rejected no ceremony (a rejected gate caught something)" "$CER" "$(R anomalies --json)"
 
 echo "== C-cut-floor: only 4 caught=false rows (< ceremony_min_ran=5) does NOT fire =="
 reset
@@ -322,7 +333,7 @@ if [ -f "$ADDBL" ]; then
   ADDBL_OUT="$(python3 "$ADDBL" list 2>&1)"
   has  "P-propose add-backlog lists the proposal" "gate ran but never caught anything" "$ADDBL_OUT"
 else
-  echo "SKIP  P-propose add-backlog cross-check (cc-backlog is an ops-toolkit-only sibling tool; not present in this repo)"
+  echo "SKIP  P-propose add-backlog cross-check (cc-backlog is a consumer-only sibling tool; not present in this repo)"
 fi
 OUT2="$(R anomalies --propose --json)"
 has  "P-dedup second run marks duplicate" '"action": "duplicate"' "$OUT2"

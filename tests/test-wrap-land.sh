@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-wrap-land.sh -- the land cases; split out of tests/test-wrap.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 #
 # Sections: every `sec_*` function below is one `=== ... ===` block. With no LAND_SECTION set
 # this file is a driver (tests/lib/land-sections.sh): it runs the sections as parallel child
@@ -44,18 +44,18 @@ two_open_pr_json() {
 # commit after it).
 _build_land_reg() {
   local name="$1" work="$TMPD/ld-work-$1" repo="$TMPD/ld-repo-$1"
-  mkdir -p "$work/lib/registry" "$work/specs" "$work/docs"
+  mkdir -p "$work/lib/registry" "$work/specs" "$work/docs/reference"
   git -C "$work" init -q; gitc "$work"
   git -C "$work" symbolic-ref HEAD refs/heads/main
   { printf '#!/usr/bin/env bash\nroot="$(cd "$(dirname "$0")/../.." && pwd)"\n'
-    printf '%s\n' "${LGEN:-ls \"\$root/specs\" | LC_ALL=C sort > \"\$root/docs/FEATURES.md\"}"
+    printf '%s\n' "${LGEN:-ls \"\$root/specs\" | LC_ALL=C sort > \"\$root/docs/reference/FEATURES.md\"}"
   } > "$work/lib/registry/feature-registry.sh"
   chmod +x "$work/lib/registry/feature-registry.sh"
   echo base > "$work/base.txt"
   printf 'ignored.bin\n' > "$work/.gitignore"
   [ -z "${LBASE_ATTR:-}" ] || printf '%s\n' "$LBASE_ATTR" > "$work/.gitattributes"
   echo a > "$work/specs/a.md"
-  printf '# Changelog\n\n- base\n' > "$work/docs/CHANGELOG.md"
+  printf '# Changelog\n\n- base\n' > "$work/CHANGELOG.md"
   ( cd "$work" && bash lib/registry/feature-registry.sh generate )
   rm -f "$work/docs/GEN_OUT.txt"   # generator side output never enters history
   git -C "$work" add -A; git -C "$work" commit -qm base
@@ -128,6 +128,24 @@ chk "land deleted the branch on origin too" \
   "$(git -C "$TMPD/ld-bare-ok" rev-parse --verify feat/land >/dev/null 2>&1 && echo 1 || echo 0)"
 chk_has "land reports the origin delete" "$out" "deleted feat/land on origin"
 
+echo "--- gh --delete-branch removes the worktree during the merge: the tree verify runs against the main checkout"
+build_land rmwt
+RREPO="$TMPD/ld-repo-rmwt"; RWT="$(cd "$RREPO/wt" && pwd -P)"
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=44 GH_STUB_LAND_REPO="$RWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-rmwt" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main GH_STUB_MERGE_RM_WORKTREE=1 "$WRAP" land "$RWT" 2>&1)"; rc=$?
+chk "rmwt: the worktree was gone before the verify (the stub removed it at merge)" "$([ ! -e "$RWT" ]; echo $?)"
+chk_no "rmwt: the verify is never UNVERIFIABLE for a missing worktree directory" "$out" "UNVERIFIABLE"
+chk_no "rmwt: the verify never cd's into the vanished worktree" "$out" "cannot change to"
+chk_has "rmwt: the verify still proves the tree (verified)" "$out" "tree verified"
+chk "rmwt: land exits 0" "$rc"
+chk_has "rmwt: the tidy reports the worktree already removed" "$out" "was already removed by the merge"
+chk "rmwt: the local branch is deleted" \
+  "$(git -C "$RREPO" rev-parse --verify feat/land >/dev/null 2>&1 && echo 1 || echo 0)"
+chk "rmwt: the origin branch is deleted" \
+  "$(git -C "$TMPD/ld-bare-rmwt" rev-parse --verify feat/land >/dev/null 2>&1 && echo 1 || echo 0)"
+chk_has "rmwt: the summary says the worktree is removed" "$out" "worktree=removed"
+
 echo "--- --no-pull: the merge and tidy still happen, the main checkout is never written"
 build_land nopull
 NREPO="$TMPD/ld-repo-nopull"; NREPO_P="$(cd "$NREPO" && pwd -P)"; NWT="$(cd "$NREPO/wt" && pwd -P)"
@@ -158,6 +176,29 @@ chk "land --no-pull deleted the branch on origin" \
 chk_has "land --no-pull reports the origin delete" "$out" "deleted feat/land on origin"
 chk "the default branch on origin holds the PR head tree" \
   "$([ "$(git -C "$TMPD/ld-bare-nopull" rev-parse main^{tree})" = "$(git -C "$NREPO" rev-parse "${NTIP}^{tree}")" ]; echo $?)"
+
+echo "--- gh prints a hint block after the PR URL: the number still comes from the URL line"
+build_land hintafter
+HREPO="$TMPD/ld-repo-hintafter"; HWT="$(cd "$HREPO/wt" && pwd -P)"
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=45 GH_STUB_CREATE_HINT=after GH_STUB_LAND_REPO="$HWT" \
+  GH_STUB_LAND_REMOTE="$TMPD/ld-bare-hintafter" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$HWT" 2>&1)"; rc=$?
+chk "hint after the URL: land exits 0" "$rc"
+chk_has "hint after the URL: land reports the PR number" "$out" "opened PR #45"
+chk_no "hint after the URL: no refusal" "$out" "PR REFUSED"
+chk_has "hint after the URL: land merged #45" "$(cat "$GH_STUB_CALLS")" "pr merge 45 --repo"
+
+echo "--- gh prints only the hint block, its PR URL mid-line and no URL line: land still refuses and merges nothing"
+build_land hintonly
+YREPO="$TMPD/ld-repo-hintonly"; YWT="$(cd "$YREPO/wt" && pwd -P)"
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_HINT=only GH_STUB_LAND_REPO="$YWT" \
+  GH_STUB_LAND_REMOTE="$TMPD/ld-bare-hintonly" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$YWT" 2>&1)"; rc=$?
+chk "hint only: land exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "hint only: land names the missing PR number" "$out" "PR REFUSED: gh pr create named no PR number"
+chk_has "hint only: the output did carry the PR URL mid-line" "$out" "    gh event listen --resource https://github.com/o/r/pull/42 --event"
+chk_no "hint only: the mid-line URL is not taken as the PR" "$out" "opened PR #"
+chk_no "hint only: land never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
 } # end sec_happy
 
 # ===========================================================================
@@ -605,6 +646,105 @@ chk "packed arg to land exits 64" "$([ "$rc" = 64 ]; echo $?)"
 chk_has "packed arg to land names the packed-flags refusal" "$out" "wrap.sh land: argument '"
 } # end sec_adopt
 
+sec_adoptsha() {
+echo "=== land: adopting the operator's own open PR by head sha when its branch name differs ==="
+# ===========================================================================
+# A subagent pushes its work under a renamed branch and opens the PR; its worktree keeps the
+# default branch name. The by-name lookup finds nothing, so land used to push and open a
+# second PR with the same commits. The head sha finds the first.
+asha_pr() { # asha_pr <number> <headRefName> <headRefOid> [author]
+  printf '{"number":%s,"baseRefName":"main","author":{"login":"%s"},"isDraft":false,"isCrossRepository":false,"headRefName":"%s","headRefOid":"%s"}' \
+    "$1" "${4:-me}" "$2" "$3"
+}
+asha_land() { # asha_land <name> -- sets LWT_A, LTIP_A, BARE_A for build_land <name>
+  LWT_A="$(cd "$TMPD/ld-repo-$1/wt" && pwd -P)"; LTIP_A="$(git -C "$LWT_A" rev-parse HEAD)"; BARE_A="$TMPD/ld-bare-$1"
+}
+
+echo "--- one own PR at the tip under another name: adopted, nothing pushed, its branch retired"
+build_land asha-one
+asha_land asha-one
+git -C "$LWT_A" push -q origin HEAD:refs/heads/fix/renamed
+git -C "$LWT_A" push -q origin HEAD:refs/heads/fix/keep-me
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="[$(asha_pr 71 fix/renamed "$LTIP_A"),$(asha_pr 72 fix/keep-me 1111111111111111111111111111111111111111)]" \
+  GH_STUB_LAND_REPO="$LWT_A" GH_STUB_LAND_REMOTE="$BARE_A" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main \
+  "$WRAP" land "$LWT_A" 2>&1)"; rc=$?
+CALLS_A="$(cat "$GH_STUB_CALLS")"
+chk "asha one: exits 0" "$rc"
+chk_has "asha one: prints the by-head adoption line" "$out" "adopted #71 by head sha (branch fix/renamed)"
+chk_no "asha one: never creates a PR" "$CALLS_A" "pr create"
+chk_has "asha one: merges the adopted PR" "$CALLS_A" "pr merge 71 --repo"
+chk_no "asha one: never merges the other PR" "$CALLS_A" "pr merge 72"
+chk_no "asha one: does not push the worktree branch" "$out" "pushed feat/land"
+chk "asha one: worktree branch never reached origin" \
+  "$(git -C "$BARE_A" rev-parse --verify refs/heads/feat/land >/dev/null 2>&1 && echo 1 || echo 0)"
+chk_has "asha one: reports retiring the adopted branch on origin" "$out" "deleted fix/renamed on origin"
+chk "asha one: adopted branch is gone from origin" \
+  "$(git -C "$BARE_A" rev-parse --verify refs/heads/fix/renamed >/dev/null 2>&1 && echo 1 || echo 0)"
+chk "asha one: another branch on origin is untouched" \
+  "$(git -C "$BARE_A" rev-parse --verify refs/heads/fix/keep-me >/dev/null 2>&1; echo $?)"
+chk "asha one: worktree removed" "$([ ! -e "$LWT_A" ]; echo $?)"
+chk_has "asha one: ends on the LAND line" "$(printf '%s\n' "$out" | tail -1)" "LAND: merged #71"
+
+echo "--- two own PRs at the tip: refuse by name, touch nothing"
+build_land asha-two
+asha_land asha-two
+git -C "$LWT_A" push -q origin HEAD:refs/heads/fix/one
+git -C "$LWT_A" push -q origin HEAD:refs/heads/fix/two
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="[$(asha_pr 81 fix/one "$LTIP_A"),$(asha_pr 82 fix/two "$LTIP_A")]" \
+  GH_STUB_LAND_REPO="$LWT_A" GH_STUB_LAND_REMOTE="$BARE_A" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main \
+  "$WRAP" land "$LWT_A" 2>&1)"; rc=$?
+CALLS_A="$(cat "$GH_STUB_CALLS")"
+chk "asha two: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "asha two: names both PRs and branches" "$out" "PR REFUSED: 2 open PRs of yours sit at head"
+chk_has "asha two: first PR named" "$out" "#81 (fix/one)"
+chk_has "asha two: second PR named" "$out" "#82 (fix/two)"
+chk_no "asha two: never creates a PR" "$CALLS_A" "pr create"
+chk_no "asha two: never merges" "$CALLS_A" "pr merge"
+chk_no "asha two: pushes nothing" "$out" "pushed feat/land"
+chk "asha two: worktree branch never reached origin" \
+  "$(git -C "$BARE_A" rev-parse --verify refs/heads/feat/land >/dev/null 2>&1 && echo 1 || echo 0)"
+chk "asha two: both PR branches stay on origin" \
+  "$(git -C "$BARE_A" rev-parse --verify refs/heads/fix/one >/dev/null 2>&1 && git -C "$BARE_A" rev-parse --verify refs/heads/fix/two >/dev/null 2>&1; echo $?)"
+chk "asha two: worktree left in place" "$([ -d "$LWT_A" ]; echo $?)"
+chk_has "asha two: ends on the refused LAND line" "$(printf '%s\n' "$out" | tail -1)" "LAND: refused"
+
+echo "--- no PR at the tip (or one by another author): a new PR opens as before"
+build_land asha-none
+asha_land asha-none
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_PRS="[$(asha_pr 91 fix/other 1111111111111111111111111111111111111111),$(asha_pr 92 fix/theirs "$LTIP_A" someone-else)]" \
+  GH_STUB_CREATE_NUM=45 GH_STUB_LAND_REPO="$LWT_A" GH_STUB_LAND_REMOTE="$BARE_A" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main \
+  "$WRAP" land "$LWT_A" 2>&1)"; rc=$?
+CALLS_A="$(cat "$GH_STUB_CALLS")"
+chk "asha none: exits 0" "$rc"
+chk_has "asha none: pushes the worktree branch" "$out" "pushed feat/land (${LTIP_A:0:7})"
+chk_has "asha none: opens a new PR" "$out" "opened PR #45"
+chk_has "asha none: called pr create" "$CALLS_A" "pr create"
+chk_no "asha none: no by-head adoption" "$out" "by head sha"
+chk_no "asha none: never merges the lookalikes" "$CALLS_A" "pr merge 9"
+
+echo "--- a PR found by branch name still wins over one found by head sha"
+build_land asha-name
+asha_land asha-name
+git -C "$LWT_A" push -q origin HEAD:refs/heads/fix/renamed
+: > "$GH_STUB_CALLS"
+out="$(GH_STUB_OPEN_HEAD_feat_land="$(open_pr_json 7 main me)" \
+  GH_STUB_OPEN_PRS="[$(asha_pr 71 fix/renamed "$LTIP_A")]" \
+  GH_STUB_LAND_REPO="$LWT_A" GH_STUB_LAND_REMOTE="$BARE_A" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main \
+  "$WRAP" land "$LWT_A" 2>&1)"; rc=$?
+CALLS_A="$(cat "$GH_STUB_CALLS")"
+chk "asha name: exits 0" "$rc"
+chk_has "asha name: adopted by name" "$out" "adopted PR #7"
+chk_no "asha name: not adopted by head sha" "$out" "by head sha"
+chk_has "asha name: merges the name match" "$CALLS_A" "pr merge 7 --repo"
+chk_no "asha name: never merges the sha match" "$CALLS_A" "pr merge 71"
+chk_has "asha name: pushes the worktree branch as before" "$out" "pushed feat/land"
+chk "asha name: the sha-match branch on origin is left alone" \
+  "$(git -C "$BARE_A" rev-parse --verify refs/heads/fix/renamed >/dev/null 2>&1; echo $?)"
+} # end sec_adoptsha
+
 sec_merge1() {
 echo "=== land-merge: a CONFLICTING land merges origin/<def> in, then retries (part 1 of 4) ==="
 # ===========================================================================
@@ -643,7 +783,7 @@ chk "land-merge: HEAD is a merge of origin/main" \
 chk_has "land-merge: the merge commit carries a conventional subject" \
   "$(git -C "$LREPO" log -1 --format=%s HEAD)" "chore(merge): merge origin/main"
 chk "land-merge: FEATURES equals a fresh generate" \
-  "$([ "$(git -C "$LREPO" show HEAD:docs/FEATURES.md)" = $'a.md\nb.md\no.md' ]; echo $?)"
+  "$([ "$(git -C "$LREPO" show HEAD:docs/reference/FEATURES.md)" = $'a.md\nb.md\no.md' ]; echo $?)"
 chk "land-merge: the second merge pins the merged head" \
   "$(awk -v m="$LHEAD" '/^pr merge 42 /{c++; if (c==2) exit (index($0, "--match-head-commit " m) ? 0 : 1)}' "$GH_STUB_CALLS"; echo $?)"
 chk "land-merge: the old tip is an ancestor of the pushed head" \
@@ -681,10 +821,10 @@ build_land_reg clog
 LWT="$(cd "$TMPD/ld-repo-clog/wt" && pwd -P)"; LREPO="$TMPD/ld-repo-clog"
 LTIP="$(git -C "$LWT" rev-parse HEAD)"
 land_adv clog
-printf -- '- origin bullet\n' >> "$TMPD/ld-adv-clog/docs/CHANGELOG.md"
+printf -- '- origin bullet\n' >> "$TMPD/ld-adv-clog/CHANGELOG.md"
 git -C "$TMPD/ld-adv-clog" commit -qam "origin: changelog line"
 git -C "$TMPD/ld-adv-clog" push -q origin main
-printf -- '- branch bullet\n' >> "$LWT/docs/CHANGELOG.md"
+printf -- '- branch bullet\n' >> "$LWT/CHANGELOG.md"
 git -C "$LWT" commit -qam "feat: changelog line"
 LTIP="$(git -C "$LWT" rev-parse HEAD)"
 : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
@@ -694,7 +834,7 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
   KIT_WRAP_CI_GRACE_SECS=0 KIT_WRAP_CARRY_CHECKS_SECS=0 \
   GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-clog" \
   GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
-LCLOG="$(git -C "$LREPO" show HEAD:docs/CHANGELOG.md 2>/dev/null)"
+LCLOG="$(git -C "$LREPO" show HEAD:CHANGELOG.md 2>/dev/null)"
 chk "land-merge: CHANGELOG conflict exits 0" "$rc"
 chk "land-merge: both changelog bullets kept once" \
   "$([ "$(printf '%s\n' "$LCLOG" | grep -cx -- '- branch bullet')" = 1 ] \
@@ -719,7 +859,7 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
   GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
 chk "land-merge: clean merge exits 0" "$rc"
 chk "land-merge: FEATURES in the merge commit equals a fresh generate" \
-  "$([ "$(git -C "$LREPO" show HEAD:docs/FEATURES.md)" = $'a.md\nb.md\no.md' ]; echo $?)"
+  "$([ "$(git -C "$LREPO" show HEAD:docs/reference/FEATURES.md)" = $'a.md\nb.md\no.md' ]; echo $?)"
 chk_has "land-merge: the merge reports no conflicts" "$out" "0 conflict(s) resolved"
 
 echo "--- land-merge: a real content conflict refuses and restores"
@@ -769,7 +909,7 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
   GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
 chk "land-merge: a mixed conflict exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "land-merge: the refusal names base.txt" "$out" "conflict in base.txt"
-chk_no "land-merge: the refusal never names FEATURES" "$out" "conflict in docs/FEATURES.md"
+chk_no "land-merge: the refusal never names FEATURES" "$out" "conflict in docs/reference/FEATURES.md"
 chk "land-merge: the old tip is restored" \
   "$([ "$(git -C "$LWT" rev-parse HEAD)" = "$LTIP" ]; echo $?)"
 
@@ -778,7 +918,7 @@ echo "--- land-merge: a no-op generator leaves markers, and the scan names the f
 # nothing leaves the conflict markers the merge wrote; the stage-set scan is the
 # last line of defense before they could be committed. The fixture regen still
 # runs (`.noop` only lands on the branch), so FEATURES exists and conflicts.
-LGEN='[ -f "$root/.noop" ] || ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"; echo note > "$root/docs/GEN_OUT.txt"' \
+LGEN='[ -f "$root/.noop" ] || ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"; echo note > "$root/docs/GEN_OUT.txt"' \
   LBRANCH='echo b > specs/b.md && bash lib/registry/feature-registry.sh generate && touch .noop && rm -f docs/GEN_OUT.txt' \
   build_land_reg markx
 LWT="$(cd "$TMPD/ld-repo-markx/wt" && pwd -P)"
@@ -792,7 +932,7 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
   GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-markx" \
   GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
 chk "land-merge: markers left exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
-chk_has "land-merge: MARKERS names FEATURES" "$out" "MARKERS feat/land: docs/FEATURES.md"
+chk_has "land-merge: MARKERS names FEATURES" "$out" "MARKERS feat/land: docs/reference/FEATURES.md"
 chk "land-merge: markers case restored the tip" \
   "$([ "$(git -C "$LWT" rev-parse HEAD)" = "$LTIP" ]; echo $?)"
 chk "land-merge: the generator side file was removed by the restore" \
@@ -805,8 +945,8 @@ echo "--- land-merge: a configured conflict-marker-size is honored, both 9 and 5
 # the generator no-ops only once .noop is committed on the branch, so the
 # fixture regen still writes FEATURES while the merge-time pass leaves markers.
 for LMS in 9 5; do
-  LGEN='[ -f "$root/.noop" ] && exit 0; ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"' \
-  LBASE_ATTR="docs/FEATURES.md conflict-marker-size=$LMS" \
+  LGEN='[ -f "$root/.noop" ] && exit 0; ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"' \
+  LBASE_ATTR="docs/reference/FEATURES.md conflict-marker-size=$LMS" \
   LBRANCH='echo b > specs/b.md && bash lib/registry/feature-registry.sh generate && touch .noop' \
     build_land_reg "msz$LMS"
   LWT="$(cd "$TMPD/ld-repo-msz$LMS/wt" && pwd -P)"
@@ -820,7 +960,7 @@ for LMS in 9 5; do
     GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-msz$LMS" \
     GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
   chk "land-merge: marker size $LMS exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
-  chk_has "land-merge: MARKERS names FEATURES at size $LMS" "$out" "MARKERS feat/land: docs/FEATURES.md"
+  chk_has "land-merge: MARKERS names FEATURES at size $LMS" "$out" "MARKERS feat/land: docs/reference/FEATURES.md"
 done
 
 } # end sec_merge1
@@ -830,7 +970,7 @@ sec_merge2() {
 echo "=== land-merge: a CONFLICTING land merges origin/<def> in, then retries (part 2 of 4) ==="
 # ===========================================================================
 echo "--- land-merge: an eight-> blockquote line stays legal at the default size"
-LGEN='{ ls "$root/specs" | LC_ALL=C sort; printf ">>>>>>>>\n"; } > "$root/docs/FEATURES.md"' \
+LGEN='{ ls "$root/specs" | LC_ALL=C sort; printf ">>>>>>>>\n"; } > "$root/docs/reference/FEATURES.md"' \
   build_land_reg bq
 LWT="$(cd "$TMPD/ld-repo-bq/wt" && pwd -P)"; LREPO="$TMPD/ld-repo-bq"
 LTIP="$(git -C "$LWT" rev-parse HEAD)"
@@ -845,7 +985,7 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
 chk "land-merge: the nested blockquote case exits 0" "$rc"
 chk_no "land-merge: no MARKERS refusal for an over-long marker run" "$out" "MARKERS"
 chk "land-merge: the eight-> line reached the merge commit" \
-  "$(git -C "$LREPO" show HEAD:docs/FEATURES.md 2>/dev/null | grep -qx '>>>>>>>>'; echo $?)"
+  "$(git -C "$LREPO" show HEAD:docs/reference/FEATURES.md 2>/dev/null | grep -qx '>>>>>>>>'; echo $?)"
 
 echo "--- land-merge: a generator side effect on an auto-merged file still aborts"
 # README.md merges cleanly on origin's side; the generator then rewrites it and
@@ -874,7 +1014,7 @@ chk "land-merge: the worktree is clean after the abort" \
   "$([ -z "$(git -C "$LWT" status --porcelain)" ]; echo $?)"
 
 echo "--- land-merge: a generator failing on a conflict aborts cleanly"
-LGEN='[ -f "$root/.genfail" ] && exit 3; ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"' \
+LGEN='[ -f "$root/.genfail" ] && exit 3; ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"' \
   LBRANCH='echo b > specs/b.md && bash lib/registry/feature-registry.sh generate && touch .genfail' \
   build_land_reg genfail
 LWT="$(cd "$TMPD/ld-repo-genfail/wt" && pwd -P)"
@@ -895,7 +1035,7 @@ chk "land-merge: generator failure left a clean worktree" \
   "$([ -z "$(git -C "$LWT" status --porcelain)" ]; echo $?)"
 
 echo "--- land-merge: untracked generator output lands in the merge commit"
-LGEN='ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"; echo note > "$root/docs/GEN_OUT.txt"' \
+LGEN='ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"; echo note > "$root/docs/GEN_OUT.txt"' \
   LBRANCH='echo b > specs/b.md && bash lib/registry/feature-registry.sh generate && rm -f docs/GEN_OUT.txt' \
   build_land_reg utr
 LWT="$(cd "$TMPD/ld-repo-utr/wt" && pwd -P)"; LREPO="$TMPD/ld-repo-utr"
@@ -917,7 +1057,7 @@ chk "land-merge: the landed checkout is clean" \
 echo "--- land-merge: untracked output is gone after a refused conflict"
 # With base.txt unmerged the classifier refuses before the generator runs, so
 # GEN_OUT is never written; an ignored file in the worktree must be untouched.
-LGEN='ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"; echo note > "$root/docs/GEN_OUT.txt"' \
+LGEN='ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"; echo note > "$root/docs/GEN_OUT.txt"' \
   LBRANCH='echo b > specs/b.md && bash lib/registry/feature-registry.sh generate && rm -f docs/GEN_OUT.txt && echo "branch edit" > base.txt' \
   build_land_reg utref
 LWT="$(cd "$TMPD/ld-repo-utref/wt" && pwd -P)"
@@ -1047,9 +1187,9 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
   KIT_WRAP_CI_GRACE_SECS=0 KIT_WRAP_CARRY_CHECKS_SECS=0 \
   GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-vg" \
   GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main \
-  "$WRAP" land "$LWT" --verify 'test -f docs/FEATURES.md' 2>&1)"; rc=$?
+  "$WRAP" land "$LWT" --verify 'test -f docs/reference/FEATURES.md' 2>&1)"; rc=$?
 chk "land-merge: verify green exits 0" "$rc"
-chk_has "land-merge: the verified line reports the command" "$out" "verified in ${LWT}: test -f docs/FEATURES.md"
+chk_has "land-merge: the verified line reports the command" "$out" "verified in ${LWT}: test -f docs/reference/FEATURES.md"
 chk "land-merge: the verified line precedes the post-push wait" \
   "$(awk '/verified in/{v=NR} /waiting for GitHub/{w=NR} END{exit !(v && w && v<w)}' <<< "$out"; echo $?)"
 
@@ -1132,7 +1272,7 @@ land_adv_regen prace o
 cat > "$TMPD/race-push.sh" <<SH
 #!/usr/bin/env bash
 set -e
-d=\$(mktemp -d)
+d=\$(mktemp -d "\${TMPDIR:-/tmp}/kit.XXXXXX") || exit 1
 git clone -q "$TMPD/ld-bare-prace" "\$d/r"
 git -C "\$d/r" config user.email t@t; git -C "\$d/r" config user.name t
 git -C "\$d/r" checkout -q feat/land
@@ -1646,7 +1786,7 @@ echo "--- land-merge: an interrupted resolver is never GENERATOR FAILED"
 # TERM's wrap while it is blocked inside the resolve, then lets the resolver finish
 # red (exit 1). An interrupt judged as a resolver failure would print GENERATOR FAILED
 # or REFUSED before the cycle's 130.
-LGEN='if [ -f "'"$TMPD"'/arm-sigres" ]; then touch "'"$TMPD"'/gen-waiting-sigres"; while [ ! -f "'"$TMPD"'/gen-go-sigres" ]; do sleep 0.05; done; exit 1; fi; ls "$root/specs" | LC_ALL=C sort > "$root/docs/FEATURES.md"'
+LGEN='if [ -f "'"$TMPD"'/arm-sigres" ]; then touch "'"$TMPD"'/gen-waiting-sigres"; while [ ! -f "'"$TMPD"'/gen-go-sigres" ]; do sleep 0.05; done; exit 1; fi; ls "$root/specs" | LC_ALL=C sort > "$root/docs/reference/FEATURES.md"'
 build_land_reg sigres
 unset LGEN
 LWT="$(cd "$TMPD/ld-repo-sigres/wt" && pwd -P)"
@@ -1867,12 +2007,12 @@ out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=43 GH_STUB_LAND_REPO="$LWT_TA3" 
 chk_no "TA3: a shadowing tag never reads as no commits ahead" "$out" "has no commits ahead"
 chk_has "TA3: the branch is pushed" "$out" "pushed feat/land"
 
-echo "--- TA2: an ancestor-shaped proof is treated as no proof at this call site"
+echo "--- TA2: an ancestor proof is treated as no proof at this call site"
 build_land taanc
 LWT_TA2="$(cd "$TMPD/ld-repo-taanc/wt" && pwd -P)"
 out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=44 GH_STUB_LAND_REPO="$LWT_TA2" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-taanc" \
   GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main bash -c \
-  'f="$1"; w="$2"; set --; source "$f"; _merge_proof() { printf "ancestor of origin/main\n"; }; cmd_land "$w"' \
+  'f="$1"; w="$2"; set --; source "$f"; branch_merged() { printf "SAFE ancestor ancestor of origin/main\n"; }; cmd_land "$w"' \
   _ "$KIT_DIR/lib/wrap/wrap.sh" "$LWT_TA2" 2>&1)"; rc=$?
 chk_no "TA2: an ancestor proof never prints already landed" "$out" "already landed"
 chk_has "TA2: land takes the unchanged path and opens the PR" "$out" "opened PR #44"
@@ -1904,6 +2044,8 @@ out="$("$WRAP" land "$LWT_TC1" 2>&1)"; rc=$?
 CALLS_TC1="$(cat "$GH_STUB_CALLS")"
 chk "TC1: land exits 0" "$rc"
 chk_has "TC1: reports the absorbed proof" "$out" "already landed: content already on origin/main; nothing to push, no PR opened"
+chk "TC1: the last stdout line is the LAND outcome" \
+  "$([ "$(printf '%s\n' "$out" | tail -1)" = "LAND: already landed (content already on origin/main) pull=ok worktree=removed" ]; echo $?)"
 chk_no "TC1: never calls pr create" "$CALLS_TC1" "pr create"
 chk_no "TC1: never pushes the branch" "$out" "pushed feat/land"
 chk_has "TC1: deletes the matching origin branch" "$out" "deleted feat/land on origin"
@@ -2244,12 +2386,109 @@ chk "PG4c: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "PG4c: says still pending" "$out" "checks still pending"
 chk_no "PG4c: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
 
+# pg_secs <name> <project checks_secs line or ""> [VAR=val ...] -- a still-pending land with the
+# env bound unset (pg_land pins it to 0), the operator layer pinned empty, and a committed
+# project .kit.toml carrying the given [wrap] line.
+PG_PEND='{"number":42,"statusCheckRollup":[{"name":"PR evidence","status":"IN_PROGRESS","conclusion":""}]}'
+pg_secs() {
+  local name="$1" line="$2"; shift 2
+  pg_build "$name" "" "$PG_WF"
+  [ -z "$line" ] || { printf '[wrap]\n%s\n' "$line" > "$PG_WT/.kit.toml"
+    git -C "$PG_WT" add -A; git -C "$PG_WT" commit -qm "chore: project config" >/dev/null 2>&1; }
+  : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+  env -u KIT_WRAP_CARRY_CHECKS_SECS GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 GH_STUB_LAND_REPO="$PG_WT" \
+    GH_STUB_LAND_REMOTE="$TMPD/ld-bare-$name" GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main \
+    KIT_WRAP_LAND_GRACE_SECS=30 KIT_CONFIG_OPERATOR="$TMPD/pg-no-operator" PATH="$TMPD/nosleep:$PATH" \
+    GH_STUB_PR_42="$PG_PEND" "$@" "$WRAP" land "$PG_WT" 2>&1
+}
+
+echo "--- PS1: no env and no project value waits the default 300s"
+out="$(pg_secs ps1 "")"; rc=$?
+chk_has "PS1: pending refusal names 300s" "$out" "checks still pending after 300s"
+
+echo "--- PS2: the target repo's [wrap] checks_secs lengthens the wait"
+out="$(pg_secs ps2 'checks_secs = 900')"; rc=$?
+chk_has "PS2: pending refusal names 900s" "$out" "checks still pending after 900s"
+chk_no "PS2: no bad-value notice" "$out" "checks_secs"
+
+echo "--- PS3: the env var beats the project value"
+out="$(pg_secs ps3 'checks_secs = 900' KIT_WRAP_CARRY_CHECKS_SECS=20)"; rc=$?
+chk_has "PS3: pending refusal names the env bound" "$out" "checks still pending after 20s"
+
+echo "--- PS4: a bad project value falls back to 300 with one stderr line"
+for bad in abc 0 99999 -5; do
+  out="$(pg_secs "ps4$bad" "checks_secs = $bad")"; rc=$?
+  chk_has "PS4 [$bad]: falls back to 300s" "$out" "checks still pending after 300s"
+  chk "PS4 [$bad]: exactly one notice line" "$([ "$(printf '%s\n' "$out" | grep -c 'wrap.checks_secs')" -eq 1 ]; echo $?)"
+done
+chk_has "PS4: the notice names the bad value" "$out" "wrap.checks_secs"
+
 echo "--- PG5: no pull_request workflow pays nothing: no rollup read before the merge"
 pg_build pg5 "" $'on:\n  push:\n    branches: [main]\njobs:\n  x:\n    runs-on: [self-hosted]'
 out="$(pg_land pg5 GH_STUB_PR_42="$PG_RED")"; rc=$?
 chk "PG5: exits 0" "$rc"
 chk "PG5: no statusCheckRollup read" "$(grep -q 'statusCheckRollup' "$GH_STUB_CALLS" && echo 1 || echo 0)"
 chk_has "PG5: merged" "$out" "merged #42 ("
+
+# --with-ci on a repo with no `ci` label: share#55 and #60 merged with test and lint pending
+# because the label path was the only one that waited. The cases below run the land with the
+# gate on and the label list empty (the stub's default), an unfiltered pull_request workflow
+# committed, and the carry bound lifted so a pending check can turn green.
+echo "--- PW1: --with-ci, the check list is empty right after the push and never fills: no merge"
+pg_build pw1 "" "$PG_WF"
+out="$(pg_land pw1 KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=30 GH_STUB_PR_42='{"number":42,"statusCheckRollup":[]}')"; rc=$?
+chk "PW1: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "PW1: says no check ever registered" "$out" "MERGE REFUSED #42: no checks registered"
+chk_no "PW1: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+chk "PW1: the empty list was re-read, not trusted once" "$([ "$(cat "$GH_STUB_CALLS.view-42" 2>/dev/null || echo 0)" -ge 5 ]; echo $?)"
+chk "PW1: the worktree stays" "$([ -d "$PG_WT" ]; echo $?)"
+
+echo "--- PW2: --with-ci, a pending check blocks the merge until it turns pass"
+pg_build pw2 "" "$PG_WF"
+out="$(pg_land pw2 KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=300 \
+  GH_STUB_PR_42='{"number":42,"statusCheckRollup":[]}' \
+  GH_STUB_PR_42_2='{"number":42,"statusCheckRollup":[{"name":"test","status":"IN_PROGRESS","conclusion":""},{"name":"lint","status":"QUEUED","conclusion":""}]}' \
+  GH_STUB_PR_42_4='{"number":42,"statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"lint","status":"IN_PROGRESS","conclusion":""}]}' \
+  GH_STUB_PR_42_5='{"number":42,"statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"}]}')"; rc=$?
+chk "PW2: exits 0" "$rc"
+chk "PW2: the rollup was read until both checks passed (5+ reads)" "$([ "$(cat "$GH_STUB_CALLS.view-42" 2>/dev/null || echo 0)" -ge 5 ]; echo $?)"
+chk_has "PW2: merged" "$out" "merged #42 ("
+
+echo "--- PW3: --with-ci, a failing check refuses with exit 2 and no merge call"
+pg_build pw3 "" "$PG_WF"
+out="$(pg_land pw3 KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=300 \
+  GH_STUB_PR_42='{"number":42,"statusCheckRollup":[]}' \
+  GH_STUB_PR_42_2='{"number":42,"statusCheckRollup":[{"name":"test","status":"IN_PROGRESS","conclusion":""}]}' \
+  GH_STUB_PR_42_3='{"number":42,"statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"FAILURE","completedAt":"2026-01-01T00:00:00Z"},{"name":"lint","status":"COMPLETED","conclusion":"SUCCESS"}]}')"; rc=$?
+chk "PW3: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "PW3: names the failed check" "$out" "MERGE REFUSED #42: checks failed: test"
+chk_no "PW3: never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+echo "--- PW3b: --with-ci, a cancelled check refuses; a check still pending at the bound refuses"
+pg_build pw3b "" "$PG_WF"
+out="$(pg_land pw3b KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=300 \
+  GH_STUB_PR_42='{"number":42,"statusCheckRollup":[{"name":"test","status":"COMPLETED","conclusion":"CANCELLED","completedAt":"2026-01-01T00:00:00Z"}]}')"; rc=$?
+chk "PW3b: cancelled exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "PW3b: cancelled names the check" "$out" "checks failed: test"
+chk_no "PW3b: cancelled never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+pg_build pw3c "" "$PG_WF"
+out="$(pg_land pw3c KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=30 \
+  GH_STUB_PR_42='{"number":42,"statusCheckRollup":[{"name":"test","status":"IN_PROGRESS","conclusion":""}]}')"; rc=$?
+chk "PW3b: a timeout exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "PW3b: a timeout says still pending" "$out" "MERGE REFUSED #42: checks still pending after 30s"
+chk_no "PW3b: a timeout never merges" "$(cat "$GH_STUB_CALLS")" "pr merge"
+
+echo "--- PW4: --with-ci, all checks pass: merges"
+pg_build pw4 "" "$PG_WF"
+out="$(pg_land pw4 KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=300 GH_STUB_PR_42="$PG_GREEN")"; rc=$?
+chk "PW4: exits 0" "$rc"
+chk_has "PW4: merged" "$out" "merged #42 ("
+
+echo "--- PW5: --with-ci on a repo with no pull_request workflow (no CI at all) merges at once"
+pg_build pw5 "" $'on:\n  push:\n    branches: [main]\njobs:\n  x:\n    runs-on: [self-hosted]'
+out="$(pg_land pw5 KIT_WRAP_CI_ON_MERGE=1 KIT_WRAP_CARRY_CHECKS_SECS=300 GH_STUB_PR_42='{"number":42,"statusCheckRollup":[]}')"; rc=$?
+chk "PW5: exits 0" "$rc"
+chk_has "PW5: merged" "$out" "merged #42 ("
 } # end sec_prgate
 
 sec_proofbody() {
@@ -2285,7 +2524,7 @@ chk "PB1: exits 0" "$rc"
 chk_has "PB1: the body opens with the title as the summary" "$calls" "--body feat: the landed change"
 chk_has "PB1: the body carries the proof section" "$calls" "## Proof of done"
 chk_has "PB1: the body carries the captured output" "$calls" "t: all 3 passed"
-chk_has "PB1: the land ends on the PROOF OF DONE block" "$(printf '%s\n' "$out" | tail -4)" "PROOF OF DONE"
+chk_has "PB1: the land ends on the PROOF OF DONE block, then the one LAND line" "$(printf '%s\n' "$out" | tail -5)" "PROOF OF DONE"
 chk_has "PB1: the block names the proof file" "$out" "  proof: docs/verification/land.md"
 chk_has "PB1: the block names the PR" "$out" "  PR:    https://github.com/o/r/pull/42"
 chk_has "PB1: the block shows the captured output" "$out" "    | t: all 3 passed"
@@ -2350,6 +2589,35 @@ chk "PB6: no blob URL was minted for the cache file" \
   "$(printf '%s' "$PB6_BODY" | grep -c 'proof-assets.*raw=true')"
 chk_has "PB6: the committed image still becomes a blob url" \
   "$PB6_BODY" "blob/${PB6_SHA}/docs/verification/after.png?raw=true"
+
+echo "--- PB7: a proof file that arrives through the merged-in default branch is not the branch's proof"
+# The branch owns no proof file. Origin gains one (another PR), the PR comes back CONFLICTING,
+# land merges origin/main in, and the closing block must stay silent: the merge moved the
+# base the block diffs from.
+build_land_reg pb7
+PB7_WT="$(cd "$TMPD/ld-repo-pb7/wt" && pwd -P)"
+PB7_TIP="$(git -C "$PB7_WT" rev-parse HEAD)"
+land_adv pb7
+mkdir -p "$TMPD/ld-adv-pb7/tools/x/docs"
+printf '# Verification\nCommand: `bash t.sh`\nExit: 0\nOutput:\nother tool: 9 passed\nVerdict: PASS\n' \
+  > "$TMPD/ld-adv-pb7/tools/x/docs/proof-of-done.md"
+git -C "$TMPD/ld-adv-pb7" add -A; git -C "$TMPD/ld-adv-pb7" commit -qm "docs: another tool's proof"
+git -C "$TMPD/ld-adv-pb7" push -q origin main
+: > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
+  GH_STUB_MERGE_FAILS=1 GH_STUB_MERGE_ERR='Pull Request is not mergeable' \
+  GH_STUB_PR_42="$(lm_conf 42 "$PB7_TIP")" GH_STUB_PR_42_2="$(lm_ok 42)" \
+  KIT_WRAP_CI_GRACE_SECS=0 KIT_WRAP_CARRY_CHECKS_SECS=0 \
+  GH_STUB_LAND_REPO="$PB7_WT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-pb7" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$PB7_WT" 2>&1)"; rc=$?
+chk "PB7: exits 0" "$rc"
+chk_has "PB7: the land really merged origin/main in" "$out" "#42 is CONFLICTING: merging origin/main into feat/land"
+chk_has "PB7: the merge commit brought the other proof file in" \
+  "$(git -C "$TMPD/ld-repo-pb7" ls-tree -r --name-only HEAD)" \
+  "tools/x/docs/proof-of-done.md"
+chk_no "PB7: no PROOF OF DONE block" "$out" "PROOF OF DONE"
+chk_no "PB7: the merged-in proof file is not listed" "$out" "  proof: tools/x/docs/proof-of-done.md"
+chk_no "PB7: the merged-in proof output is not shown" "$out" "other tool: 9 passed"
 } # end sec_proofbody
 
 # ===========================================================================
@@ -2531,10 +2799,10 @@ ig_nopush() {
   chk "$1: no PR create, edit, ready or merge" "$(grep -cE '^pr (create|edit|ready|merge)' "$GH_STUB_CALLS")"
 }
 # ig_op <value>: an operator config dir whose [wrap] land_ignored_allow is <value>.
-ig_op() { local d; d="$(mktemp -d "$TMPD/ig-op.XXXXXX")"; printf '[wrap]\nland_ignored_allow = "%s"\n' "$1" > "$d/kit.toml"; printf '%s' "$d"; }
+ig_op() { local d; d="$(mktemp -d "$TMPD/ig-op.XXXXXX")" || return 1; printf '[wrap]\nland_ignored_allow = "%s"\n' "$1" > "$d/kit.toml"; printf '%s' "$d"; }
 # ig_shim <sub> <match>: a git shim dir that fails one subcommand whose argv holds <match>.
 ig_shim() {
-  local d; d="$(mktemp -d "$TMPD/ig-shim.XXXXXX")"
+  local d; d="$(mktemp -d "$TMPD/ig-shim.XXXXXX")" || exit 1
   cat > "$d/git" <<SH
 #!/usr/bin/env bash
 args=("\$@"); i=0
@@ -2595,7 +2863,7 @@ chk_no "4b: no refusal" "$out" "LAND REFUSED"
 
 echo "--- 4c: a symlink pointing outside the worktree (a worktree-setup link) passes"
 _ig_build ig4c 'out\n' ""
-IG_EXT="$(mktemp -d "$TMPD/ig-ext.XXXXXX")"; echo x > "$IG_EXT/oracle.json"
+IG_EXT="$(mktemp -d "$TMPD/ig-ext.XXXXXX")" || exit 1; echo x > "$IG_EXT/oracle.json"
 ln -s "$IG_EXT" "$IG_WT/tools/x/out"
 chk_has "4c: fixture check: git lists the symlink as ignored" \
   "$(git -C "$IG_WT" status --porcelain --ignored=matching)" "!! tools/x/out"
@@ -2616,6 +2884,57 @@ ln -s "$IG_WT/base.txt" "$IG_WT/tools/x/out"
 ig_land ig4e
 chk "4e: an in-tree symlink exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
 chk_has "4e: an in-tree symlink names the path" "$out" "tools/x/out"
+
+echo "--- 4f: an EMPTY ignored directory passes (a clean checkout misses nothing)"
+_ig_build ig4f 'data/\n' ""
+mkdir -p "$IG_WT/tools/x/data"
+chk_has "4f: fixture check: git lists the empty ignored dir" \
+  "$(git -C "$IG_WT" status --porcelain --ignored=matching)" "!! tools/x/data/"
+ig_land ig4f
+chk "4f: exits 0" "$rc"
+chk_no "4f: no refusal" "$out" "LAND REFUSED"
+
+echo "--- 4g: nested empty directories pass"
+_ig_build ig4g 'data/\n' ""
+mkdir -p "$IG_WT/tools/x/data/a/b" "$IG_WT/tools/x/data/c"
+ig_land ig4g
+chk "4g: exits 0" "$rc"
+chk_no "4g: no refusal" "$out" "LAND REFUSED"
+
+echo "--- 4h: an ignored dir holding a file still refuses, at any depth"
+_ig_build ig4h 'data/\n' ""
+mkdir -p "$IG_WT/tools/x/data"; echo x > "$IG_WT/tools/x/data/a.json"
+ig_land ig4h
+chk "4h: a file in the dir exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "4h: names the dir" "$out" "tools/x/data"
+ig_nopush "4h" ig4h
+_ig_build ig4i 'data/\n' ""
+mkdir -p "$IG_WT/tools/x/data/a/b"; echo x > "$IG_WT/tools/x/data/a/b/deep.json"
+ig_land ig4i
+chk "4i: a file in a nested subdir exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "4i: names the dir" "$out" "tools/x/data"
+_ig_build ig4j 'data/\n' ""
+mkdir -p "$IG_WT/tools/x/data/a"; ln -s "$IG_WT/base.txt" "$IG_WT/tools/x/data/a/link"
+ig_land ig4j
+chk "4j: a symlink in a nested subdir counts as content and exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+
+echo "--- 4k: SwiftPM and script build output (.build, build) passes; a non-build ignored file still refuses"
+_ig_build ig4k '.build/\nbuild/\n' ""
+mkdir -p "$IG_WT/tools/x/mac/.build/debug" "$IG_WT/tools/x/mac/build"
+echo x > "$IG_WT/tools/x/mac/.build/debug/x"; echo x > "$IG_WT/tools/x/mac/build/x"
+chk_has "4k: fixture check: both build dirs are ignored" \
+  "$(git -C "$IG_WT" status --porcelain --ignored=matching)" "!! tools/x/mac/build/"
+ig_land ig4k
+chk "4k: mac/.build/x and mac/build/x exit 0" "$rc"
+chk_no "4k: no refusal" "$out" "LAND REFUSED"
+_ig_build ig4l '.build/\nbuild/\ndata/\n' ""
+mkdir -p "$IG_WT/tools/x/mac/.build" "$IG_WT/tools/x/mac/build" "$IG_WT/tools/x/data"
+echo x > "$IG_WT/tools/x/mac/.build/x"; echo x > "$IG_WT/tools/x/mac/build/x"; echo '{}' > "$IG_WT/tools/x/data/secret.json"
+ig_land ig4l
+chk "4l: data/secret.json beside the build dirs exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "4l: names data" "$out" "tools/x/data"
+chk_no "4l: does not name the build dirs" "$out" "mac/build"
+ig_nopush "4l" ig4l
 
 echo "--- 5: a nested .gitignore match refuses with its full path"
 _ig_build ig5 "" 'mkdir -p tools/x && echo t > tools/x/test_x.sh && echo notes.txt > tools/x/.gitignore'
@@ -2831,6 +3150,465 @@ chk_has "timeout shape: land exits 0" "$out" "LAND_RC=0"
 chk_no "timeout shape: no busy SKIP for the caller's own pipeline" "$out" "busy, held by"
 chk "timeout shape: the worktree is gone" "$([ ! -e "$LWT" ]; echo $?)"
 } # end sec_busy
+
+# ===========================================================================
+sec_draft() {
+echo "=== land --draft: push, open a draft PR, stop ==="
+# ===========================================================================
+# Real git, `gh` stubbed. The ship gate is a stub script (WRAP_LAND_SHIP_GATE) in every case but
+# the smoke case, because the real hook refuses the fixture identity (t@t) the builders commit with.
+DR_GATES="$TMPD/dr-gates"; mkdir -p "$DR_GATES"
+DR_IN="$DR_GATES/pass.in"; DR_ROOT="$DR_GATES/pass.root"
+cat > "$DR_GATES/pass.sh" <<'GATE'
+#!/usr/bin/env bash
+cat > "$(dirname "$0")/pass.in"
+printf '%s' "${CLAUDE_PLUGIN_ROOT:-}" > "$(dirname "$0")/pass.root"
+printf '%s\n' '{"systemMessage":"stub gate notice"}'
+exit 0
+GATE
+cat > "$DR_GATES/block.sh" <<'GATE'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "BLOCKED: stub gate says no" >&2
+printf '%s\n' '{"systemMessage":"stub gate stdout"}'
+exit 2
+GATE
+cat > "$DR_GATES/crash.sh" <<'GATE'
+#!/usr/bin/env bash
+cat >/dev/null
+echo "stub gate crashed" >&2
+exit 1
+GATE
+chmod +x "$DR_GATES"/*.sh
+DR_PASS="$DR_GATES/pass.sh"
+
+# dr_build <name> [branch] -- build_land plus a committed proof file; sets DR_WT, DR_BARE, DR_BR
+dr_build() {
+  DR_BR="${2:-feat/land}"
+  build_land "$1" "" "$DR_BR"
+  local wt="$TMPD/ld-repo-$1/wt"
+  mkdir -p "$wt/docs/verification"
+  printf '# Verification\nNEGATIVE CONTROL\nCommand: `bash t.sh`\nExit: 0\nOutput:\nt: all 3 passed\nVerdict: PASS\n' \
+    > "$wt/docs/verification/land.md"
+  git -C "$wt" add -A; git -C "$wt" commit -qm "docs: proof of done" >/dev/null 2>&1
+  DR_WT="$(cd "$wt" && pwd -P)"; DR_BARE="$TMPD/ld-bare-$1"; DR_REPO="$TMPD/ld-repo-$1"
+}
+# dr_build_bare <name> -- build_land with NO proof file
+dr_build_bare() {
+  DR_BR=feat/land
+  build_land "$1"
+  DR_WT="$(cd "$TMPD/ld-repo-$1/wt" && pwd -P)"; DR_BARE="$TMPD/ld-bare-$1"; DR_REPO="$TMPD/ld-repo-$1"
+}
+# dr_land [VAR=val ...] -- one `land --draft` of $DR_WT with the stub gate; $DR_FLAGS adds flags
+dr_land() {
+  : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+  env -u CLAUDE_PLUGIN_ROOT GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 WRAP_LAND_SHIP_GATE="${DR_GATE:-$DR_PASS}" \
+    "$@" "$WRAP" land "$DR_WT" --draft ${DR_FLAGS:-} 2>&1
+}
+dr_origin_has() { git -C "$DR_BARE" rev-parse --verify "${1:-$DR_BR}" >/dev/null 2>&1 && echo 1 || echo 0; }
+dr_calls() { grep -cE "$1" "$GH_STUB_CALLS"; }
+dr_open_pr() { # dr_open_pr <number> <body> <isDraft> -- an open own PR for the branch
+  jq -cn --argjson n "$1" --arg b "$2" --argjson d "$3" '[{number:$n,baseRefName:"main",author:{login:"me"},isDraft:$d,
+    isCrossRepository:false,title:"feat: the landed change",body:$b,url:("https://github.com/o/r/pull/"+($n|tostring))}]'
+}
+
+echo "--- draft_flag_with_ci_refused: --draft with --with-ci exits 64 and names the flag"
+dr_build dr1
+out="$(DR_FLAGS="--with-ci" dr_land)"; rc=$?
+chk "draft_flag_with_ci_refused: exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk_has "draft_flag_with_ci_refused: names --with-ci" "$out" "--draft cannot combine with --with-ci"
+chk "draft_flag_with_ci_refused: nothing pushed" "$(dr_origin_has)"
+
+echo "--- draft_flag_verify_nopull_refused: --verify (even empty) and --no-pull exit 64"
+out="$(DR_FLAGS="--verify true" dr_land)"; rc=$?
+chk "draft_flag_verify_nopull_refused: --verify exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk_has "draft_flag_verify_nopull_refused: names --verify" "$out" "--draft cannot combine with --verify"
+out="$(DR_FLAGS="--verify=" dr_land)"; rc=$?
+chk "draft_flag_verify_nopull_refused: an empty --verify= still exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+out="$(DR_FLAGS="--no-pull" dr_land)"; rc=$?
+chk "draft_flag_verify_nopull_refused: --no-pull exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk_has "draft_flag_verify_nopull_refused: names --no-pull" "$out" "--draft cannot combine with --no-pull"
+chk "draft_flag_verify_nopull_refused: nothing pushed" "$(dr_origin_has)"
+
+echo "--- draft_already_landed_refused: a landed branch refuses and keeps everything"
+dr_build dr4
+git -C "$DR_WT" push -q origin feat/land
+DR4_ORIGIN="$(git -C "$DR_BARE" rev-parse feat/land)"
+DR4_TIP="$(git -C "$DR_WT" rev-parse HEAD)"
+land_adv dr4
+echo "pr change" > "$TMPD/ld-adv-dr4/pr-file.txt"; git -C "$TMPD/ld-adv-dr4" add -A; git -C "$TMPD/ld-adv-dr4" commit -qm "squash of the branch"
+echo "later edit" >> "$TMPD/ld-adv-dr4/pr-file.txt"; git -C "$TMPD/ld-adv-dr4" add -A; git -C "$TMPD/ld-adv-dr4" commit -qm "later change"
+git -C "$TMPD/ld-adv-dr4" push -q origin main
+out="$(dr_land GH_STUB_MERGED_feat_land="[{\"headRefOid\":\"${DR4_TIP}\",\"baseRefName\":\"main\",\"mergedAt\":\"2026-09-30T00:00:00Z\"}]")"; rc=$?
+chk "draft_already_landed_refused: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_already_landed_refused: says so" "$out" "DRAFT REFUSED: feat/land is already landed"
+chk "draft_already_landed_refused: the worktree remains" "$([ -d "$DR_WT" ]; echo $?)"
+chk "draft_already_landed_refused: the local branch remains" "$(git -C "$DR_REPO" rev-parse --verify feat/land >/dev/null 2>&1; echo $?)"
+chk "draft_already_landed_refused: origin is untouched" "$([ "$(git -C "$DR_BARE" rev-parse feat/land)" = "$DR4_ORIGIN" ]; echo $?)"
+
+echo "--- draft_nondraft_open_refused: an open ready PR refuses before the push"
+dr_build dr5
+out="$(dr_land GH_STUB_OPEN_HEAD_feat_land="$(dr_open_pr 18 "own body" false)")"; rc=$?
+chk "draft_nondraft_open_refused: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_nondraft_open_refused: names the PR and the undo command" "$out" "open PR #18 is not a draft; gh pr ready --undo 18"
+chk "draft_nondraft_open_refused: origin has no branch" "$(dr_origin_has)"
+chk "draft_nondraft_open_refused: no pr ready call" "$(dr_calls '^pr ready')"
+
+echo "--- draft_no_proof_refused: no proof file and no --body-file refuses"
+dr_build_bare dr6
+out="$(dr_land)"; rc=$?
+chk "draft_no_proof_refused: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_no_proof_refused: says so" "$out" "DRAFT REFUSED: no proof-of-done file and no --body-file"
+chk "draft_no_proof_refused: nothing pushed" "$(dr_origin_has)"
+chk "draft_no_proof_refused: no PR created" "$(dr_calls '^pr create')"
+
+echo "--- draft_new_pr_is_draft_with_proof: create carries --draft and the proof body"
+dr_build dr7
+DR7_BASE_HEAD="$(git -C "$DR_REPO" rev-parse HEAD)"
+out="$(dr_land)"; rc=$?
+DR7_CALLS="$(cat "$GH_STUB_CALLS")"
+chk "draft_new_pr_is_draft_with_proof: exits 0" "$rc"
+chk "draft_new_pr_is_draft_with_proof: the create call carries --draft" "$([ "$(dr_calls '^pr create .* --draft ')" -eq 1 ]; echo $?)"
+chk_has "draft_new_pr_is_draft_with_proof: the body carries the proof section" "$DR7_CALLS" "## Proof of done"
+chk_has "draft_new_pr_is_draft_with_proof: the body carries the captured output" "$DR7_CALLS" "t: all 3 passed"
+chk_has "draft_new_pr_is_draft_with_proof: reports the push" "$out" "pushed feat/land"
+chk_has "draft_new_pr_is_draft_with_proof: reports the draft" "$out" "opened draft PR #42"
+chk_has "draft_new_pr_is_draft_with_proof: reads isDraft back" "$DR7_CALLS" "pr view 42"
+chk "draft_new_pr_is_draft_with_proof: the last stdout line is the LAND outcome, after the proof block" \
+  "$([ "$(printf '%s\n' "$out" | tail -1)" = "LAND: draft #42 opened" ] && printf '%s\n' "$out" | tail -2 | head -1 | grep -qv 'LAND:'; echo $?)"
+
+echo "--- draft_stays_open: no merge, worktree and branch kept, URL and proof block printed"
+chk "draft_stays_open: no pr merge call" "$(dr_calls '^pr merge')"
+chk "draft_stays_open: no pr ready call" "$(dr_calls '^pr ready')"
+chk "draft_stays_open: exits 0" "$rc"
+chk "draft_stays_open: the worktree remains" "$([ -d "$DR_WT" ]; echo $?)"
+chk "draft_stays_open: the local branch remains" "$(git -C "$DR_REPO" rev-parse --verify feat/land >/dev/null 2>&1; echo $?)"
+chk "draft_stays_open: the branch is on origin" "$([ "$(dr_origin_has)" = 1 ]; echo $?)"
+chk "draft_stays_open: the main checkout did not move" "$([ "$(git -C "$DR_REPO" rev-parse HEAD)" = "$DR7_BASE_HEAD" ]; echo $?)"
+chk_has "draft_stays_open: prints the PR url" "$out" "draft PR: https://github.com/o/r/pull/42"
+chk_has "draft_stays_open: says the worktree is kept" "$out" "worktree kept: ${DR_WT}"
+chk_has "draft_stays_open: prints the proof block" "$out" "PROOF OF DONE"
+chk_no "draft_stays_open: never tidies" "$out" "deleted feat/land"
+
+echo "--- draft_adopt_stays_draft: an adopted draft is not marked ready; a title-only body takes the proof"
+dr_build dr8
+out="$(dr_land GH_STUB_OPEN_HEAD_feat_land="$(dr_open_pr 18 "feat: the landed change" true)")"; rc=$?
+chk "draft_adopt_stays_draft: exits 0" "$rc"
+chk "draft_adopt_stays_draft: no pr ready call" "$(dr_calls '^pr ready')"
+chk "draft_adopt_stays_draft: no pr create call" "$(dr_calls '^pr create')"
+chk "draft_adopt_stays_draft: the title-only body is replaced" "$([ "$(dr_calls '^pr edit 18 ')" -eq 1 ]; echo $?)"
+chk_has "draft_adopt_stays_draft: and the new body is the proof body" "$(cat "$GH_STUB_CALLS")" "## Proof of done"
+chk_has "draft_adopt_stays_draft: says adopted draft" "$out" "adopted draft PR #18"
+chk_has "draft_adopt_stays_draft: says the body was set" "$out" "PR #18 body set from the proof of done"
+chk "draft_adopt_stays_draft: no pr merge call" "$(dr_calls '^pr merge')"
+chk "draft_adopt_stays_draft: the worktree remains" "$([ -d "$DR_WT" ]; echo $?)"
+
+echo "--- draft_adopt_empty_body_takes_body_file: an adopted empty-body draft is filled from --body-file"
+dr_build dr8c
+DR8C_BODY="$(mktemp "${TMPDIR:-/tmp}/dr8c-body.XXXXXX")" || exit 1
+printf '## Proof of done\nfrom the body file\n' >| "$DR8C_BODY"
+out="$(DR_FLAGS="--body-file $DR8C_BODY" dr_land GH_STUB_OPEN_HEAD_feat_land="$(dr_open_pr 19 "" true)")"; rc=$?
+chk "draft_adopt_empty_body_takes_body_file: exits 0" "$rc"
+chk "draft_adopt_empty_body_takes_body_file: the body is set from the file" \
+  "$([ "$(grep -cE "^pr edit 19 .*--body-file ${DR8C_BODY}" "$GH_STUB_CALLS")" -eq 1 ]; echo $?)"
+chk_has "draft_adopt_empty_body_takes_body_file: says the body was set" "$out" "PR #19 body set from ${DR8C_BODY}"
+chk "draft_adopt_empty_body_takes_body_file: no pr ready call" "$(dr_calls '^pr ready')"
+dr_build dr8b
+out="$(dr_land GH_STUB_OPEN_HEAD_feat_land="$(dr_open_pr 19 "A body written by hand." true)")"; rc=$?
+chk "draft_adopt_stays_draft: an adopted draft with its own body exits 0" "$rc"
+chk "draft_adopt_stays_draft: and keeps that body" "$(dr_calls '^pr edit')"
+
+echo "--- draft_no_ship_record: a draft writes no Ship line to the gate ledger"
+dr_build dr10 feat/drship
+bash "$GATE_LEDGER" record drship spec ran "spec cycle for the draft test" >/dev/null
+chk "draft_no_ship_record: the ledger run exists (precondition)" "$([ -f "$KIT_LEDGER_DIR/runs/drship.log" ]; echo $?)"
+# The merge stubs are wired on purpose: a run that fell through to the merge would reach the Ship record.
+out="$(dr_land GH_STUB_OPEN_HEAD_feat_drship="[]" GH_STUB_LAND_REPO="$DR_WT" GH_STUB_LAND_REMOTE="$DR_BARE" \
+  GH_STUB_LAND_BRANCH=feat/drship GH_STUB_LAND_DEF=main)"; rc=$?
+chk "draft_no_ship_record: the draft opened" "$rc"
+chk "draft_no_ship_record: no Ship line in the ledger" "$(grep -ci '| GATE | ship |' "$KIT_LEDGER_DIR/runs/drship.log")"
+chk_no "draft_no_ship_record: no record line printed" "$out" "recorded ship gate"
+
+echo "--- draft_inherits_refusals: dirty tree, ignored file and a template without a body each refuse"
+dr_build dr11a
+echo x > "$DR_WT/dirty.txt"
+out="$(dr_land)"; rc=$?
+chk "draft_inherits_refusals: a dirty tree exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "draft_inherits_refusals: names the dirty tree" "$out" "is dirty"
+chk "draft_inherits_refusals: dirty tree pushes nothing" "$(dr_origin_has)"
+dr_build dr11b
+printf 'local.dat\n' > "$DR_WT/.gitignore"; git -C "$DR_WT" add -A; git -C "$DR_WT" commit -qm "chore: ignore a local file" >/dev/null 2>&1
+echo x > "$DR_WT/local.dat"
+out="$(dr_land)"; rc=$?
+chk "draft_inherits_refusals: an ignored file exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "draft_inherits_refusals: names the ignored path" "$out" "local.dat"
+chk "draft_inherits_refusals: ignored file pushes nothing" "$(dr_origin_has)"
+dr_build dr11c
+mkdir -p "$DR_WT/.github"; printf '## What\n' > "$DR_WT/.github/pull_request_template.md"
+git -C "$DR_WT" add -A; git -C "$DR_WT" commit -qm "docs: add a PR template" >/dev/null 2>&1
+out="$(dr_land)"; rc=$?
+chk "draft_inherits_refusals: a template without --body-file exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_inherits_refusals: names the template" "$out" "a title-only PR body is not allowed"
+chk "draft_inherits_refusals: template refusal pushes nothing" "$(dr_origin_has)"
+chk "draft_inherits_refusals: template refusal creates no PR" "$(dr_calls '^pr create')"
+
+echo "--- draft_runs_ship_gate: the gate sees the push payload; any nonzero exit or a missing hook refuses"
+dr_build dr16a
+out="$(DR_GATE="$DR_GATES/block.sh" dr_land)"; rc=$?
+chk "draft_runs_ship_gate: a gate exit 2 refuses with exit 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_runs_ship_gate: says the gate blocked the push" "$out" "DRAFT REFUSED: ship-gate blocked the push"
+chk_has "draft_runs_ship_gate: relays the gate's stderr" "$out" "BLOCKED: stub gate says no"
+chk_no "draft_runs_ship_gate: drops the gate's stdout" "$out" "stub gate stdout"
+chk "draft_runs_ship_gate: a blocked gate pushes nothing" "$(dr_origin_has)"
+chk "draft_runs_ship_gate: a blocked gate creates no PR" "$(dr_calls '^pr create')"
+out="$(DR_GATE="$DR_GATES/crash.sh" dr_land)"; rc=$?
+chk "draft_runs_ship_gate: a gate exit 1 refuses too" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_runs_ship_gate: relays the crash text" "$out" "stub gate crashed"
+chk "draft_runs_ship_gate: a crashed gate pushes nothing" "$(dr_origin_has)"
+out="$(DR_GATE="$DR_GATES/no-such-hook.sh" dr_land)"; rc=$?
+chk "draft_runs_ship_gate: a missing hook refuses with exit 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_runs_ship_gate: names the missing hook" "$out" "ship-gate hook not found"
+chk "draft_runs_ship_gate: a missing hook pushes nothing" "$(dr_origin_has)"
+rm -f "$DR_IN" "$DR_ROOT"
+out="$(dr_land)"; rc=$?
+chk "draft_runs_ship_gate: a passing gate lets the draft open" "$rc"
+chk "draft_runs_ship_gate: the gate got the worktree as .cwd" "$([ "$(jq -r '.cwd' "$DR_IN")" = "$DR_WT" ]; echo $?)"
+chk "draft_runs_ship_gate: the gate got the push command" "$([ "$(jq -r '.tool_input.command' "$DR_IN")" = "git push origin HEAD:refs/heads/feat/land" ]; echo $?)"
+chk "draft_runs_ship_gate: CLAUDE_PLUGIN_ROOT defaults to the kit root" "$([ "$(cat "$DR_ROOT")" = "$(cd "$KIT_DIR" && pwd)" ]; echo $?)"
+chk_no "draft_runs_ship_gate: a passing gate's stdout is dropped" "$out" "stub gate notice"
+chk_has "draft_runs_ship_gate: the path override is announced" "$out" "WRAP_LAND_SHIP_GATE"
+dr_build dr16q 'feat/q"uote'
+rm -f "$DR_IN"
+out="$(dr_land GH_STUB_OPEN_HEAD_feat_q_uote="[]")"; rc=$?
+chk "draft_runs_ship_gate: a branch name with a quote still opens" "$rc"
+chk "draft_runs_ship_gate: the payload stays valid JSON for that branch" \
+  "$([ "$(jq -r '.tool_input.command' "$DR_IN" 2>/dev/null)" = 'git push origin HEAD:refs/heads/feat/q"uote' ]; echo $?)"
+
+echo "--- draft_real_ship_gate_smoke: the real hook gets a payload it reads (it refuses the fixture identity)"
+# Needs the kit's own lib/ beside hooks/ (a checkout, not a bare install), which is how this suite runs.
+dr_build dr16r
+: > "$GH_STUB_CALLS"
+out="$(env -u CLAUDE_PLUGIN_ROOT -u WRAP_LAND_SHIP_GATE DWARVES_KIT_LOG_DIR="$TMPD/dr-hook-log" GH_STUB_OPEN_PRS='[]' "$WRAP" land "$DR_WT" --draft 2>&1)"; rc=$?
+chk "draft_real_ship_gate_smoke: the real hook refuses the fixture identity with exit 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_real_ship_gate_smoke: says the gate blocked the push" "$out" "DRAFT REFUSED: ship-gate blocked the push"
+chk_has "draft_real_ship_gate_smoke: relays the hook's own reason" "$out" "BLOCKED"
+chk "draft_real_ship_gate_smoke: nothing pushed" "$(dr_origin_has)"
+
+echo "--- draft_template_repo_with_body_file: a template repo opens the draft with --body-file"
+dr_build dr17
+mkdir -p "$DR_WT/.github"; printf '## What\n' > "$DR_WT/.github/pull_request_template.md"
+git -C "$DR_WT" add -A; git -C "$DR_WT" commit -qm "docs: add a PR template" >/dev/null 2>&1
+printf 'A filled-in body.\n' > "$TMPD/dr17-body.md"
+out="$(DR_FLAGS="--body-file $TMPD/dr17-body.md" dr_land)"; rc=$?
+chk "draft_template_repo_with_body_file: exits 0" "$rc"
+chk "draft_template_repo_with_body_file: the create call carries --draft and the body file" \
+  "$([ "$(dr_calls "^pr create .* --draft .*--body-file $TMPD/dr17-body.md")" -eq 1 ]; echo $?)"
+chk_has "draft_template_repo_with_body_file: opened a draft" "$out" "opened draft PR #42"
+
+echo "--- draft_noclobber_body_nonempty: a draft opened under noclobber still carries the proof body"
+dr_build dr18
+: > "$GH_STUB_CALLS"
+# bin/wrap re-execs bash, which drops -C, so noclobber goes on the process that builds the body.
+out="$(env -u CLAUDE_PLUGIN_ROOT GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 WRAP_LAND_SHIP_GATE="$DR_PASS" \
+  bash -C "$KIT_DIR/lib/wrap/wrap.sh" land "$DR_WT" --draft 2>&1)"; rc=$?
+chk "draft_noclobber_body_nonempty: exits 0 under noclobber" "$rc"
+chk_has "draft_noclobber_body_nonempty: the body holds the proof section" "$(cat "$GH_STUB_CALLS")" "## Proof of done"
+
+echo "--- draft_created_ready_refused: a PR the stub reports as ready after create refuses"
+dr_build dr19
+out="$(dr_land GH_STUB_PR_42='{"isDraft":false}')"; rc=$?
+chk "draft_created_ready_refused: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "draft_created_ready_refused: names the PR and the undo command" "$out" "PR #42 was created ready; gh pr ready --undo 42"
+chk "draft_created_ready_refused: no pr merge call" "$(dr_calls '^pr merge')"
+dr_build dr19b
+out="$(dr_land GH_STUB_PR_42='{}')"; rc=$?
+chk "draft_created_ready_refused: an unreadable isDraft refuses too" "$([ "$rc" -eq 2 ]; echo $?)"
+
+echo "--- draft_usage_names_flag: the usage text names --draft"
+chk_has "draft_usage_names_flag: wrap --help names --draft" "$("$WRAP" --help 2>&1)" "--draft"
+
+echo "--- draft_wrap_md_uses_verb: step 10 opens the draft through the verb"
+DR_MD="$KIT_DIR/commands/wrap.md"
+chk "draft_wrap_md_uses_verb: no hand-rolled draft create line" "$([ "$(grep -c 'gh pr create --draft' "$DR_MD")" -eq 0 ]; echo $?)"
+chk "draft_wrap_md_uses_verb: the land --draft line carries --body-file" \
+  "$(grep 'land --draft' "$DR_MD" | grep -q -- '--body-file <wt>/docs/verification/<slug>.md'; echo $?)"
+chk "draft_wrap_md_uses_verb: the land --draft line runs the installed verb, not the worktree copy" \
+  "$([ "$(grep -c 'cd <wt> && bin/wrap land --draft' "$DR_MD")" -eq 0 ]; echo $?)"
+} # end sec_draft
+
+# ===========================================================================
+sec_outcome() {
+echo "=== land: every run ends on one LAND: outcome line ==="
+# ===========================================================================
+# Real git, `gh` stubbed, the same wiring as sec_happy. The line is the LAST stdout line, so a
+# caller reads the outcome with `| tail -1`; the refusal text stays on stderr, the exit codes stay.
+oc_last() { printf '%s\n' "$1" | tail -1; }
+oc_count() { printf '%s\n' "$1" | grep -c '^LAND: '; }
+oc_land() { # oc_land <name> [VAR=val ...] [-- land flags] -- one land of $OC_WT, stdout and stderr merged
+  local name="$1"; shift
+  : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+  env GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 GH_STUB_LAND_REPO="$OC_WT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-$name" \
+    GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$@" "$WRAP" land "$OC_WT" ${OC_FLAGS:-} 2>&1
+}
+
+echo "--- outcome_merged: a merged land ends on the merged line, after the proof block"
+build_land oc1
+OC_WT="$(cd "$TMPD/ld-repo-oc1/wt" && pwd -P)"
+mkdir -p "$OC_WT/docs/verification"
+printf '# Verification\nNEGATIVE CONTROL\nCommand: `bash t.sh`\nExit: 0\nOutput:\nt: all 3 passed\nVerdict: PASS\n' \
+  > "$OC_WT/docs/verification/land.md"
+git -C "$OC_WT" add -A; git -C "$OC_WT" commit -qm "docs: proof of done" >/dev/null 2>&1
+OC1_SHA="$(git -C "$TMPD/ld-bare-oc1" rev-parse main 2>/dev/null)"
+out="$(OC_FLAGS= oc_land oc1)"; rc=$?
+OC1_SHA="$(git -C "$TMPD/ld-bare-oc1" rev-parse main)"
+chk "outcome_merged: exits 0" "$rc"
+chk "outcome_merged: the last line is the merged outcome" \
+  "$([ "$(oc_last "$out")" = "LAND: merged #42 (${OC1_SHA:0:7}) pull=ok worktree=removed" ]; echo $?)"
+chk "outcome_merged: exactly one LAND line" "$([ "$(oc_count "$out")" -eq 1 ]; echo $?)"
+chk_has "outcome_merged: the proof block is still printed" "$out" "PROOF OF DONE"
+chk "outcome_merged: the proof block comes before the LAND line" \
+  "$([ "$(printf '%s\n' "$out" | grep -n 'PROOF OF DONE' | cut -d: -f1)" -lt "$(printf '%s\n' "$out" | grep -n '^LAND: ' | cut -d: -f1)" ]; echo $?)"
+chk_has "outcome_merged: the tree-verified line is unchanged" "$out" "merged #42 (${OC1_SHA}): tree verified"
+
+echo "--- outcome_no_pull: --no-pull reads pull=skipped"
+build_land oc2
+OC_WT="$(cd "$TMPD/ld-repo-oc2/wt" && pwd -P)"
+out="$(OC_FLAGS=--no-pull oc_land oc2)"; rc=$?
+OC2_SHA="$(git -C "$TMPD/ld-bare-oc2" rev-parse main)"
+chk "outcome_no_pull: exits 0" "$rc"
+chk "outcome_no_pull: the last line says pull=skipped" \
+  "$([ "$(oc_last "$out")" = "LAND: merged #42 (${OC2_SHA:0:7}) pull=skipped worktree=removed" ]; echo $?)"
+
+echo "--- outcome_pull_blocked: a main checkout on another branch reads pull=blocked and keeps exit 2"
+build_land oc3
+OC_WT="$(cd "$TMPD/ld-repo-oc3/wt" && pwd -P)"
+git -C "$TMPD/ld-repo-oc3" checkout -q -b elsewhere
+out="$(OC_FLAGS= oc_land oc3)"; rc=$?
+OC3_SHA="$(git -C "$TMPD/ld-bare-oc3" rev-parse main)"
+chk "outcome_pull_blocked: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "outcome_pull_blocked: PULL BLOCKED is still printed" "$out" "PULL BLOCKED"
+chk "outcome_pull_blocked: the last line says pull=blocked" \
+  "$([ "$(oc_last "$out")" = "LAND: merged #42 (${OC3_SHA:0:7}) pull=blocked worktree=removed" ]; echo $?)"
+
+echo "--- outcome_refused_dirty: a dirty worktree refuses, stdout still ends on the refused line"
+build_land oc4
+OC_WT="$(cd "$TMPD/ld-repo-oc4/wt" && pwd -P)"
+echo scratch > "$OC_WT/untracked.txt"
+out="$(OC_FLAGS= oc_land oc4)"; rc=$?
+chk "outcome_refused_dirty: exits 1, as before" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "outcome_refused_dirty: the refusal text is still printed" "$out" "is dirty"
+chk "outcome_refused_dirty: the last line is the refused outcome" \
+  "$([ "$(oc_last "$out")" = "LAND: refused (preflight, exit 1)" ]; echo $?)"
+OC4_STDOUT="$(env GH_STUB_OPEN_PRS='[]' "$WRAP" land "$OC_WT" 2>/dev/null)"
+chk "outcome_refused_dirty: the LAND line is on stdout, the refusal text is not" \
+  "$([ "$OC4_STDOUT" = "LAND: refused (preflight, exit 1)" ]; echo $?)"
+
+echo "--- outcome_refused_pr: a PR another author owns refuses at the pr step"
+build_land oc5
+OC_WT="$(cd "$TMPD/ld-repo-oc5/wt" && pwd -P)"
+out="$(OC_FLAGS= oc_land oc5 GH_STUB_OPEN_HEAD_feat_land="$(open_pr_json 7 main other)")"; rc=$?
+chk "outcome_refused_pr: exits 2, as before" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "outcome_refused_pr: the refusal text is still printed" "$out" "PR REFUSED"
+chk "outcome_refused_pr: the last line names the step and exit" \
+  "$([ "$(oc_last "$out")" = "LAND: refused (pr, exit 2)" ]; echo $?)"
+chk "outcome_refused_pr: exactly one LAND line" "$([ "$(oc_count "$out")" -eq 1 ]; echo $?)"
+
+echo "--- outcome_usage: a usage error still exits 64 and ends on the refused line"
+out="$("$WRAP" land 2>&1)"; rc=$?
+chk "outcome_usage: exits 64, as before" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "outcome_usage: the last line is the refused outcome" \
+  "$([ "$(oc_last "$out")" = "LAND: refused (preflight, exit 64)" ]; echo $?)"
+} # end sec_outcome
+
+# ===========================================================================
+sec_many() {
+echo "=== land: several worktrees, one at a time ==="
+# ===========================================================================
+# Real git, `gh` stubbed. GH_STUB_LAND_OID=1 lands whatever head the merge call pins on the
+# remote's default branch, so each worktree can carry its own branch. Every worktree here is
+# a never-pushed branch off the same base, so the second and third need a rebase.
+ml_stage() { # ml_stage <name> -- repo ld-repo-<name> with feat/land (wt), feat/two (wt2), feat/three (wt3)
+  local r
+  build_land "$1"
+  r="$TMPD/ld-repo-$1"
+  git -C "$r" worktree add -q -b feat/two "$r/wt2" main >/dev/null 2>&1
+  echo two > "$r/wt2/two.txt"; git -C "$r/wt2" add -A; git -C "$r/wt2" commit -qm "feat: the second change"
+  git -C "$r" worktree add -q -b feat/three "$r/wt3" main >/dev/null 2>&1
+  echo three > "$r/wt3/three.txt"; git -C "$r/wt3" add -A; git -C "$r/wt3" commit -qm "feat: the third change"
+}
+ml_land() { # ml_land <name> <args...> -- wrap land, stdout and stderr merged
+  local name="$1"; shift
+  : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+  env GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 GH_STUB_LAND_OID=1 GH_STUB_LAND_DEF=main "$WRAP" land "$@" 2>&1
+}
+
+echo "--- many_ok: two worktrees land in order, the second is rebased first"
+ml_stage m1
+MR="$TMPD/ld-repo-m1"; W1="$(cd "$MR/wt" && pwd -P)"; W2="$(cd "$MR/wt2" && pwd -P)"
+out="$(ml_land m1 "$W1" "$W2" --verify true)"; rc=$?
+chk "many_ok: exits 0" "$rc"
+chk "many_ok: two merge calls" "$([ "$(grep -c '^pr merge ' "$GH_STUB_CALLS")" -eq 2 ]; echo $?)"
+chk "many_ok: the first worktree lands before the second starts" \
+  "$(printf '%s\n' "$out" | grep -e '^== land ' -e '^LAND: ' -e '^rebase ' | head -5 | paste -sd'|' - | grep -q '^== land 1/2.*|LAND: merged.*|== land 2/2.*|rebase feat/two.*|LAND: merged'; echo $?)"
+chk_has "many_ok: the second is rebased before its land" "$out" "rebase feat/two onto origin/main"
+chk_no "many_ok: the first is not rebased" "$out" "rebase feat/land onto"
+chk "many_ok: two LAND lines in the per-land output" "$([ "$(printf '%s\n' "$out" | grep -c '^LAND: merged')" -eq 2 ]; echo $?)"
+chk_has "many_ok: the summary table follows" "$out" "== land summary"
+chk "many_ok: the table has one row per worktree" \
+  "$([ "$(printf '%s\n' "$out" | sed -n '/^== land summary$/,$p' | grep -c "LAND: merged")" -eq 2 ]; echo $?)"
+chk "many_ok: the last line is the second worktree's row" \
+  "$(printf '%s\n' "$out" | tail -1 | grep -q "^${W2}  LAND: merged #42"; echo $?)"
+chk "many_ok: origin holds both changes" \
+  "$([ "$(git -C "$TMPD/ld-bare-m1" show main:two.txt 2>/dev/null)" = two ] && git -C "$TMPD/ld-bare-m1" cat-file -e main:pr-file.txt; echo $?)"
+
+echo "--- many_stop: the second refuses, the run stops, the third is listed as not run"
+ml_stage m2
+MR="$TMPD/ld-repo-m2"; W1="$(cd "$MR/wt" && pwd -P)"; W2="$(cd "$MR/wt2" && pwd -P)"; W3="$(cd "$MR/wt3" && pwd -P)"
+echo scratch > "$W2/untracked.txt"
+out="$(ml_land m2 "$W1" "$W2" "$W3")"; rc=$?
+chk "many_stop: exits with the failing land's code (1)" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "many_stop: the first worktree landed" "$out" "LAND: merged #42"
+chk_has "many_stop: the stop names the worktree and the reason" "$out" "STOPPED at ${W2} (2/3): LAND: refused (preflight, exit 1)"
+chk_has "many_stop: the third is listed as not run" "$out" "not run: ${W3}"
+chk "many_stop: the third was never started" "$(printf '%s\n' "$out" | grep -q '^== land 3/3'; [ $? -ne 0 ]; echo $?)"
+chk "many_stop: only one merge call" "$([ "$(grep -c '^pr merge ' "$GH_STUB_CALLS")" -eq 1 ]; echo $?)"
+chk "many_stop: the third worktree is untouched" "$([ -d "$W3" ]; echo $?)"
+chk "many_stop: the table lists all three, the last as not run" \
+  "$(printf '%s\n' "$out" | tail -1 | grep -q "^${W3}  LAND: not run$"; echo $?)"
+
+echo "--- many_single: one worktree prints nothing new"
+ml_stage m3
+MR="$TMPD/ld-repo-m3"; W1="$(cd "$MR/wt" && pwd -P)"
+out="$(ml_land m3 "$W1")"; rc=$?
+chk "many_single: exits 0" "$rc"
+chk_no "many_single: no per-worktree header" "$out" "== land "
+chk_no "many_single: no summary table" "$out" "land summary"
+chk "many_single: exactly one LAND line, and it is last" \
+  "$([ "$(printf '%s\n' "$out" | grep -c '^LAND: ')" -eq 1 ] && printf '%s\n' "$out" | tail -1 | grep -q '^LAND: merged #42'; echo $?)"
+
+echo "--- many_flags: a one-PR flag with two worktrees exits 64 and names the flag"
+ml_stage m4
+MR="$TMPD/ld-repo-m4"; W1="$(cd "$MR/wt" && pwd -P)"; W2="$(cd "$MR/wt2" && pwd -P)"
+out="$(ml_land m4 "$W1" "$W2" --title "x")"; rc=$?
+chk "many_flags: --title exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk_has "many_flags: --title is named" "$out" "--title cannot combine with more than one worktree"
+out="$(ml_land m4 "$W1" --body-file /dev/null "$W2")"; rc=$?
+chk "many_flags: --body-file exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk_has "many_flags: --body-file is named" "$out" "--body-file cannot combine with more than one worktree"
+out="$(ml_land m4 "$W1" "$W2" --draft)"; rc=$?
+chk "many_flags: --draft exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "many_flags: nothing was pushed or merged" "$([ ! -s "$GH_STUB_CALLS" ]; echo $?)"
+out="$(ml_land m4 "$W1" "$TMPD/not-a-worktree")"; rc=$?
+chk "many_flags: a bad path exits 64 before any land" "$([ "$rc" -eq 64 ] && ! grep -q '^pr merge ' "$GH_STUB_CALLS"; echo $?)"
+
+echo "--- many_pushed: a branch already on origin is not rebased"
+ml_stage m5
+MR="$TMPD/ld-repo-m5"; W1="$(cd "$MR/wt" && pwd -P)"; W2="$(cd "$MR/wt2" && pwd -P)"
+git -C "$W2" push -q origin feat/two >/dev/null 2>&1
+out="$(ml_land m5 "$W1" "$W2")"
+chk_has "many_pushed: the rebase is skipped" "$out" "rebase skipped: feat/two is already on origin"
+chk_no "many_pushed: no rebase ran" "$out" "rebase feat/two onto"
+} # end sec_many
 
 # One section, in this process. The driver sets LAND_SECTION per child; the last line is the
 # child's result for the driver to sum (it is not the suite's final line).

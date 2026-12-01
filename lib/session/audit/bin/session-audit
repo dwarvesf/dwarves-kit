@@ -39,8 +39,11 @@ import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "config"))
+import kit_data  # noqa: E402
+
 DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
-DEFAULT_OUT = os.path.expanduser("~/.claude/intel")
+DEFAULT_OUT = kit_data.path("state", "intel")
 DEFAULT_MODEL = "sonnet"
 DEFAULT_CMD = ("claude -p --model {model} "
                "--allowedTools Bash,Read,Grep,Glob --output-format json")
@@ -66,6 +69,16 @@ def _repo_root():
             break
         d = parent
     raise RuntimeError("session-audit: cannot locate the kit repo root (lib/session not found)")
+
+
+def _egress_fail(reason):
+    """Fail-open egress visibility: one line in the egress-failures ledger. Never raises."""
+    try:
+        subprocess.run(["bash", os.path.join(_repo_root(), "lib", "telemetry", "egress-fail.sh"),
+                        "record", "session-audit", reason],
+                       capture_output=True, timeout=15)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        pass
 
 
 def _today():
@@ -109,10 +122,15 @@ def run_agent(prompt, model):
         r = subprocess.run(shlex.split(cmd), input=prompt, capture_output=True,
                            text=True, timeout=3600)
     except (OSError, subprocess.SubprocessError):
+        _egress_fail("command failed to run or timed out")
         return None
     if r.returncode != 0:
+        _egress_fail(f"command exit {r.returncode}")
         return None
-    return parse_runtime_json(r.stdout)
+    res = parse_runtime_json(r.stdout)
+    if res is None:
+        _egress_fail("empty or unparseable output")
+    return res
 
 
 def extract_recommendations(report_text):
@@ -215,14 +233,7 @@ def cmd_triage(args):
         staged.append(cand["title"])
 
     if blocks and not args.dry_run:
-        exists = os.path.isfile(staging)
-        parent = os.path.dirname(staging)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(staging, "a", encoding="utf-8") as fh:
-            if not exists:
-                fh.write("# Backlog staging\n\n")
-            fh.writelines(blocks)
+        sf.append_blocks(staging, blocks, header="# Backlog staging\n\n")
 
     if args.json:
         print(json.dumps({"status": "ok", "report": name, "staged": staged,

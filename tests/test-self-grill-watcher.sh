@@ -20,6 +20,8 @@
 # Run: bash tests/test-self-grill-watcher.sh   (exit 0 = all checks green)
 
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 WATCH="$KIT_DIR/lib/queue/watch-board.sh"
 
@@ -30,7 +32,7 @@ assert_eq() { TOTAL=$((TOTAL+1)); if [ "$2" = "$3" ]; then echo -e "  ${GREEN}PA
 has()    { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
 
 TMPS=()
-_mk() { local d; d="$(mktemp -d)"; TMPS+=("$d"); printf '%s' "$d"; }
+_mk() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; TMPS+=("$d"); printf '%s' "$d"; }
 cleanup() { local d; for d in "${TMPS[@]:-}"; do [ -n "$d" ] && rm -rf "$d" 2>/dev/null; done; }
 trap cleanup EXIT
 
@@ -207,7 +209,7 @@ for probe in \
   "Self-answer mode" \
   "#auto" \
   "gate-ledger.sh debt" \
-  "verdict=wave" \
+  "verdict=log" \
   "never answers its own questions" \
   "AUTONOMOUS" \
   "reflect debt collect"

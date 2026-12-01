@@ -6,7 +6,7 @@ executor, later x modules x tool), scores each cell with the task's own
 hand-verified check script, and appends one immutable JSONL row per cell.
 Comparing models, workflows, or tools is then a GROUP BY over one fact table.
 
-Design brief: `docs/briefs/DECISION-BRIEF-bench-plane.md`. Metric contract:
+Design brief: `history/2026-10-27:docs/briefs/DECISION-BRIEF-bench-plane.md`. Metric contract:
 `docs/METRICS.md` (what is measured, why, and on which surface it is shown).
 Board rows: ID-420 (config stamping), ID-421 (this module), ID-422 (signal
 registry + tool suites).
@@ -86,7 +86,7 @@ for humans. Nothing here needs a server.
 | Verb | What it produces | Primary caller |
 |---|---|---|
 | `stats` | fleet + money + debt + alerts as one JSON blob | agent |
-| `debt` | cognitive-debt score, open defers, last paydown | agent |
+| `debt` | cognitive-debt score, open defers, last paydown (legacy `wave` rows read as `log` / `accept`) | agent |
 | `allocation` | pool → member → feature, period comparison, proposed allowances | lead / agent |
 | `export` | the fleet data payload (`sections.json`) the forge dashboard SPA loads; `--push` PUTs it to the gateway; `--repos a,b` = TEAM scope (allowlist filtered before any metric; default is personal scope, the whole host) | machine (the SPA / CI) |
 | `session <rid>` | ONE standalone session-log page (gate timeline, conformance, outcomes) | human, shareable |
@@ -148,9 +148,9 @@ forge-tui run <rid>               # replay a REAL recorded kit session from
 ### Replaying real sessions (the condition tree)
 
 Every kit run already locks its history: gate-ledger writes `logs/runs/<rid>.log`
-(`START` = the routing decision, `GATE <phase> ran|skipped|override <reason>`,
+(`START` = the routing decision, `GATE <phase> ran|skipped|rejected|override <reason>`,
 `OUTCOME` = ship timings). `ledger_to_events` adapts that record into the event
-protocol, so a recorded session replays in the TUI (`tui.py run <rid>`) or the
+protocol, so a recorded session replays in the TUI (`forge-tui run <rid>`) or the
 web viewer (`viewer.py build --ledger name=<rid>`). The decision tree is shown
 as the path taken: the `route` root node carries lane-chosen vs lane-classified
 (misfires flagged ⚑), skipped gates render dashed ⊘ with the skip reason (the
@@ -278,7 +278,7 @@ Reviewer 7 on a short-lived spec.
 A `fewer` signal is only meaningful evidence when `<base-ref>` predates the
 capability the signal names. Run it against a base that already carries that
 capability, and control ties or beats treatment, so the signal fails by
-construction, not from a regression: `docs/verification/r7-quiet-calibration.md`
+construction, not from a regression: `history/2026-10-27:docs/verification/r7-quiet-calibration.md`
 hit exactly this, three `-any` signals FAILing against `origin/master` because
 master already carried the sustainability lens the fix under test only
 reworded one branch of. Pick a base before the lens landed, or drop the
@@ -314,7 +314,7 @@ case is 3 calls at N=1.
 
 ```sh
 python3 tests/test_bench.py   # runner: hashing, scoring, summarize/diff, HTML render
-python3 tests/test_tui.py     # frontend: state machine, mid-run frame, reports, roundtrip
+python3 tests/test_events.py  # event protocol: state machine, ledger adapter, roundtrip
 bash ../../tests/test-lens-eval.sh   # lens-eval, stub claude on PATH
 ```
 

@@ -3,9 +3,626 @@
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
 # serial: the heaviest wrap suite (242 git-fixture asserts); under run-all's
 # four-way parallel batch it crosses the 300s ceiling it fits standalone.
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
+
+# ===========================================================================
+# apply --archive-worktrees: one function, so APPLY_ONLY=archive-wt runs this section alone
+# and AW_CASE=<case> runs one case of it (the negative controls use both). Every fixture is a
+# fresh bare origin plus clone under $TMPD; a worktree is aged by making its commits and
+# checkouts under GIT_COMMITTER_DATE (reflog entries take that time) and by touching its files
+# and its admin HEAD, commondir and locked to 2026-01-01.
+# ===========================================================================
+AW_DATE="$(date +%Y%m%d)"
+AW_OLD="2026-01-01T00:00:00"
+# The date is re-read per case: wrap names its ref from `date` at run time, and a run that
+# crosses midnight would otherwise miss every ref.
+aw_want() { [ -z "${AW_CASE:-}" ] || [ "$AW_CASE" = "$1" ] || return 1; AW_DATE="$(date +%Y%m%d)"; }
+aw_git() { GIT_COMMITTER_DATE="$AW_OLD" GIT_AUTHOR_DATE="$AW_OLD" git "$@"; }
+build_aw_repo() { # build_aw_repo <name>
+  local work="$TMPD/awwork-$1" bare="$TMPD/awbare-$1" clone="$TMPD/awclone-$1"
+  mkdir -p "$work"; git -C "$work" init -q; gitc "$work"
+  git -C "$work" symbolic-ref HEAD refs/heads/main
+  printf '.env\nnode_modules/\n.claude/rules/\n' > "$work/.gitignore"; echo base > "$work/a.txt"
+  git -C "$work" add -A; aw_git -C "$work" commit -q -m "chore: base"
+  git clone -q --bare "$work" "$bare"; git clone -q "$bare" "$clone"; gitc "$clone"
+  # The operator's global excludes file must not decide what a fixture ignores.
+  git -C "$clone" config core.excludesFile "$TMPD/aw-no-excludes"
+  git -C "$clone" remote set-head origin main >/dev/null 2>&1
+}
+aw_wt() { # aw_wt <name> <wt> <branch|-> [file] -- prints the worktree path; `-` is detached, an empty file makes no commit
+  local clone="$TMPD/awclone-$1" wt="$TMPD/awclone-$1/.claude/worktrees/$2" f="${4-$2.txt}"
+  if [ "$3" = - ]; then aw_git -C "$clone" worktree add -q --detach "$wt" origin/main >/dev/null 2>&1
+  else aw_git -C "$clone" worktree add -q -b "$3" "$wt" origin/main >/dev/null 2>&1; fi
+  if [ -n "$f" ]; then
+    echo "$2" > "$wt/$f"; git -C "$wt" add -- "$f"; aw_git -C "$wt" commit -q -m "feat: $2"
+  fi
+  printf '%s\n' "$wt"
+}
+aw_age() { # aw_age <wt>
+  local gd; gd="$(git -C "$1" rev-parse --path-format=absolute --git-dir)"
+  find "$1" -path "$1/.git" -prune -o -exec touch -h -t 202601010000 {} + 2>/dev/null
+  touch -t 202601010000 "$gd/HEAD" "$gd/commondir"
+  [ ! -e "$gd/locked" ] || touch -t 202601010000 "$gd/locked"
+}
+aw_run() { KIT_CONFIG_ROOT="${AW_ROOT:-$KIT_DIR}" GH_STUB_UNAUTH=1 "$WRAP" "$@" 2>&1; }
+aw_ref() { git -C "$TMPD/awbare-$1" rev-parse -q --verify "$2"; }
+aw_has() { git -C "$TMPD/awbare-$1" show-ref --verify --quiet "$2"; }
+aw_P() { printf '%s' "$TMPD_P/awclone-$1/.claude/worktrees/$2"; }
+aw_no_ref() { # aw_no_ref <label> <name> <ref>: origin must not hold the ref
+  chk "$1" "$(aw_has "$2" "$3" && echo 1 || echo 0)"
+}
+
+archive_wt_section() {
+local out rc wt wt2 wt3 tip before after bpid pid gd s miss t0 t1 t2 v n
+echo "=== apply --archive-worktrees: stale unmerged and detached worktrees ==="
+if ! command -v lsof >/dev/null 2>&1; then
+  echo "  NOTE: no lsof on this host; the sweep skips without it, so the section does not run"
+  return 0
+fi
+# The operator's global and system git config must not reach a fixture: a global
+# core.hooksPath would bypass the pre-push hooks below, and rebase.abbreviateCommands would
+# break the mid-rebase fixture. Restored when the section ends.
+local aw_cg="${GIT_CONFIG_GLOBAL-__unset__}" aw_cn="${GIT_CONFIG_NOSYSTEM-__unset__}"
+export GIT_CONFIG_GLOBAL="$TMPD/aw-no-gitconfig" GIT_CONFIG_NOSYSTEM=1
+
+# ---- G1: dry run and apply
+if aw_want archive_wt_dry_run; then
+  echo "--- AC-1 dry run previews a stale unmerged worktree and writes nothing"
+  build_aw_repo dry; wt="$(aw_wt dry held feat/held)"; aw_age "$wt"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-dry")"; rc=$?
+  chk "AC-1 dry run exits 0" "$rc"
+  chk_has "AC-1 dry run prints the WOULD line" "$out" \
+    "WOULD archive worktree $(aw_P dry held) [feat/held, 1 unique commits, 0 uncommitted paths, idle "
+  chk_has "AC-1 the WOULD line names the archive ref" "$out" "-> origin refs/archive/feat-held-${AW_DATE}, then remove it"
+  chk "AC-1 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+  chk "AC-1 the branch stays" "$(git -C "$TMPD/awclone-dry" show-ref --verify --quiet refs/heads/feat/held; echo $?)"
+  aw_no_ref "AC-1 origin gained no archive ref" dry "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_dry_run_no_objects; then
+  echo "--- AC-2 a dry run on a dirty worktree writes no object"
+  build_aw_repo obj; wt="$(aw_wt obj dirty feat/dirty)"
+  echo untracked > "$wt/u.txt"; echo mod >> "$wt/a.txt"; aw_age "$wt"
+  before="$(git -C "$TMPD/awclone-obj" count-objects -v | awk '/^(count|in-pack):/')"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-obj")"
+  after="$(git -C "$TMPD/awclone-obj" count-objects -v | awk '/^(count|in-pack):/')"
+  chk_has "AC-2 dry run previews the dirty worktree" "$out" "[feat/dirty, 1 unique commits, 2 uncommitted paths"
+  chk "AC-2 the object store is unchanged" "$([ "$before" = "$after" ]; echo $?)"
+fi
+
+if aw_want archive_wt_branch_apply; then
+  echo "--- AC-3 apply archives a branch-held worktree, removes it, deletes the branch"
+  build_aw_repo br; wt="$(aw_wt br held feat/held)"
+  git -C "$TMPD/awclone-br" config branch.feat/held.remote origin; aw_age "$wt"
+  tip="$(git -C "$wt" rev-parse HEAD)"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-br")"; rc=$?
+  chk "AC-3 apply exits 0" "$rc"
+  chk_has "AC-3 apply reports the archive" "$out" \
+    "archived worktree $(aw_P br held) -> refs/archive/feat-held-${AW_DATE} (${tip:0:7}); removed, feat/held deleted"
+  chk "AC-3 origin holds the branch tip" "$([ "$(aw_ref br "refs/archive/feat-held-${AW_DATE}")" = "$tip" ]; echo $?)"
+  chk "AC-3 origin gained no refs/heads/archive/* branch" \
+    "$([ -z "$(git -C "$TMPD/awbare-br" for-each-ref 'refs/heads/archive/*')" ]; echo $?)"
+  chk "AC-3 the worktree path is gone" "$([ ! -e "$wt" ]; echo $?)"
+  chk "AC-3 the branch is gone" "$(git -C "$TMPD/awclone-br" show-ref --verify --quiet refs/heads/feat/held && echo 1 || echo 0)"
+  chk "AC-3 the branch config is gone" "$(git -C "$TMPD/awclone-br" config --get branch.feat/held.remote >/dev/null && echo 1 || echo 0)"
+fi
+
+if aw_want archive_wt_detached_apply; then
+  echo "--- AC-4 apply archives a detached worktree with a commit origin lacks"
+  build_aw_repo det; wt="$(aw_wt det det -)"; aw_age "$wt"
+  tip="$(git -C "$wt" rev-parse HEAD)"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-det")"; rc=$?
+  chk "AC-4 apply exits 0" "$rc"
+  chk_has "AC-4 apply reports the detached archive" "$out" \
+    "archived worktree $(aw_P det det) -> refs/archive/det-${AW_DATE} (${tip:0:7}); removed"
+  chk "AC-4 origin holds the detached HEAD" "$([ "$(aw_ref det "refs/archive/det-${AW_DATE}")" = "$tip" ]; echo $?)"
+  chk "AC-4 the worktree path is gone" "$([ ! -e "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_dirty_snapshot; then
+  echo "--- AC-5 a dirty worktree is snapshotted: disk state on the tip, staged state one below"
+  build_aw_repo dirty; wt="$(aw_wt dirty dirty feat/dirty)"
+  tip="$(git -C "$wt" rev-parse HEAD)"
+  echo mod >> "$wt/a.txt"; echo w > "$wt/w.txt"
+  echo staged > "$wt/s.txt"; git -C "$wt" add s.txt; echo disk > "$wt/s.txt"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-dirty")"; rc=$?
+  s="refs/archive/feat-dirty-${AW_DATE}"
+  chk "AC-5 apply exits 0" "$rc"
+  chk_has "AC-5 apply reports the archive" "$out" "archived worktree $(aw_P dirty dirty) -> ${s} ("
+  chk "AC-5 the tip holds the modified file" "$(git -C "$TMPD/awbare-dirty" show "${s}:a.txt" | grep -qx mod; echo $?)"
+  chk "AC-5 the tip holds the untracked file" "$([ "$(git -C "$TMPD/awbare-dirty" show "${s}:w.txt")" = w ]; echo $?)"
+  chk "AC-5 the tip holds the disk version of the staged file" "$([ "$(git -C "$TMPD/awbare-dirty" show "${s}:s.txt")" = disk ]; echo $?)"
+  chk "AC-5 the first parent holds the staged version" "$([ "$(git -C "$TMPD/awbare-dirty" show "${s}~1:s.txt")" = staged ]; echo $?)"
+  chk "AC-5 the second parent is the old HEAD" "$([ "$(git -C "$TMPD/awbare-dirty" rev-parse "${s}~2")" = "$tip" ]; echo $?)"
+  chk "AC-5 the worktree path is gone" "$([ ! -e "$wt" ]; echo $?)"
+  chk "AC-5 the branch is gone (its delete leased to HEAD, not the tip)" \
+    "$(git -C "$TMPD/awclone-dirty" show-ref --verify --quiet refs/heads/feat/dirty && echo 1 || echo 0)"
+fi
+
+# ---- G2: freshness and busy
+if aw_want archive_wt_fresh; then
+  echo "--- AC-6 a just-created worktree is fresh"
+  build_aw_repo fresh; wt="$(aw_wt fresh new feat/new)"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-fresh")"
+  chk_has "AC-6 the new worktree is fresh" "$out" "SKIP $(aw_P fresh new): fresh, idle 0h < 72h (wrap.archive_worktree_min_age_hours)"
+  aw_no_ref "AC-6 nothing pushed" fresh "refs/archive/feat-new-${AW_DATE}"
+  chk "AC-6 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_fresh_by_dirty_mtime; then
+  echo "--- AC-7 an untracked file touched now keeps an aged worktree fresh"
+  build_aw_repo fdm; wt="$(aw_wt fdm held feat/held)"; aw_age "$wt"; echo now > "$wt/now.txt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-fdm")"
+  chk_has "AC-7 the worktree reads fresh" "$out" "SKIP $(aw_P fdm held): fresh, idle 0h"
+  aw_no_ref "AC-7 nothing pushed" fdm "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_live_lock; then
+  echo "--- AC-8 a lock naming a live pid keeps the worktree"
+  build_aw_repo lock; wt="$(aw_wt lock held feat/held)"
+  sleep 300 & pid=$!
+  git -C "$TMPD/awclone-lock" worktree lock --reason "claude agent x (pid ${pid} start y)" "$wt"
+  aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-lock")"
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  chk_has "AC-8 the live lock skips" "$out" "SKIP $(aw_P lock held): locked by live pid ${pid} (an agent is still running)"
+  aw_no_ref "AC-8 nothing pushed" lock "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_busy; then
+  echo "--- AC-9 a process with its cwd in the worktree keeps it"
+  build_aw_repo busy; wt="$(aw_wt busy held feat/held)"; aw_age "$wt"
+  (cd "$wt" && exec sleep 300) & bpid=$!
+  n=0; while [ "$(ps -o comm= -p "$bpid" 2>/dev/null)" != sleep ] && [ "$n" -lt 50 ]; do sleep 0.1; n=$(( n + 1 )); done
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-busy")"
+  kill "$bpid" 2>/dev/null; wait "$bpid" 2>/dev/null
+  chk_has "AC-9 the busy worktree skips" "$out" "SKIP $(aw_P busy held): busy, held by pid"
+  aw_no_ref "AC-9 nothing pushed" busy "refs/archive/feat-held-${AW_DATE}"
+  chk "AC-9 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_stale_after_reflog_expire; then
+  echo "--- AC-34 reflog expire resets logs/HEAD mtime but not the idle age"
+  build_aw_repo rx; wt="$(aw_wt rx held feat/held)"; aw_age "$wt"
+  git -C "$wt" reflog expire --all --expire=now
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-rx")"
+  chk_has "AC-34 still stale after reflog expire" "$out" "WOULD archive worktree $(aw_P rx held) [feat/held"
+fi
+
+# ---- G3: push, lease, read-back, change during the push
+if aw_want archive_wt_ref_exists; then
+  echo "--- AC-10 an archive ref already on origin, at an ancestor of the tip, refuses"
+  build_aw_repo rex; wt="$(aw_wt rex held feat/held)"; aw_age "$wt"
+  git -C "$TMPD/awclone-rex" push -q origin "refs/remotes/origin/main:refs/archive/feat-held-${AW_DATE}"
+  before="$(aw_ref rex "refs/archive/feat-held-${AW_DATE}")"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-rex")"; rc=$?
+  chk "AC-10 exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+  chk_has "AC-10 FAILED names the existing ref" "$out" \
+    "FAILED archive worktree $(aw_P rex held): origin refs/archive/feat-held-${AW_DATE} already exists"
+  chk "AC-10 the ref did not move" "$([ "$(aw_ref rex "refs/archive/feat-held-${AW_DATE}")" = "$before" ]; echo $?)"
+  chk "AC-10 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_lease_form; then
+  echo "--- AC-11 the push carries the create-only lease"
+  build_aw_repo lease; wt="$(aw_wt lease held feat/held)"; aw_age "$wt"
+  out="$(GIT_TRACE="$TMPD/aw-lease-trace" aw_run apply --apply --archive-worktrees "$TMPD/awclone-lease")"
+  chk_has "AC-11 archived" "$out" "archived worktree $(aw_P lease held)"
+  chk "AC-11 the traced push holds the create-only lease" \
+    "$(grep -F 'git push' "$TMPD/aw-lease-trace" | grep -qF -- "--force-with-lease=refs/archive/feat-held-${AW_DATE}:"; echo $?)"
+fi
+
+if aw_want archive_wt_changed_during_push; then
+  echo "--- AC-15 a change during the push keeps the worktree"
+  build_aw_repo chg; wt="$(aw_wt chg held feat/held)"; aw_age "$wt"
+  mkdir -p "$TMPD/awclone-chg/.git/hooks"
+  printf '#!/bin/sh\necho changed >> "%s/a.txt"\n' "$wt" > "$TMPD/awclone-chg/.git/hooks/pre-push"
+  chmod +x "$TMPD/awclone-chg/.git/hooks/pre-push"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-chg")"; rc=$?
+  chk "AC-15 exits 0" "$rc"
+  chk_has "AC-15 kept, changed during the push" "$out" \
+    "kept $(aw_P chg held): archived to refs/archive/feat-held-${AW_DATE}, but it changed during the push"
+  chk "AC-15 the worktree stays with the change" "$(grep -qx changed "$wt/a.txt"; echo $?)"
+  chk "AC-15 the ref holds the earlier state" \
+    "$(git -C "$TMPD/awbare-chg" show "refs/archive/feat-held-${AW_DATE}:a.txt" | grep -qx changed && echo 1 || echo 0)"
+fi
+
+if aw_want archive_wt_push_refused; then
+  echo "--- AC-16 a refused push is FAILED and keeps the worktree"
+  build_aw_repo hook; wt="$(aw_wt hook held feat/held)"; aw_age "$wt"
+  mkdir -p "$TMPD/awclone-hook/.git/hooks"
+  printf '#!/bin/sh\necho "refusing: attribution check failed" >&2\nexit 1\n' > "$TMPD/awclone-hook/.git/hooks/pre-push"
+  chmod +x "$TMPD/awclone-hook/.git/hooks/pre-push"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-hook")"; rc=$?
+  chk "AC-16 exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+  chk_has "AC-16 FAILED quotes the hook" "$out" "FAILED archive worktree $(aw_P hook held): refusing: attribution check failed"
+  chk "AC-16 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+  aw_no_ref "AC-16 nothing on origin" hook "refs/archive/feat-held-${AW_DATE}"
+  chk_has "AC-16 the rest of apply still ran" "$out" "-- pull:"
+fi
+
+if aw_want archive_wt_readback_mismatch; then
+  echo "--- AC-16b origin holding another commit after the push keeps the worktree"
+  build_aw_repo rb; wt="$(aw_wt rb held feat/held)"; aw_age "$wt"
+  s="$(git -C "$TMPD/awbare-rb" rev-parse main)"
+  mkdir -p "$TMPD/awbare-rb/hooks"
+  printf '#!/bin/sh\ngit update-ref refs/archive/feat-held-%s %s\n' "$AW_DATE" "$s" > "$TMPD/awbare-rb/hooks/post-receive"
+  chmod +x "$TMPD/awbare-rb/hooks/post-receive"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-rb")"; rc=$?
+  chk "AC-16b exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+  chk_has "AC-16b FAILED names both commits" "$out" \
+    "FAILED archive worktree $(aw_P rb held): origin refs/archive/feat-held-${AW_DATE} holds ${s:0:7}, not the archive tip"
+  chk "AC-16b the worktree stays" "$([ -d "$wt" ]; echo $?)"
+  chk "AC-16b the branch stays" "$(git -C "$TMPD/awclone-rb" show-ref --verify --quiet refs/heads/feat/held; echo $?)"
+fi
+
+# ---- G4a: ignored and secret paths, synced .claude copies
+if aw_want archive_wt_ignored_blocks; then
+  echo "--- AC-12 an ignored .env blocks the removal"
+  build_aw_repo ign; wt="$(aw_wt ign held feat/held)"; echo "K=1" > "$wt/.env"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-ign")"
+  chk_has "AC-12 SKIP names .env" "$out" "SKIP $(aw_P ign held): 1 ignored paths would be lost, first .env (never pushed, never deleted)"
+  chk "AC-12 .env stays on disk" "$([ -f "$wt/.env" ]; echo $?)"
+  aw_no_ref "AC-12 nothing pushed" ign "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_regenerable_ok; then
+  echo "--- AC-13 an ignored node_modules alone is regenerable"
+  build_aw_repo regen; wt="$(aw_wt regen held feat/held)"
+  mkdir -p "$wt/node_modules/x"; echo m > "$wt/node_modules/x/m.js"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-regen")"
+  chk_has "AC-13 archived" "$out" "archived worktree $(aw_P regen held) -> refs/archive/feat-held-${AW_DATE}"
+  chk "AC-13 the worktree is gone" "$([ ! -e "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_secret_untracked; then
+  echo "--- AC-14 an untracked .env.local is never pushed"
+  build_aw_repo sec; wt="$(aw_wt sec held feat/held)"; echo "K=1" > "$wt/.env.local"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-sec")"
+  chk_has "AC-14 SKIP names the file" "$out" "SKIP $(aw_P sec held): uncommitted .env.local looks like a secret (never pushed)"
+  aw_no_ref "AC-14 nothing pushed" sec "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_secret_id_rsa; then
+  echo "--- AC-32 an untracked private key is never pushed; every pattern flags a sample"
+  build_aw_repo key; wt="$(aw_wt key held feat/held)"; echo k > "$wt/id_rsa"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-key")"
+  chk_has "AC-32 SKIP names the key" "$out" "SKIP $(aw_P key held): uncommitted id_rsa looks like a secret (never pushed)"
+  aw_no_ref "AC-32 nothing pushed" key "refs/archive/feat-held-${AW_DATE}"
+  # One sample per pattern, run from a cwd holding a.pem: an unquoted glob would expand there.
+  mkdir -p "$TMPD/aw-globcwd"; : > "$TMPD/aw-globcwd/a.pem"
+  miss="$(cd "$TMPD/aw-globcwd" && bash -c 'source "$1/lib/wrap/wrap-common.sh"
+    for s in .env .env.prod app.env b.pem tls.key auth.p8 c.p12 c.pfx putty.ppk k.jks app.keystore v.kdbx k.asc k.gpg vpn.ovpn prod.tfvars s.tfstate my_secret.txt aws_credentials api_token.txt db_password pg_passwd id_rsa id_rsa.pub id_ed25519 id_ecdsa id_dsa .npmrc .netrc .pgpass .pypirc .htpasswd .s3cfg .boto .dockercfg .dev.vars .envrc auth.json kubeconfig service-account-prod.json x/.ssh/config x/.aws/config secrets/plain.txt; do
+      _secret_shaped "$s" || printf "MISS %s\n" "$s"
+    done
+    for s in README.md src/main.go keyboard.ts docs/a.txt; do _secret_shaped "$s" && printf "FALSE %s\n" "$s"; done; :' _ "$KIT_DIR")"
+  chk "AC-32 every pattern flags its sample, plain names pass (got: ${miss:-none})" "$([ -z "$miss" ]; echo $?)"
+fi
+
+if aw_want archive_wt_claude_synced; then
+  echo "--- AC-37 a .claude/ copy identical to the main checkout is regenerable; a differing one blocks"
+  build_aw_repo syn; mkdir -p "$TMPD/awclone-syn/.claude/rules"; echo rule > "$TMPD/awclone-syn/.claude/rules/x.md"
+  wt="$(aw_wt syn same feat/same)"; mkdir -p "$wt/.claude/rules"; echo rule > "$wt/.claude/rules/x.md"; aw_age "$wt"
+  wt2="$(aw_wt syn diff feat/diff)"; mkdir -p "$wt2/.claude/rules"; echo edited > "$wt2/.claude/rules/x.md"; aw_age "$wt2"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-syn")"
+  chk_has "AC-37a the identical copy archives" "$out" "archived worktree $(aw_P syn same) -> refs/archive/feat-same-${AW_DATE}"
+  chk_has "AC-37b the differing copy blocks" "$out" "SKIP $(aw_P syn diff): 1 ignored paths would be lost, first .claude/rules"
+  chk "AC-37b the differing file stays" "$(grep -qx edited "$wt2/.claude/rules/x.md"; echo $?)"
+  aw_no_ref "AC-37b nothing pushed for it" syn "refs/archive/feat-diff-${AW_DATE}"
+  build_aw_repo syn2; mkdir -p "$TMPD/awclone-syn2/.claude/rules"; echo rule > "$TMPD/awclone-syn2/.claude/rules/x.md"
+  wt3="$(aw_wt syn2 extra feat/extra)"; mkdir -p "$wt3/.claude/rules"
+  echo rule > "$wt3/.claude/rules/x.md"; echo mine > "$wt3/.claude/rules/y.md"; aw_age "$wt3"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-syn2")"
+  chk_has "AC-37c a file with no twin in the main checkout blocks" "$out" "SKIP $(aw_P syn2 extra): 1 ignored paths would be lost, first .claude/rules"
+  chk "AC-37c the extra file stays" "$([ -f "$wt3/.claude/rules/y.md" ]; echo $?)"
+fi
+
+# ---- G4c: embedded repositories and the staged secret
+if aw_want archive_wt_embedded_repo; then
+  echo "--- AC-30 an untracked nested clone blocks, dry run and apply"
+  build_aw_repo emb; wt="$(aw_wt emb held feat/held)"; git clone -q "$TMPD/awbare-emb" "$wt/nested"; aw_age "$wt"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-emb")"
+  chk_has "AC-30 dry run skips the embedded repo" "$out" "SKIP $(aw_P emb held): holds an embedded git repository (nested)"
+  chk_no "AC-30 dry run prints no WOULD" "$out" "WOULD archive worktree"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-emb")"
+  chk_has "AC-30 apply skips the embedded repo" "$out" "SKIP $(aw_P emb held): holds an embedded git repository (nested)"
+  chk "AC-30 nested/.git stays" "$([ -d "$wt/nested/.git" ]; echo $?)"
+  aw_no_ref "AC-30 nothing pushed" emb "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_embedded_repo_deep; then
+  echo "--- AC-30b a nested clone below an untracked directory blocks"
+  build_aw_repo deep; wt="$(aw_wt deep held feat/held)"
+  mkdir -p "$wt/outer"; echo f > "$wt/outer/f.txt"; git clone -q "$TMPD/awbare-deep" "$wt/outer/inner"; aw_age "$wt"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-deep")"
+  chk_has "AC-30b dry run names outer/inner" "$out" "SKIP $(aw_P deep held): holds an embedded git repository (outer/inner)"
+  chk_no "AC-30b dry run prints no WOULD" "$out" "WOULD archive worktree"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-deep")"
+  chk_has "AC-30b apply names outer/inner" "$out" "holds an embedded git repository (outer/inner)"
+  chk "AC-30b outer/inner/.git stays" "$([ -d "$wt/outer/inner/.git" ]; echo $?)"
+  aw_no_ref "AC-30b nothing pushed" deep "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_secret_staged; then
+  echo "--- AC-31 a staged-added .env, ignored on disk, is never pushed"
+  build_aw_repo stg; wt="$(aw_wt stg held feat/held)"; echo "K=1" > "$wt/.env"; git -C "$wt" add -f .env; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-stg")"
+  chk_has "AC-31 SKIP names .env" "$out" "SKIP $(aw_P stg held): uncommitted .env looks like a secret (never pushed)"
+  aw_no_ref "AC-31 nothing pushed" stg "refs/archive/feat-held-${AW_DATE}"
+fi
+
+# ---- G4b: merge proof, nothing unique, protected, submodule, prunable
+if aw_want archive_wt_merged_left; then
+  echo "--- AC-17 a clean worktree whose content landed as a squash is left for --worktrees"
+  build_aw_repo sq; wt="$(aw_wt sq sq feat/sq)"
+  echo two > "$wt/two.txt"; git -C "$wt" add two.txt; aw_git -C "$wt" commit -q -m "feat: two"
+  git -C "$TMPD/awclone-sq" merge -q --squash feat/sq >/dev/null; aw_git -C "$TMPD/awclone-sq" commit -q -m "feat: squash"
+  git -C "$TMPD/awclone-sq" push -q origin main; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-sq")"
+  chk_has "AC-17 left for --worktrees" "$out" \
+    "SKIP $(aw_P sq sq): feat/sq proven merged (content already on origin/main), left for --worktrees"
+  aw_no_ref "AC-17 nothing pushed" sq "refs/archive/feat-sq-${AW_DATE}"
+fi
+
+if aw_want archive_wt_nothing_unique; then
+  echo "--- AC-18 a clean detached worktree at origin/main is left alone"
+  build_aw_repo nu; wt="$(aw_wt nu det - "")"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-nu")"
+  chk_has "AC-18 nothing unique" "$out" "$(aw_P nu det): nothing unique, left alone"
+  chk "AC-18 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_protected; then
+  echo "--- AC-23 a worktree on a protected branch name is never a candidate"
+  build_aw_repo prot; wt="$(aw_wt prot m master)"; aw_age "$wt"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-prot")"
+  chk_has "AC-23 protected name skips" "$out" "SKIP $(aw_P prot m): master is the default or a protected branch name"
+  chk_no "AC-23 no WOULD line" "$out" "WOULD archive worktree"
+fi
+
+if aw_want archive_wt_submodule; then
+  echo "--- AC-24 an initialized submodule blocks"
+  build_aw_repo subm; wt="$(aw_wt subm held feat/held)"
+  git -C "$wt" -c protocol.file.allow=always submodule add -q "$TMPD/awbare-subm" sub >/dev/null 2>&1
+  aw_git -C "$wt" commit -q -m "chore: sub"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-subm")"
+  chk_has "AC-24 submodule skips" "$out" "SKIP $(aw_P subm held): holds an initialized submodule (sub)"
+  aw_no_ref "AC-24 nothing pushed" subm "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_prunable; then
+  echo "--- AC-25 a prunable record skips by name"
+  build_aw_repo prn; wt="$(aw_wt prn held feat/held)"; aw_age "$wt"; mv "$wt" "$TMPD/aw-prn-moved"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-prn")"
+  chk_has "AC-25 prunable skips" "$out" "SKIP $(aw_P prn held): prunable ("
+fi
+
+# ---- G4d: sequencer, unmerged or unborn, invoking worktree
+if aw_want archive_wt_sequencer; then
+  echo "--- AC-29 a worktree stopped mid-rebase skips"
+  build_aw_repo seq; wt="$(aw_wt seq held feat/held)"
+  echo two > "$wt/two.txt"; git -C "$wt" add two.txt; aw_git -C "$wt" commit -q -m "feat: two"
+  GIT_SEQUENCE_EDITOR='sed -i.bak 1s/^pick/edit/' aw_git -C "$wt" -c core.editor=true rebase -q -i HEAD~1 >/dev/null 2>&1
+  aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-seq")"
+  chk_has "AC-29 in progress skips" "$out" "SKIP $(aw_P seq held): a merge, rebase, cherry-pick, revert or bisect is in progress"
+  aw_no_ref "AC-29 nothing pushed" seq "refs/archive/held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_invoking_wt; then
+  echo "--- AC-33 wrap run from inside a candidate never archives it"
+  build_aw_repo inv; wt="$(aw_wt inv held feat/held)"; aw_age "$wt"
+  out="$(cd "$wt" && aw_run apply --apply --archive-worktrees "$TMPD/awclone-inv")"
+  chk_has "AC-33 skips the invoking worktree" "$out" "SKIP $(aw_P inv held): wrap runs from inside it"
+  aw_no_ref "AC-33 nothing pushed" inv "refs/archive/feat-held-${AW_DATE}"
+  chk "AC-33 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+fi
+
+if aw_want archive_wt_unmerged_unborn; then
+  echo "--- AC-35 an unmerged index and an unborn HEAD skip, exit 0"
+  build_aw_repo un; wt="$(aw_wt un uu feat/uu)"
+  echo one >> "$wt/a.txt"; git -C "$wt" stash -q; echo two >> "$wt/a.txt"; aw_git -C "$wt" commit -q -am "feat: two"
+  git -C "$wt" stash pop -q >/dev/null 2>&1; aw_age "$wt"
+  wt2="$TMPD/awclone-un/.claude/worktrees/orph"
+  git -C "$TMPD/awclone-un" worktree add -q --orphan -b feat/orph "$wt2" >/dev/null 2>&1
+  chk "AC-35 precondition: worktree add --orphan made the unborn worktree (git 2.42+)" "$([ -d "$wt2" ]; echo $?)"
+  echo x > "$wt2/x.txt" 2>/dev/null; aw_age "$wt2"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-un")"; rc=$?
+  chk "AC-35 exits 0" "$rc"
+  chk_has "AC-35 the unmerged index skips" "$out" "SKIP $(aw_P un uu): unmerged index or unborn HEAD (nothing to snapshot safely)"
+  chk_has "AC-35 the unborn HEAD skips" "$out" "SKIP $(aw_P un orph): unmerged index or unborn HEAD (nothing to snapshot safely)"
+  chk_no "AC-35 no snapshot failure" "$out" "snapshot failed"
+fi
+
+# ---- G5: flags, knob, busy-check availability
+if aw_want archive_wt_own_and_nopull; then
+  echo "--- AC-19 --own and --no-pull each skip the whole section"
+  build_aw_repo own; wt="$(aw_wt own held feat/held)"; aw_age "$wt"
+  out="$(aw_run apply --archive-worktrees --own "$TMPD/no-such-wt" "$TMPD/awclone-own")"
+  chk_has "AC-19 --own skips the section" "$out" "SKIP archive worktrees: --own scopes cleanup to the named worktrees"
+  chk_no "AC-19 --own previews nothing" "$out" "WOULD archive worktree"
+  out="$(aw_run apply --archive-worktrees --no-pull "$TMPD/awclone-own")"
+  chk_has "AC-19 --no-pull skips the section" "$out" "SKIP archive worktrees: --no-pull (a step 0 stop; other sessions' worktrees stay)"
+  chk_no "AC-19 --no-pull previews nothing" "$out" "WOULD archive worktree"
+fi
+
+if aw_want archive_wt_pull_only_refused; then
+  echo "--- AC-20 --pull-only refuses --archive-worktrees"
+  build_aw_repo po
+  out="$(aw_run apply --pull-only --archive-worktrees "$TMPD/awclone-po")"; rc=$?
+  chk "AC-20 exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+  chk_has "AC-20 names the flag" "$out" "--pull-only cannot combine with --archive-worktrees"
+fi
+
+if aw_want archive_wt_flag_off_no_section; then
+  echo "--- AC-21 the flag off prints no section"
+  build_aw_repo off; wt="$(aw_wt off held feat/held)"; aw_age "$wt"
+  out="$(aw_run apply "$TMPD/awclone-off")"
+  chk_no "AC-21 no archive worktrees section" "$out" "archive worktrees"
+fi
+
+if aw_want archive_wt_knob; then
+  echo "--- AC-22 the knob is root-only and validated"
+  build_aw_repo knob; wt="$(aw_wt knob held feat/held)"; aw_age "$wt"
+  mkdir -p "$TMPD/aw-knob-big" "$TMPD/aw-knob-bad"
+  printf '[wrap]\narchive_worktree_min_age_hours = 100000\n' > "$TMPD/aw-knob-big/kit.toml"
+  printf '[wrap]\narchive_worktree_min_age_hours = abc\n' > "$TMPD/aw-knob-bad/kit.toml"
+  printf '[wrap]\narchive_worktree_min_age_hours = 1\n' > "$TMPD/awclone-knob/.kit.toml"
+  out="$(cd "$TMPD/awclone-knob" && KIT_PROJECT_ROOT="$TMPD/awclone-knob" AW_ROOT="$TMPD/aw-knob-big" aw_run apply --apply --archive-worktrees "$TMPD/awclone-knob")"
+  chk_has "AC-22 a large root value keeps it fresh, the project value is ignored" "$out" "fresh, idle "
+  chk_has "AC-22 the line names the root value" "$out" "< 100000h"
+  aw_no_ref "AC-22 nothing pushed" knob "refs/archive/feat-held-${AW_DATE}"
+  out="$(AW_ROOT="$TMPD/aw-knob-bad" aw_run apply --archive-worktrees "$TMPD/awclone-knob")"; rc=$?
+  chk_has "AC-22 a bad value skips the section by name" "$out" \
+    "SKIP archive worktrees: wrap.archive_worktree_min_age_hours=abc is not a whole number >= 1"
+  chk "AC-22 a bad value exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
+  for v in 0 08 -1 1.5 1234567; do
+    printf '[wrap]\narchive_worktree_min_age_hours = %s\n' "$v" > "$TMPD/aw-knob-bad/kit.toml"
+    out="$(AW_ROOT="$TMPD/aw-knob-bad" aw_run apply --archive-worktrees "$TMPD/awclone-knob")"
+    chk_has "AC-22 the value $v is refused" "$out" "is not a whole number >= 1"
+  done
+fi
+
+if aw_want archive_wt_busy_unavailable; then
+  echo "--- AC-36 no busy check, no archive"
+  build_aw_repo nb; wt="$(aw_wt nb held feat/held)"; aw_age "$wt"
+  out="$(KIT_WRAP_SKIP_BUSY_CHECK=1 aw_run apply --apply --archive-worktrees "$TMPD/awclone-nb")"
+  chk_has "AC-36 KIT_WRAP_SKIP_BUSY_CHECK=1 skips the section" "$out" \
+    "SKIP archive worktrees: busy check unavailable (no lsof, or KIT_WRAP_SKIP_BUSY_CHECK=1)"
+  aw_no_ref "AC-36 nothing pushed with the check off" nb "refs/archive/feat-held-${AW_DATE}"
+  # A PATH whose every directory holding lsof is replaced by a shadow without it.
+  local dir np="" ent sh=0
+  local IFS_OLD="$IFS"; IFS=:
+  for dir in $PATH; do
+    if [ -x "$dir/lsof" ]; then
+      sh=$(( sh + 1 )); mkdir -p "$TMPD/aw-nolsof-$sh"
+      for ent in "$dir"/*; do
+        [ "${ent##*/}" = lsof ] || ln -s "$ent" "$TMPD/aw-nolsof-$sh/${ent##*/}" 2>/dev/null
+      done
+      np="${np:+$np:}$TMPD/aw-nolsof-$sh"
+    else
+      np="${np:+$np:}$dir"
+    fi
+  done
+  IFS="$IFS_OLD"
+  out="$(PATH="$np" aw_run apply --apply --archive-worktrees "$TMPD/awclone-nb")"
+  chk_has "AC-36 no lsof on PATH skips the section" "$out" "SKIP archive worktrees: busy check unavailable"
+  aw_no_ref "AC-36 nothing pushed without lsof" nb "refs/archive/feat-held-${AW_DATE}"
+fi
+
+
+# ---- build additions (review round): tree guards alone, snapshot shapes, parser, guards
+if aw_want archive_wt_tree_guards; then
+  echo "--- AC-38 the tree guards, called alone on built trees"
+  build_aw_repo tg; wt="$(aw_wt tg held feat/held)"
+  echo tok > "$wt/token.go"; echo s > "$wt/.env.sample"; git -C "$wt" add -f token.go .env.sample
+  aw_git -C "$wt" commit -q -m "chore: tracked"
+  s="$(git -C "$wt" rev-parse HEAD)"; t0="$(git -C "$wt" rev-parse "HEAD^{tree}")"
+  gd="$TMPD/aw-tg-idx"
+  t1="$(GIT_INDEX_FILE="$gd" bash -c 'git -C "$1" read-tree HEAD && git -C "$1" update-index --add --cacheinfo "160000,$2,sub" && git -C "$1" write-tree' _ "$wt" "$s")"; rm -f "$gd"
+  t2="$(GIT_INDEX_FILE="$gd" bash -c 'git -C "$1" read-tree HEAD && printf "K=1\n" > "$1/.env" && git -C "$1" update-index --add .env && git -C "$1" write-tree' _ "$wt")"; rm -f "$gd" "$wt/.env"
+  out="$(bash -c 'source "$1/lib/config/kit-config.sh"; source "$1/lib/wrap/wrap-common.sh"; source "$1/lib/wrap/wrap-apply.sh"
+    w="$2"; h="$3"
+    _wt_new_gitlink "$w" "$h" "$4" >/dev/null; echo "gitlink-new=$?"
+    _wt_new_gitlink "$w" "$h" "$5" >/dev/null; echo "gitlink-none=$?"
+    x=$(_wt_new_secret "$w" "$h" "$6"); echo "secret-added=$? $x"
+    x=$(_wt_new_secret "$w" "$h" "$5"); echo "secret-none=$? $x"
+    echo edited >> "$w/token.go"; echo edited >> "$w/.env.sample"
+    t=$(GIT_INDEX_FILE="$7" bash -c "git -C \"\$1\" read-tree HEAD && git -C \"\$1\" update-index token.go && git -C \"\$1\" write-tree" _ "$w"); rm -f "$7"
+    x=$(_wt_new_secret "$w" "$h" "$t"); echo "secret-modified-plain=$? $x"
+    t=$(GIT_INDEX_FILE="$7" bash -c "git -C \"\$1\" read-tree HEAD && git -C \"\$1\" update-index .env.sample && git -C \"\$1\" write-tree" _ "$w"); rm -f "$7"
+    x=$(_wt_new_secret "$w" "$h" "$t"); echo "secret-modified-strong=$? $x"' _ "$KIT_DIR" "$wt" "$s" "$t1" "$t0" "$t2" "$gd" 2>&1)"
+  chk_has "AC-38 a new gitlink is found" "$out" "gitlink-new=0"
+  chk_has "AC-38 HEAD's own tree has no new gitlink" "$out" "gitlink-none=1"
+  chk_has "AC-38 an added .env is found by name" "$out" "secret-added=0 .env"
+  chk_has "AC-38 HEAD's own tree adds no secret" "$out" "secret-none=1 "
+  chk_has "AC-38 an edited tracked token.go stays pushable" "$out" "secret-modified-plain=1 "
+  chk_has "AC-38 an edited tracked .env.sample is a secret" "$out" "secret-modified-strong=0 .env.sample"
+fi
+
+if aw_want archive_wt_snapshot_variants; then
+  echo "--- AC-39 unstaged-only and staged-only edits make one snapshot commit; a dirty detached worktree archives"
+  build_aw_repo var; wt="$(aw_wt var uns feat/uns)"; tip="$(git -C "$wt" rev-parse HEAD)"
+  echo mod >> "$wt/a.txt"; aw_age "$wt"
+  wt2="$(aw_wt var stg feat/stg)"; s="$(git -C "$wt2" rev-parse HEAD)"
+  echo mod >> "$wt2/a.txt"; git -C "$wt2" add a.txt; aw_age "$wt2"
+  wt3="$(aw_wt var dd -)"; t0="$(git -C "$wt3" rev-parse HEAD)"; echo n > "$wt3/n.txt"; aw_age "$wt3"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-var")"
+  chk "AC-39 unstaged-only: the tip's parent is HEAD" "$([ "$(git -C "$TMPD/awbare-var" rev-parse "refs/archive/feat-uns-${AW_DATE}~1")" = "$tip" ]; echo $?)"
+  chk "AC-39 staged-only: the tip's parent is HEAD" "$([ "$(git -C "$TMPD/awbare-var" rev-parse "refs/archive/feat-stg-${AW_DATE}~1")" = "$s" ]; echo $?)"
+  chk "AC-39 dirty detached: the basename names the ref and the tip holds the file" \
+    "$([ "$(git -C "$TMPD/awbare-var" show "refs/archive/dd-${AW_DATE}:n.txt")" = n ] && [ "$(git -C "$TMPD/awbare-var" rev-parse "refs/archive/dd-${AW_DATE}~1")" = "$t0" ]; echo $?)"
+fi
+
+if aw_want archive_wt_rename_parse; then
+  echo "--- AC-40 an intent-to-add rename is one record, not two"
+  build_aw_repo ren; wt="$(aw_wt ren held feat/held)"
+  mv "$wt/held.txt" "$wt/moved.txt"; git -C "$wt" add -N moved.txt; aw_age "$wt"
+  out="$(aw_run apply --archive-worktrees "$TMPD/awclone-ren")"
+  chk_has "AC-40 the rename counts once" "$out" "WOULD archive worktree $(aw_P ren held) [feat/held, 1 unique commits, 1 uncommitted paths"
+fi
+
+if aw_want archive_wt_skip_worktree; then
+  echo "--- AC-41 a skip-worktree entry hides an edit, so the worktree is kept"
+  build_aw_repo skw; wt="$(aw_wt skw held feat/held)"
+  git -C "$wt" update-index --skip-worktree a.txt; echo hidden >> "$wt/a.txt"; aw_age "$wt"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-skw")"
+  chk_has "AC-41 skip-worktree skips" "$out" "SKIP $(aw_P skw held): skip-worktree or assume-unchanged entries hide their edits"
+  chk "AC-41 the hidden edit stays" "$(grep -qx hidden "$wt/a.txt"; echo $?)"
+  aw_no_ref "AC-41 nothing pushed" skw "refs/archive/feat-held-${AW_DATE}"
+fi
+
+if aw_want archive_wt_secret_modified; then
+  echo "--- AC-42 an edited tracked .env.sample blocks; an edited token.go does not"
+  build_aw_repo smod; wt="$(aw_wt smod envs feat/envs .env.sample)"; echo pasted >> "$wt/.env.sample"; aw_age "$wt"
+  wt2="$(aw_wt smod tok feat/tok token.go)"; echo edit >> "$wt2/token.go"; aw_age "$wt2"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-smod")"
+  chk_has "AC-42 the edited .env.sample skips" "$out" "SKIP $(aw_P smod envs): uncommitted .env.sample looks like a secret (never pushed)"
+  aw_no_ref "AC-42 nothing pushed for it" smod "refs/archive/feat-envs-${AW_DATE}"
+  chk_has "AC-42 the edited token.go archives" "$out" "archived worktree $(aw_P smod tok) -> refs/archive/feat-tok-${AW_DATE}"
+fi
+
+if aw_want archive_wt_locked_during_push; then
+  echo "--- AC-43 a lock taken during the push keeps the worktree"
+  build_aw_repo lkp; wt="$(aw_wt lkp held feat/held)"; aw_age "$wt"
+  sleep 300 & pid=$!
+  mkdir -p "$TMPD/awclone-lkp/.git/hooks"
+  printf '#!/bin/sh\ngit -C "%s" worktree lock --reason "claude agent x (pid %s start y)" "%s"\n' "$TMPD/awclone-lkp" "$pid" "$wt" > "$TMPD/awclone-lkp/.git/hooks/pre-push"
+  chmod +x "$TMPD/awclone-lkp/.git/hooks/pre-push"
+  out="$(aw_run apply --apply --archive-worktrees "$TMPD/awclone-lkp")"
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  chk_has "AC-43 kept after a lock during the push" "$out" \
+    "kept $(aw_P lkp held): archived to refs/archive/feat-held-${AW_DATE}, but live pid ${pid} locked it during the push"
+  chk "AC-43 the worktree stays" "$([ -d "$wt" ]; echo $?)"
+fi
+
+# ---- TASK-H: usage and the command doc
+if aw_want archive_wt_usage_names_flag; then
+  echo "--- AC-26 --help documents the flag"
+  out="$("$WRAP" --help 2>&1)"
+  chk_has "AC-26 the usage line names the flag" "$out" "[--archive-worktrees]"
+  chk_has "AC-26 the header paragraph explains it" "$out" "apply --archive-worktrees (opt-in, never under --own or --no-pull)"
+fi
+
+if aw_want archive_wt_wrap_md_bullet; then
+  echo "--- AC-27 commands/wrap.md carries the bullet and the exception"
+  out="$(cat "$KIT_DIR/commands/wrap.md")"
+  chk_has "AC-27 step 5 bullet" "$out" "- \`--archive-worktrees\` is opt-in and never part of this step's default flow"
+  chk_has "AC-27 the never-remove exception" "$out" "The one exception is \`--archive-worktrees\`"
+fi
+if [ "$aw_cg" = __unset__ ]; then unset GIT_CONFIG_GLOBAL; else export GIT_CONFIG_GLOBAL="$aw_cg"; fi
+if [ "$aw_cn" = __unset__ ]; then unset GIT_CONFIG_NOSYSTEM; else export GIT_CONFIG_NOSYSTEM="$aw_cn"; fi
+}
+
+if [ "${APPLY_ONLY:-}" = archive-wt ]; then
+  archive_wt_section
+  echo
+  if [ "$FAIL" -gt 0 ]; then echo "test-wrap-apply: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
+  echo "test-wrap-apply: all $PASS passed"
+  exit 0
+fi
 
 # ------------------------------------------------- seed: the scan section's clones
 # clone-scan-main is this suite's dry-run repo: the monolith builds it in the scan
@@ -277,8 +894,13 @@ echo "=== apply --worktrees: a lock naming a live pid is skipped, a dead pid is 
 # A worktree the Agent tool just created for a still-running subagent is also locked and its
 # fresh branch can be a trivial ancestor of origin/main: the lock alone must not authorize
 # removal when the pid it names is still alive.
-git -C "$MTX" branch mtx-live-branch origin/merged-ancestor >/dev/null 2>&1
-git -C "$MTX" branch mtx-dead-branch origin/merged-ancestor >/dev/null 2>&1
+mtx_merged_branch() {
+  git -C "$TMPD/bare-rmain" branch -f "$1" refs/heads/merged-ancestor >/dev/null 2>&1
+  git -C "$MTX" fetch -q origin
+  git -C "$MTX" branch "$1" "origin/$1" >/dev/null 2>&1
+}
+mtx_merged_branch mtx-live-branch
+mtx_merged_branch mtx-dead-branch
 git -C "$MTX" worktree add "$TMPD/mtx-livepid" mtx-live-branch >/dev/null 2>&1
 git -C "$MTX" worktree lock "$TMPD/mtx-livepid" --reason "claude agent test (pid $$ started now)" >/dev/null 2>&1
 git -C "$MTX" worktree add "$TMPD/mtx-deadpid" mtx-dead-branch >/dev/null 2>&1
@@ -304,7 +926,7 @@ echo "=== apply --worktrees: a worktree a live process holds is skipped, then re
 # A subagent can report done while a browser, a blocked `cp -i` or a test loop still runs with
 # its cwd or an open file in the worktree. Removing the directory under it loses its writes.
 BUSY_SECS=120
-git -C "$MTX" branch mtx-busy-branch origin/merged-ancestor >/dev/null 2>&1
+mtx_merged_branch mtx-busy-branch
 git -C "$MTX" worktree add "$TMPD/mtx-busy" mtx-busy-branch >/dev/null 2>&1
 BUSY_FILE="$(git -C "$TMPD/mtx-busy" ls-files | head -1)"
 ( cd "$TMPD/mtx-busy" && exec sleep "$BUSY_SECS" ) & BUSY_CWD_PID=$!
@@ -339,14 +961,14 @@ chk "busy: after the holders exit, the branch is deleted" \
   "$(git -C "$MTX" show-ref --verify --quiet refs/heads/mtx-busy-branch && echo 1 || echo 0)"
 
 echo "--- busy: a wrap run from inside the worktree is its own holder, never busy"
-git -C "$MTX" branch mtx-self-branch origin/merged-ancestor >/dev/null 2>&1
+mtx_merged_branch mtx-self-branch
 git -C "$MTX" worktree add "$TMPD/mtx-self" mtx-self-branch >/dev/null 2>&1
 out="$(cd "$TMPD/mtx-self" && "$WRAP" apply --apply --own "$TMPD/mtx-self" "$MTX" 2>&1)"
 chk_no "own-cwd: the run's own cwd is not a busy holder" "$out" "busy, held by"
 chk "own-cwd: the worktree is removed" "$([ ! -e "$TMPD/mtx-self" ]; echo $?)"
 
 echo "--- busy: a pipeline reader standing in the worktree is the caller's own, never busy"
-git -C "$MTX" branch mtx-pipe-branch origin/merged-ancestor >/dev/null 2>&1
+mtx_merged_branch mtx-pipe-branch
 git -C "$MTX" worktree add "$TMPD/mtx-pipe" mtx-pipe-branch >/dev/null 2>&1
 out="$( { "$WRAP" apply --apply --own "$TMPD/mtx-pipe" "$MTX" 2>&1; echo "APPLY_RC=$?"; } | ( cd "$TMPD/mtx-pipe" && cat ) )"
 chk_has "pipe reader: apply exits 0" "$out" "APPLY_RC=0"
@@ -354,13 +976,26 @@ chk_no "pipe reader: the run's own pipeline is not a busy holder" "$out" "busy, 
 chk "pipe reader: the worktree is removed" "$([ ! -e "$TMPD/mtx-pipe" ]; echo $?)"
 
 echo "--- busy: without lsof, one NOTE and today's removal"
-git -C "$MTX" branch mtx-nolsof-branch origin/merged-ancestor >/dev/null 2>&1
+mtx_merged_branch mtx-nolsof-branch
 git -C "$MTX" worktree add "$TMPD/mtx-nolsof" mtx-nolsof-branch >/dev/null 2>&1
-NOLSOF_PATH=""; NOLSOF_OLDIFS="$IFS"; IFS=:
-for d in $PATH; do [ -x "$d/lsof" ] || NOLSOF_PATH="${NOLSOF_PATH:+$NOLSOF_PATH:}$d"; done
+# PATH without lsof. Dropping lsof's directory is not enough on a merged-usr Linux host, where
+# lsof sits in /usr/bin beside git and every other tool the run needs: the run would die on a
+# missing git, not on a missing lsof. So build one directory that links every executable the
+# real PATH offers except lsof, and put only that on PATH.
+NOLSOF_BIN="$TMPD/nolsof-bin"; mkdir -p "$NOLSOF_BIN"
+NOLSOF_OLDIFS="$IFS"; IFS=:
+for d in $PATH; do
+  [ -d "$d" ] || continue
+  for f in "$d"/*; do
+    b="${f##*/}"
+    [ "$b" = lsof ] && continue
+    [ -x "$f" ] && [ -f "$f" ] && [ ! -e "$NOLSOF_BIN/$b" ] && ln -s "$f" "$NOLSOF_BIN/$b"
+  done
+done
 IFS="$NOLSOF_OLDIFS"
+NOLSOF_PATH="$NOLSOF_BIN"
 if PATH="$NOLSOF_PATH" command -v lsof >/dev/null 2>&1; then
-  echo "  (skipped: lsof shares a directory with a needed tool)"
+  echo "  (skipped: lsof is still reachable)"
 else
   out="$(PATH="$NOLSOF_PATH" "$WRAP" apply --apply --worktrees "$MTX" 2>&1)"; rc=$?
   chk "no-lsof apply exits 0" "$rc"
@@ -535,11 +1170,23 @@ echo "=== apply --apply: an ancestor of origin/<default> goes whatever its upstr
 # main sits behind origin/main here, so both branches fail git's check while wrap's proof
 # (ancestor of origin/main) holds: one has no upstream, one tracks a ref that lacks its tip.
 build_union_repo noup; advance_union_repo noup
-NU="$TMPD/uclone-noup"
+NU="$TMPD/uclone-noup"; NUBARE="$TMPD/ubare-noup"
 git -C "$NU" fetch -q origin
-git -C "$NU" branch --no-track no-upstream origin/main
+# The branches must carry real merged work, not just point at origin/main: a never-used
+# branch off the default line is now kept as fresh. Feature refs push; main itself is
+# advanced inside the local bare origin, never pushed.
+git -C "$NU" checkout -q --no-track -b no-upstream origin/main
+echo merged > "$NU/no-upstream.txt"; git -C "$NU" add no-upstream.txt; git -C "$NU" commit -qm "feat: no-upstream"
+git -C "$NU" push -q origin no-upstream:no-upstream
+git -C "$NUBARE" update-ref refs/heads/main refs/heads/no-upstream
+git -C "$NU" fetch -q origin
 git -C "$NU" branch --no-track old-base main
-git -C "$NU" branch --no-track other-upstream origin/main
+git -C "$NU" checkout -q --no-track -b other-upstream origin/main
+echo merged > "$NU/other-upstream.txt"; git -C "$NU" add other-upstream.txt; git -C "$NU" commit -qm "feat: other-upstream"
+git -C "$NU" push -q origin other-upstream:other-upstream
+git -C "$NUBARE" update-ref refs/heads/main refs/heads/other-upstream
+git -C "$NU" fetch -q origin
+git -C "$NU" checkout -q main
 git -C "$NU" branch -q -u old-base other-upstream
 out="$("$WRAP" apply --apply "$NU" 2>&1)"; rc=$?
 chk "no upstream: apply exits 0" "$rc"
@@ -558,7 +1205,7 @@ echo "=== apply: the origin sweep deletes only merged branches at their exact ti
 # on. Each case builds a fresh pair, because --apply deletes on the bare.
 OS_URL="https://github.com/o/sweep.git"
 os_pr() { # os_pr <bare> <branch> <isCrossRepository> -- one merged-PR record at the branch tip
-  printf '{"headRefName":"%s","headRefOid":"%s","isCrossRepository":%s}' "$2" "$(git -C "$1" rev-parse "$2")" "$3"
+  printf '{"headRefName":"%s","headRefOid":"%s","baseRefName":"main","mergedAt":"2026-01-01T00:00:00Z","isCrossRepository":%s}' "$2" "$(git -C "$1" rev-parse "$2")" "$3"
 }
 build_os_repo() { # build_os_repo <name> -- bare origin plus a clone on main, gh stubs exported
   local name="$1" work="$TMPD/oswork-$1" bare="$TMPD/osbare-$1" clone="$TMPD/osclone-$1" b
@@ -613,25 +1260,58 @@ out="$(os_run apply --apply "$TMPD/osclone-app")"
 chk_has "origin second --apply finds nothing left" "$out" "no merged branches left on origin"
 
 
-echo "--- --own: the origin sweep still runs (it touches no local state)"
+os_wt() { # os_wt <name> <branch>... -- a clean worktree per branch, each with a squash-merged PR proof
+  local name="$1" clone="$TMPD/osclone-$1" b; shift
+  for b in "$@"; do
+    git -C "$clone" worktree add -q -b "$b" "$TMPD/oswt-$name-$b" "origin/$b" >/dev/null 2>&1
+    export "GH_STUB_MERGED_${b//[^A-Za-z0-9]/_}=[{\"headRefOid\":\"$(git -C "$clone" rev-parse "$b")\",\"baseRefName\":\"main\",\"mergedAt\":\"2026-01-01T00:00:00Z\"}]"
+  done
+}
+echo "--- --own: the origin sweep considers only the branches the named worktrees held"
 build_os_repo own
-out="$(os_run apply --apply --own "$TMPD/no-such-wt" "$TMPD/osclone-own")"; rc=$?
+os_wt own gone
+out="$(os_run apply --apply --own "$TMPD/oswt-own-gone" "$TMPD/osclone-own")"; rc=$?
 chk "origin --own exits 0" "$rc"
-chk_has "origin --own still reports the count" "$out" "deleted 3 of 3 merged branches on origin"
-chk "origin --own deleted gone" "$(os_has own gone && echo 1 || echo 0)"
+chk_has "origin --own prints the scope line" "$out" "-- origin branches (own scope: 1 named branches):"
+chk_has "origin --own counts only the named branch" "$out" "deleted 1 of 1 merged branches on origin"
+chk "origin --own deleted the named worktree's branch" "$(os_has own gone && echo 1 || echo 0)"
+chk "origin --own kept gone2, held by no named worktree" "$(os_has own gone2; echo $?)"
+chk "origin --own kept gone3, held by no named worktree" "$(os_has own gone3; echo $?)"
 chk "origin --own kept moved" "$(os_has own moved; echo $?)"
-echo "--- no-pull --own: the origin sweep still runs (it touches no local state)"
+echo "--- --own, dry run: names only the named branch"
+build_os_repo owndry
+os_wt owndry gone
+out="$(os_run apply --own "$TMPD/oswt-owndry-gone" "$TMPD/osclone-owndry")"
+chk_has "origin --own dry run counts one branch" "$out" "WOULD delete 1 merged branches on origin:"
+chk_no "origin --own dry run does not name gone2" "$out" "gone2"
+echo "--- --own naming no registered worktree: nothing on origin is a candidate"
+build_os_repo ownnone
+out="$(os_run apply --apply --own "$TMPD/no-such-wt" "$TMPD/osclone-ownnone")"; rc=$?
+chk "origin --own, no worktree exits 0" "$rc"
+chk_has "origin --own, no worktree prints a zero scope" "$out" "-- origin branches (own scope: 0 named branches):"
+chk "origin --own, no worktree kept gone" "$(os_has ownnone gone; echo $?)"
+echo "--- no --own: both merged branches go (the repo-wide sweep is unchanged)"
+build_os_repo ownall
+os_wt ownall gone
+out="$(os_run apply --apply --worktrees "$TMPD/osclone-ownall")"; rc=$?
+chk "origin repo-wide exits 0" "$rc"
+chk_has "origin repo-wide prints the plain header" "$out" "-- origin branches:"
+chk "origin repo-wide deleted the worktree's branch" "$(os_has ownall gone && echo 1 || echo 0)"
+chk "origin repo-wide also deleted gone2" "$(os_has ownall gone2 && echo 1 || echo 0)"
+echo "--- no-pull --own: the same scope"
 build_os_repo npo
-out="$(os_run apply --apply --no-pull --own "$TMPD/no-such-wt" "$TMPD/osclone-npo")"; rc=$?
+os_wt npo gone
+out="$(os_run apply --apply --no-pull --own "$TMPD/oswt-npo-gone" "$TMPD/osclone-npo")"; rc=$?
 chk "origin --no-pull --own exits 0" "$rc"
-chk_has "origin --no-pull --own still reports the count" "$out" "deleted 3 of 3 merged branches on origin"
+chk_has "origin --no-pull --own reports the one named branch" "$out" "deleted 1 of 1 merged branches on origin"
 chk "origin --no-pull --own deleted gone" "$(os_has npo gone && echo 1 || echo 0)"
-chk "origin --no-pull --own kept moved" "$(os_has npo moved; echo $?)"
+chk "origin --no-pull --own kept gone2" "$(os_has npo gone2; echo $?)"
 chk_has "origin --no-pull --own skips the pull by name" "$out" "SKIP pull: --no-pull"
 build_os_repo npn
 out="$(os_run apply --apply --no-pull "$TMPD/osclone-npn")"
 chk_has "origin --no-pull, no --own: the origin sweep still reports the count" "$out" "deleted 3 of 3 merged branches on origin"
 chk_has "origin --no-pull, no --own: the local branch sweep is skipped" "$out" "SKIP branch sweep: --no-pull needs --own"
+unset GH_STUB_MERGED_gone
 echo "--- a failed PR read skips the sweep and deletes nothing"
 build_os_repo nolist
 out="$(GH_STUB_MERGED_ALL_RC=1 os_run apply --apply "$TMPD/osclone-nolist")"; rc=$?
@@ -724,7 +1404,7 @@ build_au_repo() { # build_au_repo <name>
     git -C "$clone" branch "$b" "origin/$b" >/dev/null 2>&1
   done
 }
-au_has() { git -C "$TMPD/aubare-$1" show-ref --verify --quiet "refs/heads/$2"; }
+au_has() { git -C "$TMPD/aubare-$1" show-ref --verify --quiet "$2"; }
 au_local() { git -C "$TMPD/auclone-$1" show-ref --verify --quiet "refs/heads/$2"; }
 au_run() { KIT_CONFIG_ROOT="$KIT_DIR" "$WRAP" "$@" 2>&1; }
 
@@ -733,20 +1413,22 @@ build_au_repo dry
 out="$(au_run apply --archive-unmerged "$TMPD/auclone-dry")"; rc=$?
 chk "archive dry run exits 0" "$rc"
 chk_has "archive dry run previews unique-work" "$out" \
-  "WOULD archive unique-work -> origin archive/unique-work-${AU_DATE} (1 unique commits)"
+  "WOULD archive unique-work -> origin refs/archive/unique-work-${AU_DATE} (1 unique commits)"
 chk_has "archive dry run leaves the ancestor for the merged sweep" "$out" \
   "nothing-unique: nothing unique, left for the merged sweep"
 chk "archive dry run kept unique-work locally" "$(au_local dry unique-work; echo $?)"
 chk "archive dry run pushed no archive ref" \
-  "$(au_has dry "archive/unique-work-${AU_DATE}" && echo 1 || echo 0)"
+  "$(au_has dry "refs/archive/unique-work-${AU_DATE}" && echo 1 || echo 0)"
 
 echo "--- --apply: the branch lands on origin and disappears locally; the ancestor is untouched"
 build_au_repo app
 out="$(au_run apply --apply --archive-unmerged "$TMPD/auclone-app")"; rc=$?
 chk "archive apply exits 0" "$rc"
 chk_has "archive apply reports the landed ref" "$out" \
-  "archived unique-work -> archive/unique-work-${AU_DATE}"
-chk "archive apply pushed the ref to origin" "$(au_has app "archive/unique-work-${AU_DATE}"; echo $?)"
+  "archived unique-work -> refs/archive/unique-work-${AU_DATE}"
+chk "archive apply pushed the ref to origin" "$(au_has app "refs/archive/unique-work-${AU_DATE}"; echo $?)"
+chk "archive apply gained no refs/heads/archive/* branch on origin" \
+  "$([ -z "$(git -C "$TMPD/aubare-app" for-each-ref 'refs/heads/archive/*')" ]; echo $?)"
 chk "archive apply deleted the local branch" "$(au_local app unique-work && echo 1 || echo 0)"
 # nothing-unique is an ancestor of origin/main, so the EXISTING merged-branch sweep already
 # deletes it before archive-unmerged ever looks at it (spec: "already covered by existing
@@ -754,7 +1436,7 @@ chk "archive apply deleted the local branch" "$(au_local app unique-work && echo
 chk "archive apply left nothing-unique for the existing ancestor sweep, not archive-unmerged" \
   "$(au_local app nothing-unique && echo 1 || echo 0)"
 chk "archive apply never archived nothing-unique" \
-  "$(au_has app "archive/nothing-unique-${AU_DATE}" && echo 1 || echo 0)"
+  "$(au_has app "refs/archive/nothing-unique-${AU_DATE}" && echo 1 || echo 0)"
 
 echo "--- a worktree-held branch is skipped, never archived and never deleted"
 build_au_repo wt
@@ -763,7 +1445,7 @@ out="$(au_run apply --apply --archive-unmerged "$TMPD/auclone-wt")"; rc=$?
 chk_has "archive wt-held is skipped by name" "$out" "SKIP held-work: held by a worktree"
 chk "archive wt-held kept the branch locally" "$(au_local wt held-work; echo $?)"
 chk "archive wt-held pushed no archive ref for it" \
-  "$(au_has wt "archive/held-work-${AU_DATE}" && echo 1 || echo 0)"
+  "$(au_has wt "refs/archive/held-work-${AU_DATE}" && echo 1 || echo 0)"
 
 echo "--- a push a pre-push hook refuses is FAILED, exit 2, the branch stays local"
 build_au_repo hook
@@ -780,16 +1462,16 @@ chk_has "archive hook refusal is FAILED with the hook's own line" "$out" \
   "FAILED archive unique-work: refusing: attribution check failed"
 chk "archive hook refusal kept the branch locally" "$(au_local hook unique-work; echo $?)"
 chk "archive hook refusal pushed no archive ref" \
-  "$(au_has hook "archive/unique-work-${AU_DATE}" && echo 1 || echo 0)"
+  "$(au_has hook "refs/archive/unique-work-${AU_DATE}" && echo 1 || echo 0)"
 chk_has "archive hook refusal still ran the rest of apply" "$out" "-- pull:"
 
 echo "--- an existing archive ref refuses the push without force, without deleting the branch"
 build_au_repo dupe
-git -C "$TMPD/auclone-dupe" push -q origin "unique-work:refs/heads/archive/unique-work-${AU_DATE}"
+git -C "$TMPD/auclone-dupe" push -q origin "unique-work:refs/archive/unique-work-${AU_DATE}"
 out="$(au_run apply --apply --archive-unmerged "$TMPD/auclone-dupe")"; rc=$?
 chk "archive dupe-ref exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "archive dupe-ref is FAILED naming the existing ref" "$out" \
-  "FAILED archive unique-work: origin archive/unique-work-${AU_DATE} already exists"
+  "FAILED archive unique-work: origin refs/archive/unique-work-${AU_DATE} already exists"
 chk "archive dupe-ref kept the branch locally" "$(au_local dupe unique-work; echo $?)"
 
 echo "--- never under --own: the whole sweep is scoped away, not just narrowed"
@@ -982,7 +1664,7 @@ echo "--- absorbed: no free descriptor never reads as absorbed"
 # Round 4: with a <(...) operand, a process that could not make a pipe lost the operand
 # entirely, grep read stdin, found nothing, and exited 1: absorbed. The comparison is pure
 # bash now. Source the real helper and starve it of descriptors, for both bash versions.
-ABS_FN="$(sed -n '/^_absorbed() {/,/^}/p' "$KIT_DIR/lib/wrap/wrap.sh")"
+ABS_FN="$(sed -n '/^_absorbed() {/,/^}/p' "$KIT_DIR/lib/gate/branch-merged.sh")"
 # The limit where git still runs but a pipe cannot be made differs per bash version, so sweep
 # it: every limit must fail closed.
 for sh in /bin/bash bash; do
@@ -1130,10 +1812,10 @@ git -C "$TMPD/pa-wt" add -A; git -C "$TMPD/pa-wt" commit -qm "agent: other work"
 git -C "$PA" tag agent2 agent
 PA_TIP="$(git -C "$PA" rev-parse refs/heads/agent2)"
 PA_TAG="$(git -C "$PA" rev-parse refs/tags/agent2)"
-PA_REF="refs/heads/archive/agent2-$(date +%Y%m%d)"
+PA_REF="refs/archive/agent2-$(date +%Y%m%d)"
 git -C "$PA" config branch.agent2.remote origin; git -C "$PA" config branch.agent2.merge refs/heads/agent2
 out="$(KIT_CONFIG_ROOT="$KIT_DIR" GH_STUB_UNAUTH=1 "$WRAP" apply --apply --archive-unmerged "$PA" 2>&1)"
-chk_has "pinned archive: reports the archive" "$out" "archived agent2 -> ${PA_REF#refs/heads/}"
+chk_has "pinned archive: reports the archive" "$out" "archived agent2 -> ${PA_REF}"
 chk "pinned archive: origin holds the branch's own tip" \
   "$([ "$(git -C "$TMPD/pa-bare" rev-parse -q --verify "$PA_REF")" = "$PA_TIP" ]; echo $?)"
 chk "pinned archive: origin never holds the tag's commit" \
@@ -1170,13 +1852,13 @@ git -C "$RK" worktree add -q "$TMPD/rk-wt2" agent2 >/dev/null 2>&1
 exit 0
 HOOK
 chmod +x "$RK/.git/hooks/pre-push"
-RK_REF="archive/agent2-$(date +%Y%m%d)"
+RK_REF="refs/archive/agent2-$(date +%Y%m%d)"
 out="$(KIT_CONFIG_ROOT="$KIT_DIR" GH_STUB_UNAUTH=1 "$WRAP" apply --apply --archive-unmerged "$RK" 2>&1)"
 chk_has "pinned recheck: reports the branch kept" "$out" \
   "kept agent2: archived to ${RK_REF}, but it was checked out during the push"
 chk "pinned recheck: agent2 survives" "$(git -C "$RK" show-ref --verify --quiet refs/heads/agent2; echo $?)"
 chk "pinned recheck: the archive ref landed" \
-  "$(git -C "$TMPD/rk-bare" show-ref --verify --quiet "refs/heads/${RK_REF}"; echo $?)"
+  "$(git -C "$TMPD/rk-bare" show-ref --verify --quiet "${RK_REF}"; echo $?)"
 
 echo "--- pinned refs: archive-unmerged leases the delete to the tip it read"
 # The pre-push hook moves agent2 after wrap read its tip: origin holds the old tip, the local
@@ -1196,7 +1878,7 @@ chmod +x "$LM/.git/hooks/pre-push"
 out="$(KIT_CONFIG_ROOT="$KIT_DIR" GH_STUB_UNAUTH=1 "$WRAP" apply --apply --archive-unmerged "$LM" 2>&1)"; rc=$?
 chk "pinned lease: a moved branch exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "pinned lease: the refused delete is FAILED" "$out" \
-  "FAILED archive agent2: pushed to archive/agent2-$(date +%Y%m%d) but the local branch delete refused"
+  "FAILED archive agent2: pushed to refs/archive/agent2-$(date +%Y%m%d) but the local branch delete refused"
 chk "pinned lease: agent2 survives with its new work" \
   "$([ "$(git -C "$LM" rev-parse -q --verify refs/heads/agent2)" = "$LM_NEW" ]; echo $?)"
 
@@ -1207,14 +1889,14 @@ mkdir -p "$TMPD/rm-bare/hooks"
 cat > "$TMPD/rm-bare/hooks/post-receive" <<'HOOK'
 #!/bin/sh
 while read -r old new ref; do
-  case "$ref" in refs/heads/archive/*) git update-ref "$ref" refs/heads/main ;; esac
+  case "$ref" in refs/archive/*) git update-ref "$ref" refs/heads/main ;; esac
 done
 HOOK
 chmod +x "$TMPD/rm-bare/hooks/post-receive"
 out="$(KIT_CONFIG_ROOT="$KIT_DIR" GH_STUB_UNAUTH=1 "$WRAP" apply --apply --archive-unmerged "$RM" 2>&1)"; rc=$?
 chk "pinned remote lease: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "pinned remote lease: FAILED names the mismatch" "$out" \
-  "FAILED archive agent2: origin archive/agent2-$(date +%Y%m%d) holds"
+  "FAILED archive agent2: origin refs/archive/agent2-$(date +%Y%m%d) holds"
 chk "pinned remote lease: agent2 survives" "$(git -C "$RM" show-ref --verify --quiet refs/heads/agent2; echo $?)"
 
 echo "--- pinned refs: injected GIT_CONFIG_COUNT config reaches wrap's git calls"
@@ -1222,6 +1904,9 @@ echo "--- pinned refs: injected GIT_CONFIG_COUNT config reaches wrap's git calls
 # origin's URL resolves only through that mapping, and agent2 is proven merged only once the
 # fetch through it succeeds.
 IC="$(pin_fixture ic)"
+git -C "$TMPD/ic-bare" branch -f agent2 refs/heads/agent
+git -C "$IC" fetch -q origin
+git -C "$IC" branch -q -D agent2 && git -C "$IC" branch -q agent2 origin/agent2
 git -C "$TMPD/ic-work" merge -q --ff-only agent; git -C "$TMPD/ic-work" push -q "$TMPD/ic-bare" main
 git -C "$IC" remote set-url origin "fake://ic/remote"
 out="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$TMPD/ic-bare.insteadOf" GIT_CONFIG_VALUE_0="fake://ic/remote" \
@@ -1230,6 +1915,9 @@ chk_no "pinned config: the fetch through the mapping succeeds" "$out" "fetch fai
 chk_has "pinned config: agent2 is proven merged after that fetch" "$out" "delete agent2 (ancestor of origin/main)"
 chk "pinned config: agent2 is gone" \
   "$(git -C "$IC" show-ref --verify --quiet refs/heads/agent2 && echo 1 || echo 0)"
+
+
+archive_wt_section
 
 
 echo

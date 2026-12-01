@@ -18,8 +18,7 @@ migrated into dwarves-kit from `ops-toolkit/tools/ledger-observatory/` (goal 05K
 2026-07-05), because it reads gate-ledger telemetry (`kit_gates`, `kit_runs`) that lives in
 this repo. Two adapter-default families changed shape in that move (kit-internal sources
 default to this repo's own root; ops-toolkit-specific sources require an explicit env var) --
-see "Source roots" below. Historical mega-goals `docs/megagoals/ledger-observatory/` and
-`docs/megagoals/harness-observatory/` moved alongside it.
+see "Source roots" below.
 
 **DuckDB is a read-only LENS, never a second source of truth.** The FILES stay canonical;
 the lens is materialized IN MEMORY per invocation (`:memory:`) and never touches disk, so
@@ -38,7 +37,7 @@ that writes only the gitignored cc-backlog *staging* buffer, never a board, neve
 | 03 | render skill: terminal + web Artifact, single data path | shipped, merged 7f8f7e2c |
 | 04 | feedback loop: `stats anomalies` + propose-not-autofile | shipped, merged a0806ff3 |
 | 05 | docs finalized to reflect the wired state above | shipped |
-| 06-11 | 6 more lenses on the same SG-02 read path (`kit-gates`/`gate-yield`, `defect-correlation`, `deviation-rate`, `anomalies-advisor`, `sessions-digest`/`digest`, `memory-sweep`) | shipped (see `docs/megagoals/harness-observatory/`; not yet folded into this README's CLI walkthrough below -- a pre-existing doc gap, not introduced by the move) |
+| 06-11 | 6 more lenses on the same SG-02 read path (`kit-gates`/`gate-yield`, `defect-correlation`, `deviation-rate`, `anomalies-advisor`, `sessions-digest`/`digest`, `memory-sweep`) | shipped (not yet folded into this README's CLI walkthrough below -- a pre-existing doc gap, not introduced by the move) |
 | 05K | moved into dwarves-kit verbatim + adapter-default split + `stats mega-durations` (per-rid wall time) | shipped, this PR |
 
 ### The `stats` CLI
@@ -137,14 +136,14 @@ trigger set + surface-selection rule (quick look -> terminal; share/review -> Ar
 ### The feedback loop: `stats anomalies`
 
 Detects 3 anomaly classes over the SAME SG-02 lens (one data path, no re-query of a raw
-ledger): unpaid understanding-debt (`SUM(kit_runs.gates_ovr)` over a threshold), a
+ledger): waived gates (`SUM(kit_runs.gates_ovr)` over a threshold; not understanding debt, which is the `| DEBT |` ledger lines), a
 token-cost spike (latest `tide_tier_b_calls.cost_usd` vs. the rolling median of the prior
 window), and a gate/proof misfire rate (`lane_misroute`/`type_misroute` over a threshold,
 with a minimum-sample floor so a 1-of-1 run can never read as "100% misfiring").
 
 ```bash
 uv run stats anomalies                              # report only, writes nothing
-uv run stats anomalies --threshold debt_max=10       # tune a threshold (KEY=VALUE, repeatable)
+uv run stats anomalies --threshold waived_gates_max=10       # tune a threshold (KEY=VALUE, repeatable)
 uv run stats anomalies --propose                     # STAGE a row per fired anomaly
 ```
 
@@ -191,16 +190,15 @@ suites listed below; these four are not, and the docs should not pretend otherwi
 1. **The kit-run table schema is defined twice, hand-synced.** `adapters.KIT_COLUMNS` (the
    15-field order `read_kit()` parses into) and `materialize._KIT_DDL` (the DuckDB column
    types) list the same 15 fields independently. Nothing asserts they stay in lockstep; a
-   column added to one and not the other silently drifts. (`NOTES.md` proposes a
-   single-source-of-truth fix, not built here.)
+   column added to one and not the other silently drifts.
 2. **The kit-side read couples to lane-telemetry's private `_rows()` helper.** This is the
    mandated reuse (do not re-implement the pipe-log parser), but it means a field-count
    change in lane-telemetry's TSV output truncate-pads with empty strings
    (`adapters.read_kit`) rather than failing loud. A silent schema drift upstream shows up
    here as blank columns, not an error.
 3. **Anomaly `home` attribution is a static per-detector guess** (`"dwarves-kit"` for
-   debt/misfire, `"ops-toolkit"` for cost-spike), not derived from the actual data; the
-   operator re-homes on promote. Debt and misfire sums are GLOBAL across every repo in
+   waived_gates/misfire, `"ops-toolkit"` for cost-spike), not derived from the actual data; the
+   operator re-homes on promote. Waived-gates and misfire sums are GLOBAL across every repo in
    `kit_runs`, not per-repo, while the proposal itself stages into wherever
    `CC_BACKLOG_STAGING`/`OPS_TOOLKIT` points (an explicit, ops-toolkit-specific opt-in
    post-05K) regardless of which repo the signal came from, a real attribution seam. And
@@ -211,7 +209,7 @@ suites listed below; these four are not, and the docs should not pretend otherwi
 4. **A missing source is skipped silently.** `stats tables`/`rebuild` report a 0-row table
    for an absent source (e.g. no tide `state.sqlite` on this host) exactly the same way they
    report a genuinely-empty-but-present source. There is no `ledger doctor`-style
-   "checked, not found" vs. "checked, 0 rows" signal today (see `NOTES.md`).
+   "checked, not found" vs. "checked, 0 rows" signal today.
 
 ### What's here
 
@@ -222,7 +220,7 @@ suites listed below; these four are not, and the docs should not pretend otherwi
 | `src/stats/anomalies.py` | the SG-04 detectors + the propose-not-autofile stager |
 | `../../skills/stats/SKILL.md` | the render skill source (repo-root skills/, relocated per ADR-0034 decision 8; see Install above) |
 | `docs/ledger-event-schema.md` · `docs/adapter-contracts.md` | the SG-01 contract the views read against |
-| `docs/specs/SPEC-127-etl-cli.md` · `SPEC-128-render-skill.md` · `SPEC-129-feedback-loop.md` · `SPEC-130-docs-wiring.md` | the per-sub-goal specs |
+| `docs/specs/SPEC-126-ledger-event-schema.md` | the SG-01 schema contract spec |
 | `docs/proof-of-done.md` | the multi-feature proof index (schema, etl-cli, render-skill, feedback-loop) |
 | `tests/test-ledger-cli.sh` | the over-test: rebuild, show/query both formats, a cross-ledger JOIN, delete-and-rematerialize, cross-format correctness across all 4 shapes, the read-only NC |
 | `tests/test-schema-conform.sh` | the SG-01 schema conformance proof |

@@ -23,7 +23,7 @@ assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ]; then echo -e "  ${GREEN}PASS${
 has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
 TMPS=()
-_mk() { local d; d="$(mktemp -d)"; TMPS+=("$d"); printf '%s' "$d"; }
+_mk() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; TMPS+=("$d"); printf '%s' "$d"; }
 cleanup() { local d; for d in "${TMPS[@]:-}"; do [ -n "$d" ] && rm -rf "$d" 2>/dev/null; done; }
 trap cleanup EXIT
 
@@ -750,7 +750,7 @@ grep -q 'status marker' "$SKILL"; assert "SKILL.md states the mega-goal completi
 grep -q 'general-purpose subagent' "$SKILL"; assert "SKILL.md names the general-purpose fallback" $?
 grep -q 'repo-hygiene' "$KIT_DIR/agents/audit-scanner.md"; assert "audit-scanner names repo-hygiene as a dispatching instance" $?
 grep -q 'repo-hygiene' "$KIT_DIR/docs/patterns/audit-loop.md"; assert "the pattern doc lists repo-hygiene under Known instances" $?
-grep -q '| repo-hygiene |' "$KIT_DIR/README.md"; assert "README skills table carries a repo-hygiene row" $?
+grep -q "| repo-hygiene |" "$KIT_DIR/docs/reference/skills.md"; assert "skills reference table carries a repo-hygiene row" $?
 
 echo
 echo "$PASS/$TOTAL passed, $FAIL failed"

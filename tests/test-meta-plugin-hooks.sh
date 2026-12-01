@@ -24,7 +24,7 @@ TOOL_TOML_VERSION=$(grep -E '^version' "$KIT_DIR/tool.toml" | head -1 | sed -E '
 assert_eq "tool.toml version matches VERSION file (3-surface pin, SPEC-115)" "$VERSION_FILE" "$TOOL_TOML_VERSION"
 
 # `bin/learn` (#560, ADR-0036) is a "kept for ONE release" forwarder: it first ships in
-# 2.3.0 and is due for deletion starting 2.4.0 (backlog ID-839, docs/CHANGELOG.md
+# 2.3.0 and is due for deletion starting 2.4.0 (backlog ID-839, CHANGELOG.md
 # Deprecated entry). Neither promise was ever mechanically enforced -- the battery's own
 # finding -- so this trips red the moment VERSION reaches 2.4.0 while the file still
 # exists, instead of the removal silently missing its own release like `bin/skill-
@@ -52,7 +52,7 @@ echo "=== Invocation namespace guard (SPEC-029, SPEC-030) ==="
 # automatically. tests/ is NOT scanned: this file names /user: to describe the
 # guard. Enforces /user: ABSENCE only (DEC-005); bare-/cmd is not auto-checked.
 USER_NS_HITS=$(cd "$KIT_DIR" && { git ls-files '*.md' \
-      | grep -vE '^(docs/specs/|docs/retro/|docs/decisions/|docs/handoff/|docs/research/|docs/verification/|_meta/|CHANGELOG\.md|docs/CHANGELOG\.md)'; \
+      | grep -vE '^(docs/specs/|docs/retro/|docs/decisions/|docs/handoff/|docs/research/|docs/verification/|_meta/|CHANGELOG\.md)'; \
     git ls-files 'install.sh' 'hooks/*.sh'; } \
   | xargs grep -l '/user:' 2>/dev/null)
 if [ -n "$USER_NS_HITS" ]; then
@@ -130,7 +130,7 @@ assert_eq "every settings.json hook script exists in hooks/ (missing: ${MISSING_
 # (2) A real install into a throwaway HOME leaves every referenced path resolvable.
 # This is the direct regression guard: it fails on the buggy installer that never
 # materialized the scripts, and passes once install.sh links them into place.
-TMP_HOME=$(mktemp -d)
+TMP_HOME=$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX") || exit 1
 if HOME="$TMP_HOME" bash "$KIT_DIR/install.sh" >/dev/null 2>&1; then
   UNRESOLVED=$(grep -oE '\$HOME/\.claude/dwarves-kit/hooks/[A-Za-z0-9._-]+\.sh' "$TMP_HOME/.claude/settings.json" \
     | sort -u \
@@ -167,11 +167,11 @@ else
 fi
 rm -rf "$TMP_HOME"
 
-# (3) In-place layout (README Option 2: the kit is cloned to ~/.claude/dwarves-kit)
+# (3) In-place layout (docs/reference/install.md install options: the kit is cloned to ~/.claude/dwarves-kit)
 # must NOT clobber the real hook scripts. Regression: when KIT_DIR == the install
 # destination, the per-file link step rm'd each script and replaced it with a
 # self-referential broken symlink. Here the scripts must stay resolvable.
-INPLACE_HOME=$(mktemp -d)
+INPLACE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX") || exit 1
 mkdir -p "$INPLACE_HOME/.claude/dwarves-kit"
 cp -R "$KIT_DIR/hooks" "$KIT_DIR/commands" "$KIT_DIR/agents" "$KIT_DIR/skills" \
       "$KIT_DIR/settings.json" "$KIT_DIR/install.sh" "$INPLACE_HOME/.claude/dwarves-kit/" 2>/dev/null
@@ -196,6 +196,18 @@ assert_true "auto-index hook guards on git rev-parse (worktree-correct, not [ -d
 assert_true "auto-index hook registered as SessionStart in both registries" \
   "$(grep -q 'codebase-index.sh' "$KIT_DIR/settings.json" && grep -q 'codebase-index.sh' "$KIT_DIR/hooks/hooks.json" && echo 0 || echo 1)"
 
+echo "=== dead parts: intake-sweep wired at SessionStart, session-state-save gone ==="
+# backlog-stage --surface runs intake-sweep; it must be registered on SessionStart in both
+# registries, or the sweep has no trigger. The unread session-state writer must stay out of both.
+for REG in "$KIT_DIR/hooks/hooks.json" "$KIT_DIR/settings.json"; do
+  assert_true "$(basename "$REG"): backlog-stage --surface registered on SessionStart" \
+    "$(jq -e '[.hooks.SessionStart[].hooks[].command] | any(test("hooks/backlog-stage\\.sh\"? --surface$"))' "$REG" >/dev/null 2>&1 && echo 0 || echo 1)"
+  assert_true "$(basename "$REG"): session-state-save not registered" \
+    "$(grep -q 'session-state-save' "$REG" && echo 1 || echo 0)"
+done
+assert_true "hooks/session-state-save.sh is removed" \
+  "$([ ! -e "$KIT_DIR/hooks/session-state-save.sh" ] && echo 0 || echo 1)"
+
 # ============================================================
 echo ""
 echo "=== SPEC-083: session-start board wire (ID-033) ==="
@@ -219,7 +231,7 @@ assert_eq "MANUAL hook row carries the board token" 0 $RC
 echo ""
 echo "=== SPEC-084: hook fallback layer (ID-036) ==="
 # ============================================================
-ARCH84="$KIT_DIR/docs/architecture.md"
+ARCH84="$KIT_DIR/docs/reference/architecture.md"
 RC=0; grep -qF '## Hook fallback layer (closing the layering contract)' "$ARCH84" || RC=1
 assert_eq "the section exists" 0 $RC
 RC=0; grep -qF 'fallback for failure modes that survive prose instruction' "$ARCH84" || RC=1
@@ -256,7 +268,7 @@ echo "=== kit-health symlink check (check 12: broken-symlink detection) ==="
 # guard for the WORKFLOW.md-after-repo-move incident: a stale symlink under
 # the installed kit root went unnoticed until the gate ledger needed a manual
 # override.
-SYMLINK_FIXTURE=$(mktemp -d)
+SYMLINK_FIXTURE=$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX") || exit 1
 mkdir -p "$SYMLINK_FIXTURE/kit-root/docs" "$SYMLINK_FIXTURE/real-target"
 echo "real" > "$SYMLINK_FIXTURE/real-target/WORKFLOW.md"
 ln -s "$SYMLINK_FIXTURE/real-target/WORKFLOW.md" "$SYMLINK_FIXTURE/kit-root/AGENTS.md"          # good

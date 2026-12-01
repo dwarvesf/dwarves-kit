@@ -6,8 +6,8 @@
     "name": "Dwarves Foundation",
     "url": "https://dwarves.foundation"
   },
-  "homepage": "https://github.com/dwarvesf/dwarves-kit",
-  "repository": "https://github.com/dwarvesf/dwarves-kit",
+  "homepage": "https://github.com/consolelabs/devkit",
+  "repository": "https://github.com/consolelabs/devkit",
   "keywords": [
     "workflow",
     "spec-driven",
@@ -15,5 +15,6 @@
     "guardrails",
     "hooks"
   ],
-  "hooks": "./hooks/codex-hooks.json"
+  "hooks": "./hooks/codex-hooks.json",
+  "skills": "./skills/"
 }

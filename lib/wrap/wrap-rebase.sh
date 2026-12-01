@@ -7,10 +7,10 @@
 # the projection must match the tree being rebased. A repo without that generator (a consumer)
 # gets an ordinary refusal on the path.
 # ponytail: one hardcoded pair; a second generated file turns this into a [wrap] knob.
-_RB_GENERATED="docs/FEATURES.md"
+_RB_GENERATED="docs/reference/FEATURES.md"
 _RB_GENERATOR="lib/registry/feature-registry.sh"
 # The only path resolved by keeping both sides, and only when both sides purely added lines.
-_RB_CHANGELOG="docs/CHANGELOG.md"
+_RB_CHANGELOG="CHANGELOG.md"
 
 # _rb_git <wt> <args...> -- git in <wt> with the pins every rebase call carries: a recorded
 # rerere resolution or an operator's updateRefs default must never act inside the verb.
@@ -57,7 +57,7 @@ _rb_stages() {
 # twice), and no line was added by BOTH sides (the union would then carry it twice).
 _rb_changelog_merge() {
   local d rc=1
-  d="$(mktemp -d)" || return 1
+  d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
   # Process substitution, not a pipe: under pipefail diff's exit 1 would mask grep's answer.
   if _rb_stages "$1" "$2" "$d" \
      && ! grep -q '^<' < <(diff -a "$d/1" "$d/2"; diff -a "$d/1" "$d/3") \
@@ -97,29 +97,44 @@ _rb_has() {
 # (-z, so a non-ASCII or quoted path reaches `git add` as itself).
 _rb_changed() { git -C "$1" diff --name-only -z 2>/dev/null; }
 
+# _rb_append_file <path> -- 0 for a path resolved by keeping both sides when both purely
+# added lines: CHANGELOG.md and a proof-of-done file (`docs/proof-of-done.md`, or a tool's
+# own `<dir>/docs/proof-of-done.md`). Every parallel branch appends a row to the proof file,
+# and a consumer repo rarely declares it merge=union, so without this the first sibling
+# squash-merge leaves every other open PR conflicting. The purity test is `_rb_changelog_merge`.
+_rb_append_file() {
+  case "$1" in
+    "$_RB_CHANGELOG"|docs/proof-of-done.md|*/docs/proof-of-done.md) return 0 ;;
+  esac
+  return 1
+}
+
 # _rb_resolve <wt> <generator or empty> <unmerged path>... -- classify every unmerged path
 # first, write nothing while any path refuses: a regenerated file when a generator exists,
-# the CHANGELOG union only when both sides purely added lines, a union-declared path still
-# unmerged and anything else a refusal. On refusal it prints `conflict in <paths>` for the
-# caller's own refusal line. Otherwise the CHANGELOG union lands and the generator runs once
-# (a generator failure returns 3 after the CHANGELOG write; 1 on a refused path).
+# an append file (`_rb_append_file`) union only when both sides purely added lines, a
+# union-declared path still unmerged and anything else a refusal. On refusal it prints
+# `conflict in <paths>` for the caller's own refusal line. Otherwise the append-file unions
+# land and the generator runs once (a generator failure returns 3 after those writes; 1 on a
+# refused path).
 _rb_resolve() {
-  local wt="$1" gen="$2" p refused="" regen=0 cl_out=""; shift 2
+  local wt="$1" gen="$2" p refused="" regen=0 out i; shift 2
+  local -a app_p=() app_o=()
   for p in "$@"; do
     if [ "$p" = "$_RB_GENERATED" ] && [ -n "$gen" ]; then regen=1
-    elif [ "$p" = "$_RB_CHANGELOG" ] && cl_out="$(mktemp)" && _rb_changelog_merge "$wt" "$p" "$cl_out"; then :
+    elif _rb_append_file "$p" && out="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" && _rb_changelog_merge "$wt" "$p" "$out"; then
+      app_p+=("$p"); app_o+=("$out")
     elif _union_marked "$wt" "$p"; then refused="${refused}${refused:+, }${p} (merge=union, delete/rename conflict)"
     else refused="${refused}${refused:+, }${p}"
     fi
   done
   if [ -n "$refused" ]; then
-    [ -n "$cl_out" ] && rm -f "$cl_out"
+    [ "${#app_o[@]}" -gt 0 ] && rm -f "${app_o[@]}"
     printf 'conflict in %s\n' "$refused"
     return 1
   fi
-  if [ -n "$cl_out" ]; then
-    cat "$cl_out" > "$wt/$_RB_CHANGELOG"; rm -f "$cl_out"
-  fi
+  for i in ${app_p[@]+"${!app_p[@]}"}; do
+    cat "${app_o[$i]}" > "$wt/${app_p[$i]}"; rm -f "${app_o[$i]}"
+  done
   if [ "$regen" = 1 ] && ! ( cd "$wt" && bash "$gen" generate ) >/dev/null 2>&1; then
     return 3
   fi
@@ -234,12 +249,12 @@ cmd_rebase() {
   fi
   local old ahead max stops=0 gen="" log
   old="$(git -C "$wt" rev-parse HEAD)"
-  ahead="$(git -C "$wt" rev-list --count "origin/${def}..HEAD" 2>/dev/null)"
+  ahead="$(git -C "$wt" rev-list --count "origin/${def}..HEAD" 2>/dev/null)" # merged-ok: ahead count that decides whether a rebase is needed, no delete rides on it
   case "$ahead" in ''|*[!0-9]*) ahead=0 ;; esac
   # internal, a test seam: WRAP_REBASE_MAX_STOPS replaces the one-stop-per-commit bound
   max="${WRAP_REBASE_MAX_STOPS:-$(( ahead + 1 ))}"
   [ -f "$wt/$_RB_GENERATOR" ] && gen="$wt/$_RB_GENERATOR"
-  log="$(mktemp)" || { echo "wrap.sh rebase: mktemp failed" >&2; return 1; }
+  log="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { echo "wrap.sh rebase: mktemp failed" >&2; return 1; }
 
   echo "rebase ${branch} onto origin/${def} (${wt})"
   _rb_git "$wt" rebase "origin/${def}" > "$log" 2>&1

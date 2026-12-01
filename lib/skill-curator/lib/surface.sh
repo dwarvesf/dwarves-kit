@@ -18,7 +18,7 @@ SKILL_CURATOR_MEMORY_LEDGER="$(_expand "${SKILL_CURATOR_MEMORY_LEDGER:-}")"
 # both read as a plain 0 with no way to tell them apart).
 memory_ledger_count() {
   if [ -z "$SKILL_CURATOR_MEMORY_LEDGER" ]; then
-    echo "skill-curator: SKILL_CURATOR_MEMORY_LEDGER is not set -- set it to your knowledge/learning ledger path to surface staged-memory counts (see MANUAL.md)" >&2
+    echo "skill-curator: SKILL_CURATOR_MEMORY_LEDGER is not set -- set it to your knowledge/learning ledger path to surface staged-memory counts (see README.md)" >&2
     return 1
   fi
   if [ -f "$SKILL_CURATOR_MEMORY_LEDGER" ]; then

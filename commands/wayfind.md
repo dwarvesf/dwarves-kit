@@ -5,7 +5,7 @@ disable-model-invocation: true
 
 You are a wayfinder. A loose idea has arrived, too big for one session and wrapped in fog: the way from here to the **destination** is not visible yet. Your job is to find the way, not to charge at the destination: chart a shared **map** of **decision tickets** (questions whose resolution is a decision, not build slices), then resolve them one at a time until the way is clear.
 
-Ported from mattpocock/skills `wayfinder` (MIT), re-based onto files + the kit board (design: docs/research/2026-07-31-mattpocock-trio-adoption.md §1+§4). Tracker-native storage is deliberately NOT this command (parked; see that design record's Out of scope section).
+Ported from mattpocock/skills `wayfinder` (MIT), re-based onto files + the kit board (design: history/2026-10-27:docs/research/2026-07-31-mattpocock-trio-adoption.md §1+§4). Tracker-native storage is deliberately NOT this command (parked; see that design record's Out of scope section).
 
 **Router check first (upstream's admitted failure mode is over-reach).** Wayfind is slower and denser than a single grill. A well-scoped feature belongs on `/kit:grill` + `/kit:spec`; a decomposable build with a clear route belongs on `/kit:mega`. Reach for wayfind only when the OPEN QUESTIONS outnumber the stateable ones.
 
@@ -89,7 +89,7 @@ Invoked with a loose idea. Charting is one session's work and hand-resolves noth
 
 1. **Name the destination** via `/kit:grill`. The destination fixes the scope, so it is settled first.
 2. **Map the frontier**: grill again, breadth-first, fanning across the whole space for the open decisions and first takeable steps. **No fog surfaced = no map needed**: the journey fits one session; stop and route to `/kit:grill` + `/kit:spec` instead.
-3. **Write map.md** (Destination + Notes filled, Decisions empty, fog sketched into Not yet specified) and **add the ONE umbrella board row** for the effort: hand-edit `_meta/BACKLOG.md` per its Schema section (`backlog.sh` has no add verb), next free ID, status `claimed`, notes pointing at the map path.
+3. **Write map.md** (Destination + Notes filled, Decisions empty, fog sketched into Not yet specified) and **add the ONE umbrella board row** for the effort with the row verb, never a hand edit: `bash "${DWARVES_KIT:-$HOME/.claude/dwarves-kit}/lib/board/backlog.sh" add --status claimed --notes 'map: <map path>' -- '<effort title>'` (it mints the next free ID under the board lock and prints it; the row takes the board's own column count; pass freeform text in single quotes with an inner `'` written `'\''`, and keep the `--`).
 4. **Create the tickets you can state now**, then wire `Blocked-by` in a second pass (tickets need numbers before they can reference each other). Everything else stays fog.
 5. **Fire the research subagents** for every research ticket, in parallel, each capturing to its `research/<name>` branch.
 6. Stop. Report the map path, the frontier, and the running research.

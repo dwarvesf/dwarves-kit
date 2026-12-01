@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-wrap-scan.sh -- the scan cases; split out of tests/test-wrap.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
 
@@ -60,7 +60,7 @@ chk "under: a missing directory is a usage error" "$([ "$rc" -eq 64 ]; echo $?)"
 echo "=== scan --under with no directory: wrap.roots expansion ==="
 UROOT2="$TMPD/under-root-2"; mkdir -p "$UROOT2/beta"
 git -C "$UROOT2/beta" init -q
-UNDER_KIT="$(mktemp -d "${TMPDIR:-/tmp}/dk-wrap-under-kit.XXXXXX")"
+UNDER_KIT="$(mktemp -d "${TMPDIR:-/tmp}/dk-wrap-under-kit.XXXXXX")" || exit 1
 printf '[wrap]\nroots = "%s %s"\n' "$UROOT" "$UROOT2" > "$UNDER_KIT/kit.toml"
 out="$(KIT_CONFIG_ROOT="$UNDER_KIT" "$WRAP" scan --under 2>&1)"; rc=$?
 chk "under: bare --under with a two-root knob exits 0" "$rc"
@@ -70,7 +70,7 @@ chk_has "under: bare --under scans the second knob root's repos" "$out" "== $URO
 out="$(KIT_CONFIG_ROOT="$UNDER_KIT" "$WRAP" scan --under 2>&1 >/dev/null)"
 chk_no "under: bare --under with a filled knob names no error" "$out" "wrap.roots"
 
-EMPTY_KIT="$(mktemp -d "${TMPDIR:-/tmp}/dk-wrap-under-empty-kit.XXXXXX")"
+EMPTY_KIT="$(mktemp -d "${TMPDIR:-/tmp}/dk-wrap-under-empty-kit.XXXXXX")" || exit 1
 printf '[wrap]\nroots = ""\n' > "$EMPTY_KIT/kit.toml"
 out="$(KIT_CONFIG_ROOT="$EMPTY_KIT" "$WRAP" scan --under 2>&1)"; rc=$?
 chk "under: bare --under with an empty knob is a usage error" "$([ "$rc" -eq 64 ]; echo $?)"

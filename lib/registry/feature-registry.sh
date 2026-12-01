@@ -2,13 +2,13 @@
 # feature-registry.sh -- deterministic feature-inventory generator.
 #
 # Scans the four live feature kinds (commands/*.md, agents/*.md, skills/*/SKILL.md,
-# hooks/*.sh) plus the user-facing lib verbs that declare themselves, and emits docs/FEATURES.md as a GENERATED projection: one table per
+# hooks/*.sh) plus the user-facing lib verbs that declare themselves, and emits docs/reference/FEATURES.md as a GENERATED projection: one table per
 # kind, one row per feature, carrying trigger class, description, spec refs, and
 # test refs. Pure bash + grep/sed/awk/jq (all already required by tests/).
 #
 # Deterministic by construction: LC_ALL=C, sorted globs, no timestamps in the
 # output -- tests/test-meta.sh pins freshness by regenerating to a temp file and
-# diffing against the committed docs/FEATURES.md, so any nondeterministic byte
+# diffing against the committed docs/reference/FEATURES.md, so any nondeterministic byte
 # would be a permanent RED.
 #
 # Trigger classes (derivation rules, no judgment):
@@ -24,19 +24,22 @@
 #         A verb with no marker is not listed; delete the marker and the row disappears.
 #
 # `generate` also syncs the hand-maintained count strings in README.md and
-# docs/architecture.md (agents/commands/skills/hooks totals) so nobody has to
+# docs/reference/architecture.md (agents/commands/skills/hooks totals) so nobody has to
 # recompute and hand-edit them when a feature is added or removed; the
 # corresponding tests/test-meta.sh assertions become drift detectors, not a
 # manual-arithmetic chore.
 #
 # Usage:
-#   feature-registry.sh generate [outfile]   # default: docs/FEATURES.md
+#   feature-registry.sh generate [outfile]   # default: docs/reference/FEATURES.md
 #   feature-registry.sh check [--fix] [outfile]
+#   feature-registry.sh input-pattern        # ERE of every repo path the generator reads
 
 set -euo pipefail
 export LC_ALL=C
 
-KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# FEATURE_REGISTRY_ROOT points the scan at another tree, so hooks/ship-gate.sh can run the
+# kit's installed copy of this script against a pushed repo without executing the repo's own.
+KIT_DIR="${FEATURE_REGISTRY_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
 
 # frontmatter field: first `key: value` line inside the first --- pair
 fm_field() { # <file> <key>
@@ -199,7 +202,7 @@ build_queries() { # stdout: one query line per feature
 load_refs() {
   local qfile="$1" rfile="$2" key spec tst disp f
   local specs=() cmds=() skills=()
-  for f in "$KIT_DIR"/docs/specs/SPEC-*.md; do [ -f "$f" ] && specs+=("$f"); done
+  for f in "$KIT_DIR"/docs/specs/SPEC-*.md; do [ -f "$f" ] && specs+=("$f"); done # spec-active-ok: the generator reads every spec of the kit itself, it picks none
   for f in "$KIT_DIR"/commands/*.md; do [ -f "$f" ] && cmds+=("$f"); done
   for f in "$KIT_DIR"/skills/*/SKILL.md; do [ -f "$f" ] && skills+=("$f"); done
   build_queries > "$qfile"
@@ -229,7 +232,7 @@ hook_events() { # <basename.sh>
   local ev
   ev=$(jq -r --arg f "hooks/$1" '
         .hooks | to_entries[] | .key as $k | .value[] | .hooks[]
-        | select(.command | endswith($f)) | $k' \
+        | select(.command | gsub("\""; "") | sub("^bash [^ ]*hooks/anchor-root.sh "; "") | (endswith($f) or contains($f + " "))) | $k' \
         "$KIT_DIR/hooks/hooks.json" 2>/dev/null | sort -u \
       | awk 'NR>1 {printf "+"} {printf "%s", $0} END {print ""}')
   if [ -z "$ev" ] && jq -r '.statusLine.command // ""' "$KIT_DIR/settings.json" 2>/dev/null \
@@ -349,9 +352,9 @@ hooks_table() {
 }
 
 generate() {
-  local out="${1:-$KIT_DIR/docs/FEATURES.md}"
+  local out="${1:-$KIT_DIR/docs/reference/FEATURES.md}"
   local tmp="$out.tmp.$$" qfile rfile
-  qfile="$(mktemp)"; rfile="$(mktemp)"
+  qfile="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"; rfile="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   # expand the paths NOW: the trap fires at script exit, after the locals are gone
   trap "rm -f '$tmp' '$qfile' '$rfile'" EXIT
   load_refs "$qfile" "$rfile"
@@ -364,7 +367,7 @@ generate() {
     echo ""
     echo "# Feature registry"
     echo ""
-    echo "GENERATED , do not hand-edit. Regenerate: \`bash lib/registry/feature-registry.sh generate\`. One row per live feature; freshness pinned by \`tests/test-meta.sh\` and refused pre-push by \`hooks/ship-gate.sh\`, both through \`feature-registry.sh check\`. Trigger classes per \`docs/workflow-paths.md\` section 1: \`[H]\` human-typed, \`[H/I]\` human-or-intent, \`[I]\` intent-read, \`[E]\` event-fired, \`[D]\` dispatched, \`[V]\` lib verb declared by a \`# kit-verb:\` header line. Refs are exact-token greps: Specs over \`docs/specs/\`, Tests over \`tests/*.sh\` + \`lib/*/tests/**\` (a verb also counts tests naming a hook that calls its script), Dispatched-by over \`commands/*.md\` + \`skills/*/SKILL.md\` (skill dispatchers marked \`(skill)\`); \`-\` means no reference found (a coverage gap, not always a defect: read-only agents may be deliberately untested)."
+    echo "GENERATED , do not hand-edit. Regenerate: \`bash lib/registry/feature-registry.sh generate\`. One row per live feature; freshness pinned by \`tests/test-meta.sh\` and refused pre-push by \`hooks/ship-gate.sh\`, both through \`feature-registry.sh check\`. Trigger classes per \`docs/reference/workflow-paths.md\` section 1: \`[H]\` human-typed, \`[H/I]\` human-or-intent, \`[I]\` intent-read, \`[E]\` event-fired, \`[D]\` dispatched, \`[V]\` lib verb declared by a \`# kit-verb:\` header line. Refs are exact-token greps: Specs over \`docs/specs/\`, Tests over \`tests/*.sh\` + \`lib/*/tests/**\` (a verb also counts tests naming a hook that calls its script), Dispatched-by over \`commands/*.md\` + \`skills/*/SKILL.md\` (skill dispatchers marked \`(skill)\`); \`-\` means no reference found (a coverage gap, not always a defect: read-only agents may be deliberately untested)."
     echo ""
     commands_table
     agents_table
@@ -391,13 +394,13 @@ generate() {
 # feature wires that file to the feature and moves this projection, which is how a
 # comment explaining an unrelated flake drifted three rows on 2026-09-14.
 check() {
-  local out="${1:-docs/FEATURES.md}" fix="" tmp rc=0
-  [ "$out" = "--fix" ] && { fix=1; out="${2:-docs/FEATURES.md}"; }
+  local out="${1:-docs/reference/FEATURES.md}" fix="" tmp rc=0
+  [ "$out" = "--fix" ] && { fix=1; out="${2:-docs/reference/FEATURES.md}"; }
   if [ ! -f "$out" ]; then
     echo "feature-registry: $out does not exist; run 'generate' first" >&2
     return 1
   fi
-  tmp="$(mktemp)"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   generate "$tmp"
   [ -z "${FEATURE_REGISTRY_KEEP:-}" ] || cp -f "$tmp" "$FEATURE_REGISTRY_KEEP"
   if diff -q "$tmp" "$out" >/dev/null 2>&1; then
@@ -416,7 +419,17 @@ check() {
   return "$rc"
 }
 
+# input-pattern -- the repo-relative paths whose edits can move the projection, as one ERE.
+# hooks/ship-gate.sh reuses this to decide when to run `check`, so the gate and the generator
+# cannot drift apart. Keep it in step with what the scans above read: commands, agents, skills,
+# hooks (+ hooks.json and settings.json for events), specs, tests/*.sh, and every lib script
+# (lib/**/tests/** are test refs; any lib script may carry a `# kit-verb:` marker).
+input_pattern() {
+  printf '%s\n' '^(commands/[^/]+\.md|agents/[^/]+\.md|(\.agents/)?skills/[^/]+/SKILL\.md|hooks/[^/]+\.sh|hooks/hooks\.json|settings\.json|tests/[^/]+\.sh|docs/specs/SPEC-[^/]+\.md|lib/.+\.(sh|py))$'
+}
+
 case "${1:-}" in
+  input-pattern) input_pattern ;;
   generate) shift; generate "$@" ;;
   check)    shift; check "$@" ;;
   *) echo "usage: feature-registry.sh generate [outfile]" >&2

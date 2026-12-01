@@ -3,14 +3,16 @@
 # reentrancy + enabled gates hold. The fuller sleep-30 async + reentrancy suite is sub-goal 03.
 # Run: bash tests/test-hook-async.sh   Pass: "...: all N passed", exit 0.
 set -uo pipefail
+export SKILL_CURATOR_SIGNAL_GATE=false   # tests the reviewer pipeline on marker-free fixtures; the gate itself is test-signal-gate.sh
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="$DIR/hooks/skill-review.sh"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
 ok(){ echo "  ok: $*"; pass=$((pass+1)); }
 no(){ echo "  FAIL: $*" >&2; fail=$((fail+1)); }
 
 export SKILL_CURATOR_STATE_DIR="$TMP/state"
+export KIT_LEDGER_DIR="$TMP/ledger"   # a failed model call is ledgered (lib/telemetry/egress-fail.sh); keep it in the sandbox
 export SKILL_CURATOR_PROPOSALS_DIR="$TMP/proposals"
 PAY="$TMP/payload.json"
 jq -n --arg tp "$DIR/tests/fixtures/sample-transcript.jsonl" '{session_id:"sess-hook",transcript_path:$tp}' > "$PAY"

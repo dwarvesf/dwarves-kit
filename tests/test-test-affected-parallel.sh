@@ -9,6 +9,8 @@
 # the barrier times out and the suite fails. NEGATIVE CONTROL: force the job count to 1 in the binary
 # and the barrier case goes red.
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TA="$KIT_DIR/bin/test-affected"
 PASS=0; FAIL=0
@@ -17,7 +19,7 @@ bad() { echo "  FAIL: $1" >&2; FAIL=$((FAIL+1)); }
 has() { grep -qF -- "$2" <<<"$1" && ok "$3" || bad "$3 (missing '$2' in: $1)"; }
 hasnt() { grep -qF -- "$2" <<<"$1" && bad "$3 (unexpected '$2' in: $1)" || ok "$3"; }
 
-W="$(mktemp -d)"
+W="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$W"' EXIT
 export KIT_LOAD_WARN=100000 TA_MARK="$W/mark" TA_BAR="$W/bar"
 unset KIT_LEDGER_DIR KIT_LOAD_STUB TEST_AFFECTED_JOBS TEST_AFFECTED_TIMEOUT_SECS
@@ -28,7 +30,7 @@ mkdir -p "$W/tabin" "$W/lib/telemetry" "$W/lib/config" "$W/lib/host" "$W/tests/l
 cp "$TA" "$W/tabin/test-affected"
 cp "$KIT_DIR/lib/telemetry/kit-log-dir.sh" "$W/lib/telemetry/"; cp "$KIT_DIR/lib/config/kit-config.sh" "$W/lib/config/"
 cp "$KIT_DIR/lib/host/load-warn.sh" "$W/lib/host/"
-cp "$KIT_DIR/tests/lib/suite-times.sh" "$KIT_DIR/tests/lib/job-count.sh" "$W/tests/lib/"
+cp "$KIT_DIR/tests/lib/suite-times.sh" "$KIT_DIR/tests/lib/job-count.sh" "$KIT_DIR/tests/lib/timeout.sh" "$W/tests/lib/"
 TA2="$W/tabin/test-affected"
 
 R="$W/repo"; mkdir -p "$R/tests" "$R/lib/x"; cd "$R"

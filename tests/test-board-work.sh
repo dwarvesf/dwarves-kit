@@ -10,6 +10,8 @@
 #
 # Run: bash tests/test-board-work.sh   (exit 0 = all green)
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$KIT_DIR/lib/board/work.sh"
@@ -32,14 +34,14 @@ GNUBIN=/opt/homebrew/opt/coreutils/libexec/gnubin
 if [ -z "${BW_GNU:-}" ]; then
   if [ -d "$GNUBIN" ]; then GNU_RUN=1; else echo "SKIP: GNU-tools pass ($GNUBIN not found)"; GNU_RUN=0; fi
 else GNU_RUN=0; fi
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 # ---- helpers -------------------------------------------------------------------------------
 
 W=""; LOGS=""; REPO=""; PAGE=""; SLOG=""
 new_case() {
-  W="$(mktemp -d "$TMP/case.XXXXXX")"; LOGS="$W/logs"; REPO="$W/repo"; PAGE="$W/page.json"; SLOG="$W/orca.log"
+  W="$(mktemp -d "$TMP/case.XXXXXX")" || exit 1; LOGS="$W/logs"; REPO="$W/repo"; PAGE="$W/page.json"; SLOG="$W/orca.log"
   mkdir -p "$LOGS/runs" "$REPO/_meta"
   git -C "$REPO" init -q
   git -C "$REPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
@@ -380,7 +382,9 @@ check "the fixture holds an idle, a working, an unknown, a null-branch and a nul
 via_bin="$(DWARVES_KIT_LOG_DIR="$LOGS" ORCA_BIN="$STUB" ORCA_STUB_PAGE="$PAGE" bash "$KIT_DIR/bin/board" work --json --repo-root "$REPO" --now "$NOW" --backlog-file "$REPO/_meta/BACKLOG.md")"
 check "bin/board work --json reaches the script and matches" "$via_bin" "$out"
 truthy "bin/board work --help shows the verb" "bash '$KIT_DIR/bin/board' work --help | grep -q 'board work'"
-truthy "board.sh help lists the verb" "bash '$KIT_DIR/lib/board/board.sh' --help | grep -q 'board.sh work'"
+# Captured first: grep -q exits at its first match, and board.sh then dies of SIGPIPE, which pipefail reports as a failed pipeline.
+BOARDSH_HELP="$(bash "$KIT_DIR/lib/board/board.sh" --help)"
+truthy "board.sh help lists the verb" "grep -q 'board.sh work' <<<\"\$BOARDSH_HELP\""
 
 echo "== worktree_items and claims =="
 new_case

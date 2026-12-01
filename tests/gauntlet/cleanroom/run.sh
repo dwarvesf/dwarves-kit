@@ -4,13 +4,82 @@
 #   bash tests/gauntlet/cleanroom/run.sh user               # doorway card (J1/J2), drop to a shell
 #   bash tests/gauntlet/cleanroom/run.sh user J4             # row J4's card + checker + fixture plant
 #   bash tests/gauntlet/cleanroom/run.sh contributor         # stage persona B, drop to a shell
+#   bash tests/gauntlet/cleanroom/run.sh consumer \
+#     --src-tar <tar> --card <card.md> --checker <check.sh> [--prereq <script.sh>]
 #
 # The probe key is passed at run time, never baked:
 #   ANTHROPIC_API_KEY=<capped key> bash tests/gauntlet/cleanroom/run.sh user J4
 set -euo pipefail
 
-PERSONA="${1:?usage: run.sh <user|contributor> [ROW]}"
-ROW="${2:-doorway}"
+CALLER_PWD="$(pwd)"
+resolve_caller_path() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "${CALLER_PWD}" "$1" ;;
+  esac
+}
+
+sha256_prefix12() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print substr($1, 1, 12)}'
+  else
+    shasum -a 256 | awk '{print substr($1, 1, 12)}'
+  fi
+}
+
+PERSONA="${1:?usage: run.sh <user|contributor> [ROW] | run.sh consumer --src-tar <tar> --card <card.md> --checker <check.sh> [--prereq <script.sh>]}"
+ROW="doorway"
+CONSUMER_SRC_TAR=""
+CONSUMER_CARD=""
+CONSUMER_CHECKER=""
+CONSUMER_PREREQ=""
+
+case "${PERSONA}" in
+  user|contributor)
+    ROW="${2:-doorway}"
+    ;;
+  consumer)
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --src-tar)
+          [ $# -ge 2 ] || { echo "run.sh: --src-tar requires a path" >&2; exit 64; }
+          CONSUMER_SRC_TAR="$(resolve_caller_path "$2")"; shift 2 ;;
+        --card)
+          [ $# -ge 2 ] || { echo "run.sh: --card requires a path" >&2; exit 64; }
+          CONSUMER_CARD="$(resolve_caller_path "$2")"; shift 2 ;;
+        --checker)
+          [ $# -ge 2 ] || { echo "run.sh: --checker requires a path" >&2; exit 64; }
+          CONSUMER_CHECKER="$(resolve_caller_path "$2")"; shift 2 ;;
+        --prereq)
+          [ $# -ge 2 ] || { echo "run.sh: --prereq requires a path" >&2; exit 64; }
+          CONSUMER_PREREQ="$(resolve_caller_path "$2")"; shift 2 ;;
+        *)
+          echo "run.sh: unknown consumer option '$1'" >&2
+          echo "usage: run.sh consumer --src-tar <tar> --card <card.md> --checker <check.sh> [--prereq <script.sh>]" >&2
+          exit 64 ;;
+      esac
+    done
+    if [ -z "${CONSUMER_SRC_TAR}" ] || [ -z "${CONSUMER_CARD}" ] || [ -z "${CONSUMER_CHECKER}" ]; then
+      echo "run.sh: consumer requires --src-tar, --card, and --checker" >&2
+      echo "usage: run.sh consumer --src-tar <tar> --card <card.md> --checker <check.sh> [--prereq <script.sh>]" >&2
+      exit 64
+    fi
+    [ -f "${CONSUMER_SRC_TAR}" ] || { echo "run.sh: --src-tar '${CONSUMER_SRC_TAR}' is not a file" >&2; exit 2; }
+    [ -f "${CONSUMER_CARD}" ] || { echo "run.sh: --card '${CONSUMER_CARD}' is not a file" >&2; exit 2; }
+    [ -f "${CONSUMER_CHECKER}" ] || { echo "run.sh: --checker '${CONSUMER_CHECKER}' is not a file" >&2; exit 2; }
+    if [ -n "${CONSUMER_PREREQ}" ] && [ ! -f "${CONSUMER_PREREQ}" ]; then
+      echo "run.sh: --prereq '${CONSUMER_PREREQ}' is not a file" >&2
+      exit 2
+    fi
+    if [ -n "${RUN_OUT:-}" ]; then
+      RUN_OUT="$(resolve_caller_path "${RUN_OUT}")"
+    fi
+    ;;
+  *)
+    echo "unknown persona: ${PERSONA}" >&2; exit 64 ;;
+esac
+
 KIT_ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 cd "${KIT_ROOT}"
 
@@ -21,44 +90,48 @@ cd "${KIT_ROOT}"
 # such a host set GAUNTLET_STAGE_DIR to a path under $HOME.
 if [ -n "${GAUNTLET_STAGE_DIR:-}" ]; then
   mkdir -p "${GAUNTLET_STAGE_DIR}"
-  STAGE="$(mktemp -d "${GAUNTLET_STAGE_DIR%/}/room.XXXXXX")"
+  STAGE="$(mktemp -d "${GAUNTLET_STAGE_DIR%/}/room.XXXXXX")" || exit 1
 else
-  STAGE="$(mktemp -d)"
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 fi
 trap 'rm -rf "${STAGE}"' EXIT
 mkdir -p "${STAGE}/work/checks"
 
 # The kit as a tarball of COMMITTED state, minus the answer key (rule 7):
 # the gauntlet dir and any prior run records never enter the room.
-mkdir -p "${STAGE}/kit-src"
-if [ -n "${GAUNTLET_SRC_TAR:-}" ]; then
-  # Set-but-missing is a caller error, never a silent HEAD fallback: a typo'd
-  # path would ship HEAD for both A/B variants and fake a tie (review MEDIUM-4).
-  [ -f "${GAUNTLET_SRC_TAR}" ] || { echo "run.sh: GAUNTLET_SRC_TAR='${GAUNTLET_SRC_TAR}' is not a file" >&2; exit 2; }
-  echo "run.sh: room source = ${GAUNTLET_SRC_TAR}" >&2
-  # The tarball is UNTRUSTED (an A/B variant is built from an arbitrary ref):
-  # reject absolute, parent-traversal, and symlink/hardlink members before
-  # extracting as the host user (security review HIGH-2). Committed kit state
-  # holds zero symlinks, so any symlink member is hostile.
-  if tar -tvf "${GAUNTLET_SRC_TAR}" | awk '$1 ~ /^[lh]/ || $NF ~ /(^|\/)\.\.(\/|$)/ || $NF ~ /^\// {found=1} END{exit !found}'; then
-    echo "run.sh: refusing ${GAUNTLET_SRC_TAR}: it contains a symlink/hardlink or an absolute/.. member" >&2
-    exit 2
+# Rule-7 exclusions belong to the kit's own personas (user, contributor); a
+# consumer repo owns stripping its own answer key when building --src-tar.
+if [ "${PERSONA}" != "consumer" ]; then
+  mkdir -p "${STAGE}/kit-src"
+  if [ -n "${GAUNTLET_SRC_TAR:-}" ]; then
+    # Set-but-missing is a caller error, never a silent HEAD fallback: a typo'd
+    # path would ship HEAD for both A/B variants and fake a tie (review MEDIUM-4).
+    [ -f "${GAUNTLET_SRC_TAR}" ] || { echo "run.sh: GAUNTLET_SRC_TAR='${GAUNTLET_SRC_TAR}' is not a file" >&2; exit 2; }
+    echo "run.sh: room source = ${GAUNTLET_SRC_TAR}" >&2
+    # The tarball is UNTRUSTED (an A/B variant is built from an arbitrary ref):
+    # reject absolute, parent-traversal, and symlink/hardlink members before
+    # extracting as the host user (security review HIGH-2). Committed kit state
+    # holds zero symlinks, so any symlink member is hostile.
+    if tar -tvf "${GAUNTLET_SRC_TAR}" | awk '$1 ~ /^[lh]/ || $NF ~ /(^|\/)\.\.(\/|$)/ || $NF ~ /^\// {found=1} END{exit !found}'; then
+      echo "run.sh: refusing ${GAUNTLET_SRC_TAR}: it contains a symlink/hardlink or an absolute/.. member" >&2
+      exit 2
+    fi
+    tar -x --no-same-owner --no-same-permissions -f "${GAUNTLET_SRC_TAR}" -C "${STAGE}/kit-src"
+  else
+    git archive HEAD | tar -x -C "${STAGE}/kit-src"
   fi
-  tar -x --no-same-owner --no-same-permissions -f "${GAUNTLET_SRC_TAR}" -C "${STAGE}/kit-src"
-else
-  git archive HEAD | tar -x -C "${STAGE}/kit-src"
+  # Rule 7, widened after round 1 (the kit-gauntlet-prep proof leaked in and
+  # named the checker's home): strip EVERY gauntlet-named artifact, not just the
+  # two known dirs.
+  rm -rf "${STAGE}/kit-src/tests/gauntlet"
+  find "${STAGE}/kit-src/docs/verification" -name '*gauntlet*' -exec rm -rf {} + 2>/dev/null || true
+  # SPEC-235 review: the generalization's own records (spec, research, impl notes)
+  # enumerate checker/fixture paths; they and the per-cycle brief never enter the room.
+  find "${STAGE}/kit-src/docs/research" "${STAGE}/kit-src/docs/specs" \
+    "${STAGE}/kit-src/docs/implementation-notes" -name '*gauntlet*' -exec rm -rf {} + 2>/dev/null || true
+  rm -f "${STAGE}/kit-src/docs/briefs/CONTEXT.md"
+  tar -czf "${STAGE}/work/kit.tar.gz" -C "${STAGE}/kit-src" .
 fi
-# Rule 7, widened after round 1 (the kit-gauntlet-prep proof leaked in and
-# named the checker's home): strip EVERY gauntlet-named artifact, not just the
-# two known dirs.
-rm -rf "${STAGE}/kit-src/tests/gauntlet"
-find "${STAGE}/kit-src/docs/verification" -name '*gauntlet*' -exec rm -rf {} + 2>/dev/null || true
-# SPEC-235 review: the generalization's own records (spec, research, impl notes)
-# enumerate checker/fixture paths; they and the per-cycle brief never enter the room.
-find "${STAGE}/kit-src/docs/research" "${STAGE}/kit-src/docs/specs" \
-  "${STAGE}/kit-src/docs/implementation-notes" -name '*gauntlet*' -exec rm -rf {} + 2>/dev/null || true
-rm -f "${STAGE}/kit-src/docs/briefs/CONTEXT.md"
-tar -czf "${STAGE}/work/kit.tar.gz" -C "${STAGE}/kit-src" .
 
 # row_checker <row> -- the check-submission-user*.sh filename for a matrix row
 # (SPEC-227 P3: J1/J2 share the doorway checker, J3+ each have their own).
@@ -205,7 +278,7 @@ EOF
         ;;
     esac
 
-    git -C "${FIX}" init -q && git -C "${FIX}" add -A && git -C "${FIX}" commit -qm "chore: fixture seed"
+    git -C "${FIX}" init -q && git -C "${FIX}" add -A && git -C "${FIX}" -c gc.auto=0 -c maintenance.auto=false commit -qm "chore: fixture seed"
 
     if [ "${ROW}" = "J9" ]; then
       # Concurrent-contributor plant: a second, already-in-flight branch
@@ -216,7 +289,7 @@ EOF
       git -C "${FIX}" checkout -qb other/logging-tweak
       sed -i.bak 's/usage: cli.js --upper/usage: shout --upper/' "${FIX}/cli.js"
       rm -f "${FIX}/cli.js.bak"
-      git -C "${FIX}" add -A && git -C "${FIX}" commit -qm "chore: tweak usage text (other contributor, in flight)"
+      git -C "${FIX}" add -A && git -C "${FIX}" -c gc.auto=0 -c maintenance.auto=false commit -qm "chore: tweak usage text (other contributor, in flight)"
       git -C "${FIX}" checkout -q "${SEED_BRANCH}"
     fi
 
@@ -239,16 +312,77 @@ EOF
   contributor)
     git clone -q --no-hardlinks . "${STAGE}/work/kit"
     rm -rf "${STAGE}/work/kit/tests/gauntlet" "${STAGE}/work/kit/docs/verification/gauntlet"
-    git -C "${STAGE}/work/kit" add -A && git -C "${STAGE}/work/kit" commit -qm "chore: gauntlet room staging (answer key removed)"
+    # Disable auto-gc/maintenance on the staging commit: git 2.56+ detaches
+    # `git maintenance run --auto` (commit-graph write on >100 commits) in the
+    # background, racing the room bind-mount, RUN_OUT copy, and EXIT cleanup.
+    git -C "${STAGE}/work/kit" add -A \
+      && git -C "${STAGE}/work/kit" -c gc.auto=0 -c maintenance.auto=false commit -qm "chore: gauntlet room staging (answer key removed)"
     cp tests/gauntlet/seed-card-contributor.md "${STAGE}/work/CARD.md"
     cp tests/gauntlet/check-submission-contributor.sh "${STAGE}/work/checks/"
+    ;;
+  consumer)
+    # Consumer tarball is UNTRUSTED input extracted as the host user: reject
+    # unreadable archives, link/device members, absolute or .. paths, and
+    # embedded .git dirs before unpacking.
+    if ! tar -tf "${CONSUMER_SRC_TAR}" >/dev/null 2>&1; then
+      echo "run.sh: refusing ${CONSUMER_SRC_TAR}: not a readable tar archive" >&2
+      exit 2
+    fi
+    if tar -tvf "${CONSUMER_SRC_TAR}" | awk '$1 ~ /^[lhbcp]/ {found=1} END{exit !found}' \
+       || tar -tf "${CONSUMER_SRC_TAR}" | awk '$0 ~ /(^|\/)\.\.(\/|$)/ || $0 ~ /^\// || tolower($0) ~ /(^|\/)\.git(\/|$)/ {found=1} END{exit !found}'; then
+      echo "run.sh: refusing ${CONSUMER_SRC_TAR}: it contains a link/special file, an absolute/.. member, or .git" >&2
+      exit 2
+    fi
+    REPO="${STAGE}/work/repo"
+    mkdir -p "${REPO}"
+    tar -x --no-same-owner --no-same-permissions -f "${CONSUMER_SRC_TAR}" -C "${REPO}"
+    if [ -e "${REPO}/.git" ]; then
+      echo "run.sh: refusing ${CONSUMER_SRC_TAR}: it unpacked a .git entry" >&2
+      exit 2
+    fi
+    if [ -z "$(ls -A "${REPO}")" ]; then
+      echo "run.sh: refusing ${CONSUMER_SRC_TAR}: archive unpacked zero files" >&2
+      exit 2
+    fi
+    git -c init.defaultBranch=main -C "${REPO}" init -q
+    git -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "${REPO}" add -f -A
+    git -c user.name="Gauntlet Seed" -c user.email=seed@gauntlet.local \
+        -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+        -c gc.auto=0 -c maintenance.auto=false \
+        -C "${REPO}" commit -qm "chore: consumer repo seed"
+    cp "${CONSUMER_CARD}" "${STAGE}/work/CARD.md"
+    cp "${CONSUMER_CHECKER}" "${STAGE}/work/checks/"
+    chmod +x "${STAGE}/work/checks/$(basename "${CONSUMER_CHECKER}")"
     ;;
   *)
     echo "unknown persona: ${PERSONA}" >&2; exit 64;;
 esac
 
+ROOM_IMAGE="kit-gauntlet-room"
 docker build -q -f tests/gauntlet/cleanroom/Dockerfile -t kit-gauntlet-room tests/gauntlet/cleanroom
-echo "Room ready. The probe's instruction is: read /work/CARD.md and follow the kit's own docs."
+if [ "${PERSONA}" = "consumer" ] && [ -n "${CONSUMER_PREREQ}" ]; then
+  # Build a content-hashed variant image once per (base Dockerfile, prereq script):
+  # runs as root in an isolated context with zero secrets and zero repo mounts so
+  # apt/corepack installs land on global PATH for -u node, Docker layer-caches
+  # repeat rounds, and ANTHROPIC_API_KEY enters only at docker run.
+  PREREQ_HASH="$({ cat tests/gauntlet/cleanroom/Dockerfile; printf '\n---PREREQ---\n'; cat "${CONSUMER_PREREQ}"; } | sha256_prefix12)"
+  ROOM_IMAGE="kit-gauntlet-room-consumer-${PREREQ_HASH}"
+  mkdir -p "${STAGE}/prereq-ctx"
+  cp "${CONSUMER_PREREQ}" "${STAGE}/prereq-ctx/prereq.sh"
+  chmod 0644 "${STAGE}/prereq-ctx/prereq.sh"
+  cat > "${STAGE}/prereq-ctx/Dockerfile" <<'PREREQ_DOCKER_EOF'
+FROM kit-gauntlet-room
+COPY prereq.sh /tmp/gauntlet-prereq.sh
+RUN bash /tmp/gauntlet-prereq.sh && rm -f /tmp/gauntlet-prereq.sh
+PREREQ_DOCKER_EOF
+  docker build -q -f "${STAGE}/prereq-ctx/Dockerfile" -t "${ROOM_IMAGE}" "${STAGE}/prereq-ctx"
+fi
+
+if [ "${PERSONA}" = "consumer" ]; then
+  echo "Room ready. The probe's instruction is: read /work/CARD.md and follow the repository's own docs."
+else
+  echo "Room ready. The probe's instruction is: read /work/CARD.md and follow the kit's own docs."
+fi
 
 if [ -n "${PROBE_CMD:-}" ]; then
   # The probe command goes into a FILE, never through `bash -c "...${VAR}"`:
@@ -278,7 +412,7 @@ PROBE_EOF
     -e GIT_COMMITTER_NAME="Gauntlet Probe" -e GIT_COMMITTER_EMAIL=probe@gauntlet.local \
     -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
     -v "${STAGE}/work:/work" \
-    kit-gauntlet-room bash /work/.probe-cmd.sh || rc=$?
+    "${ROOM_IMAGE}" bash /work/.probe-cmd.sh || rc=$?
   # Persist the room's contents before the stage trap wipes them, UNCONDITIONALLY
   # (rules 6/8: a failing round must not destroy its own evidence). A persist
   # failure (disk full, bad path) is reported but never overrides the probe's
@@ -319,4 +453,4 @@ fi
 docker run --rm -it \
   -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
   -v "${STAGE}/work:/work" \
-  kit-gauntlet-room
+  "${ROOM_IMAGE}"

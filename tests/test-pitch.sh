@@ -3,9 +3,10 @@
 #
 # Proves /kit:pitch's assembly engine (lib/pitch.sh) is a grounded ASSEMBLER, never a writer:
 #   AC1  real sample: render against a REAL recently-shipped rid (kit-emit-sweep), into a
-#        scratch copy, produces all 5 sections. The committed docs/verification/pitch-command/
-#        sample-pitch.md is the canonical hand-refreshed proof sample (never written by this
-#        test -- see docs/implementation-notes/kit-pitch.md). The two checks that depend on
+#        scratch copy, produces all 5 sections. The hand-refreshed proof sample
+#        (history/2026-10-27:docs/verification/pitch-command/sample-pitch.md) is no longer in
+#        the tree and is never written by this test (see
+#        history/2026-10-27:docs/implementation-notes/kit-pitch.md). The two checks that depend on
 #        machine-local ledger state (the PR link, the grill-skip reason)
 #        assert against a FROZEN fixture (tests/fixtures/pitch/real-sample/, a snapshot of the
 #        same real content) instead of the live render, so CI's fresh checkout (no
@@ -26,6 +27,8 @@
 #
 # Run: bash tests/test-pitch.sh   (exit 0 = all AC green)
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 LIB="$KIT_DIR/lib/pitch.sh"
 LEDGER="$KIT_DIR/lib/gate/gate-ledger.sh"
@@ -43,7 +46,7 @@ assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ]; then echo -e "  ${GREEN}PASS${
 # ------------------------------------------------------------------------------------------
 _mkws() {
   local name="$1" src="$FIXTURES/$1" ws
-  ws="$(mktemp -d)"
+  ws="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
   mkdir -p "$ws/docs/specs" "$ws/docs/verification" "$ws/docs/implementation-notes" "$ws/logs/runs"
   [ -f "$src/spec.md" ] && cp "$src/spec.md" "$ws/docs/specs/SPEC-900-$name.md"
   [ -f "$src/proof.md" ] && cp "$src/proof.md" "$ws/docs/verification/$name.md"
@@ -59,22 +62,22 @@ _render() {  # <fixture-name>
 }
 
 # _render_with_origin <fixture-name> -- same as _render, but the scratch workspace is also a
-# real (if empty) git repo with `origin` pointed at the real dwarvesf/dwarves-kit remote, so
+# real (if empty) git repo with `origin` pointed at the real consolelabs/devkit remote, so
 # `_pr_url`'s `git remote get-url origin` resolves and the PR link renders as a real
 # `.../pull/<N>` URL instead of the bare `#<N>` fallback. No network call: `git remote add`
 # only writes local config.
 _render_with_origin() {  # <fixture-name>
   local name="$1" ws
   ws="$(_mkws "$name")"
-  ( cd "$ws" && git init -q && git remote add origin https://github.com/dwarvesf/dwarves-kit.git \
+  ( cd "$ws" && git init -q && git remote add origin https://github.com/consolelabs/devkit.git \
       && DWARVES_KIT_LOG_DIR="$ws/logs" bash "$LIB" render "$name" )
 }
 
 echo "=== AC1: real sample -- render against a REAL recently-shipped rid (kit-emit-sweep) ==="
-# The tracked docs/verification/pitch-command/sample-pitch.md is the canonical proof sample,
-# refreshed by hand (see docs/implementation-notes/kit-pitch.md), never by this test: render
-# into a scratch copy instead, so a green run never dirties the tracked file.
-SAMPLE_OUT="$(mktemp -d)/sample-pitch.md"
+# The proof sample (history/2026-10-27:docs/verification/pitch-command/sample-pitch.md) was
+# refreshed by hand (see history/2026-10-27:docs/implementation-notes/kit-pitch.md), never by this test: render
+# into a scratch copy instead, so a green run never writes into the tree.
+SAMPLE_OUT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; SAMPLE_OUT="$SAMPLE_OUT/sample-pitch.md"
 ( cd "$KIT_DIR" && bash "$LIB" render kit-emit-sweep --out "$SAMPLE_OUT" ) >/dev/null
 assert "AC1 sample-pitch.md was written" "$([ -s "$SAMPLE_OUT" ] && echo 0 || echo 1)"
 SECTIONS=$(grep -cE '^## [1-5]\. ' "$SAMPLE_OUT")
@@ -158,7 +161,7 @@ assert "AC5 commands/pitch.md explicitly documents it never posts (prose, not co
 
 echo ""
 echo "=== AC7: team-shared is fail-safe (stubbed gh, no network) ==="
-FAKEBIN="$(mktemp -d)"
+FAKEBIN="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 cat > "$FAKEBIN/gh" <<'STUB'
 #!/usr/bin/env bash
 case "${GH_STUB_MODE:-}" in

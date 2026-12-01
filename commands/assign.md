@@ -28,14 +28,14 @@ When the argument is freeform intent (does NOT match `^ID-[0-9]+$`), run these o
 2. **Approval gate (approve-before-allocate).** Present the crystallized objective and pause for explicit human approval. Until the human approves, allocate nothing and write nothing. This is the gate that keeps half-baked rows out of the queue.
 3. **Dedup by slug.** Derive the slug from the approved objective (per the sanitize rule in Step 1a.4). If a `.claude/goals/<slug>.md` draft or a BACKLOG row with that slug already exists, surface it instead of allocating a second ID (filesystem-is-truth idempotency). On a near-match slug, ask rather than silently merge or duplicate.
 4. **Sanitize.** Before the freeform text touches any file, sanitize it:
-   - **Table cells**: escape `|` (write it as `\|`) and replace newlines with spaces in every BACKLOG row cell, so a freeform string cannot break the `_meta/BACKLOG.md` pipe table.
+   - **Table cells**: the row verb in step 5 escapes `|` and flattens newlines in every cell, so a freeform string cannot break the `_meta/BACKLOG.md` pipe table. Do not pre-escape.
    - **Slug**: reduce the derived slug to `[a-z0-9-]+` only. Lowercase, replace spaces with `-`, then strip `/`, `..`, and anything outside `[a-z0-9-]`, so the slug cannot traverse out of `.claude/goals/`. The kebab convention is unchanged; it is just hardened to `[a-z0-9-]+`.
-5. **Atomic allocate + write the row (row-before-draft).** Allocate the next `ID-NNN` by **re-reading the current max ID** in `_meta/BACKLOG.md` Active queue **in the same step that writes the row** (do not cache a max read earlier). The new ID is `max + 1`, zero-padded. Append a sanitized Active-queue row with `Status: queued` and `Source: freeform intake (<YYYY-MM-DD>)`, filling Title / Target artifact / Lane from the crystallized objective + `/think`'s lane. After writing, **re-read the queue and check no two rows share the new ID**; if a collision exists (a concurrent allocation picked the same `max + 1`), **fail loud** and tell the operator to re-run, rather than leaving two rows with one ID. This mirrors the existing SPEC/ADR dup-number guard.
+5. **Allocate + write the row (row-before-draft).** Call the one row verb, never edit `_meta/BACKLOG.md` by hand: `bash "${DWARVES_KIT:-$HOME/.claude/dwarves-kit}/lib/board/backlog.sh" add --mid 'freeform intake (<YYYY-MM-DD>)' --mid '<target artifact>' --mid '<lane>' -- '<title>'` (run with `BACKLOG_FILE` pointing at the board when it is not the kit's own). It mints the next `ID-NNN` and writes the row under the board lock, in one step, so two concurrent sessions cannot mint the same id and there is nothing to re-read or collision-check afterwards. It prints the new id; that id is the one the rest of the flow uses. The row is `Status: queued`. `--mid` values fill the cells between Title and Status in the board's own column order (the Active queue's Source / Target artifact / Lane); a board with fewer columns takes fewer, so fold Source and Lane into the single Notes cell there. Title / Target artifact / Lane come from the crystallized objective + `/think`'s lane. **The title and every value are freeform text: pass each one in single quotes (write an inner `'` as `'\''`) and keep the `--` before the title, so `$(...)`, backticks, `"` and a leading dash stay inert.**
 6. **Rejoin the ID-first tail.** With the row written and the ID allocated, proceed exactly as for an `ID-NNN`: Step 4 (draft write), Step 5 (lane + activator), Step 6 (status + hand-off). The freeform path adds no new tail; it reuses the ID path's.
 
 ### Step 1b: Resolve the item (ID-first path)
 
-Read `$ARGUMENTS` for the `ID-NNN`. Find that row in the `_meta/BACKLOG.md` Active queue (the Schema section there defines the columns). If the id is absent, say so, list the open queue ids, and stop. (An argument that looks like an ID but is not in the queue is a typo'd ID, not a freeform intent: report "unknown id", do NOT silently create a freeform row from it.)
+Read `$ARGUMENTS` for the `ID-NNN`. Find that row in the `_meta/BACKLOG.md` Active queue (the Schema section there defines the columns); with no `_meta/BACKLOG.md` in this checkout, say there is no board and stop. If the id is absent, say so, list the open queue ids, and stop. (An argument that looks like an ID but is not in the queue is a typo'd ID, not a freeform intent: report "unknown id", do NOT silently create a freeform row from it.)
 
 ### Step 2: Idempotency check
 
@@ -67,7 +67,6 @@ Create `.claude/goals/<slug>.md` with pinned frontmatter and the goal body:
 slug: <kebab-derived-from-title>
 id: ID-NNN
 target_spec: <SPEC-NNN, or "(none)">
-status: drafted
 created: <YYYY-MM-DD>
 ---
 <the six-section operating directive from Step 3 (Context-to-read / Constraints / Operating rules / Validation loop / Done-when / Pause-if), ready to paste into an activator>
@@ -87,7 +86,7 @@ created: <YYYY-MM-DD>
 
   `spec-feature` continues below (pick a lane). Any other type (research / eval / review / doc /
   migration / data-tool) runs its TYPE LOOP instead of the code cycle: the goal draft names the
-  loop's phases (WORKFLOW.md `## Type loops`), the executor (the registry's `agent` column in
+  loop's phases (docs/WORKFLOW.md `## Type loops`), the executor (the registry's `agent` column in
   `docs/verification/task-types.md`), and the proof artifact it owes (same registry;
   `bash lib/gate/proof-gate.sh contract "<title>"` prints the composed contract). Lanes still apply
   to the RISK of any code the loop touches; the loop supplies the cycle.
@@ -103,13 +102,13 @@ created: <YYYY-MM-DD>
   evidence against. A draft without a `Done =` line is not assignable; defining done is phase 0
   of every loop, before any work runs (the V-model right arm, type-agnostic).
 
-- **Lane**: read the item's Lane column (`tiny` / `normal` / `full` / `bug` / `backfill`); it selects the WORKFLOW path. If the column is blank, or you want a check, auto-classify from the title:
+- **Lane**: read the item's Lane column (`tiny` / `normal` / `full` / `bug` / `backfill`); it selects the `docs/WORKFLOW.md` path. If the column is blank, or you want a check, auto-classify from the title:
 
   ```bash
   bash lib/classify/lane-classify.sh classify "<the item title / crystallized objective>"
   ```
 
-  It applies the WORKFLOW.md "Size the work first" triggers deterministically (precedence: backfill, tiny, bug, default lane `normal`). Words never pick `full`: a trigger match prints one `LANE-SUGGEST: full (<flags>)` line, and once the branch exists pass `--rid <rid>` so the suggestion is recorded in the run ledger. Use its output as the suggested lane and write it into the BACKLOG row. This SUGGESTS, it does not dictate: propose the full lane in one sentence and continue on the lighter lane until the operator assigns it. The ship-gate applies the full lane's gates to any diff that touches a hard path either way. The same classifier seeds the lane for each spec `/kit:dispatch` fans out.
+  It applies the docs/WORKFLOW.md "Size the work first" triggers deterministically (precedence: backfill, tiny, bug, default lane `normal`). Words never pick `full`: a trigger match prints one `LANE-SUGGEST: full (<flags>)` line, and once the branch exists pass `--rid <rid>` so the suggestion is recorded in the run ledger. Use its output as the suggested lane and write it into the BACKLOG row. This SUGGESTS, it does not dictate: propose the full lane in one sentence and continue on the lighter lane until the operator assigns it. The ship-gate applies the full lane's gates to any diff that touches a hard path either way. The same classifier seeds the lane for each spec `/kit:dispatch` fans out.
 
 - **Precedent lookup.** Before sizing, run
   `bash bin/precedent find "<the item title>"`: it covers both the written record (specs,
@@ -124,7 +123,7 @@ created: <YYYY-MM-DD>
   bash lib/classify/lane-classify.sh check "<the chosen lane>" "<the item title / crystallized objective>"
   ```
 
-  If it prints `LANE-DOWNGRADE`, the task text matches a heavier lane than you chose: size up, or state the explicit narrowing reason (per WORKFLOW "default to normal; the diff floor covers the hard paths"). It is advisory (exit 0, logged to `completeness.log`, reviewed at `/kit:ship`), never a block ("Detect, don't dictate"). Silence means the choice is at or above the floor. This is the guard for the classify-then-route gap: the classifier suggested, but nothing caught an under-sized choice until now.
+  If it prints `LANE-DOWNGRADE`, the task text matches a heavier lane than you chose: size up, or state the explicit narrowing reason (per docs/WORKFLOW.md "default to normal; the diff floor covers the hard paths"). It is advisory (exit 0, logged to `completeness.log`, reviewed at `/kit:ship`), never a block ("Detect, don't dictate"). Silence means the choice is at or above the floor. This is the guard for the classify-then-route gap: the classifier suggested, but nothing caught an under-sized choice until now.
 
 - **Record the routing facts.** One line, right after the lane is committed, so lane telemetry has the chosen-vs-classified pair to aggregate:
 
@@ -134,7 +133,7 @@ created: <YYYY-MM-DD>
   bash lib/gate/gate-ledger.sh start "$RID" "<chosen lane>" "<classifier's suggested lane>" "<chosen work type>" "<classifier's suggested type>"
   ```
 
-  Mis-recorded the lane or type? Correct it with `bash lib/gate/gate-ledger.sh start --amend "$RID" "<correct lane>" ...` , a sanctioned START-AMEND every reader takes as canonical (last amend wins); an honest fix never reads as a MULTI-START misfire.
+  Mis-recorded the lane or type? Correct it with `bash lib/gate/gate-ledger.sh start --amend "$RID" "<correct lane>" ...` , a sanctioned START-AMEND every reader takes as canonical (last amend wins); an honest fix never reads as a MULTI-START misfire. An amend may raise the lane; a lighter lane is refused unless it carries `--lower --reason "<why>"` before the rid (logged as a `lane-lower` override).
 
   The repo is auto-detected. `lib/telemetry/lane-telemetry.sh report|misfires` reads these at `/kit:retro`; a run without a START line surfaces as untracked (itself a signal).
 

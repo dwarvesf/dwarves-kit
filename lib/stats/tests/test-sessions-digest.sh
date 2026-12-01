@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# requires: uv
 # Over-test for the `sessions`/`safety` adapters + `ledger digest` (SPEC-135 test plan).
 # Self-contained: builds session transcript jsonl fixtures + a secret-guard log fixture +
 # (for the digest bridge) a kit_gates run-ledger + a generated git repo, points every source
@@ -12,9 +13,9 @@
 # DOES exist. PRIV-nc-positive-control proves the RAW fixture file actually contains the string
 # (so the negative result isn't vacuous). The FURTHER falsifiability proof (temporarily
 # widening the schema/parser to also capture the forbidden field, observing the assertion turn
-# RED, then restoring) is a manual Build-time step recorded in
-# `docs/verification/sessions-digest.md`'s Confirmation table, per this tool's own established
-# convention for every prior sub-goal's deliberate-break NC (SPEC-131/132/133/134).
+# RED, then restoring) is a manual Build-time step recorded in `docs/proof-of-done.md`'s
+# Confirmation table, per this tool's own established convention for every prior sub-goal's
+# deliberate-break NC (SPEC-131/132/133/134).
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -28,7 +29,7 @@ has()  { case "$3" in *"$2"*) ok "$1";; *) bad "$1 (missing: $2)";; esac; }
 hasnt(){ case "$3" in *"$2"*) bad "$1 (unexpected: $2)";; *) ok "$1";; esac; }
 eq()   { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3', got '$2')"; fi; }
 
-FIX="$(mktemp -d)"
+FIX="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 SESSIONS_DIR="$FIX/sessions"
 GITREPO="$FIX/repo"
 KITLOG="$FIX/kit-runs"
@@ -413,7 +414,7 @@ if [ -f "$ADDBL" ]; then
   ADDBL_OUT="$(python3 "$ADDBL" list 2>&1)"
   has "P-digest-propose add-backlog sees the staged proposal" "token footprint over budget" "$ADDBL_OUT"
 else
-  echo "SKIP  P-digest-propose add-backlog cross-check (cc-backlog is an ops-toolkit-only sibling tool; not present in this repo)"
+  echo "SKIP  P-digest-propose add-backlog cross-check (cc-backlog is a consumer-only sibling tool; not present in this repo)"
 fi
 
 echo ""

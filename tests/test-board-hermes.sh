@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-board-hermes.sh -- lib/sync/sweep/board-hermes: `board hermes link` and `check`,
+# test-board-hermes.sh -- lib/adapters/hermes/link.py: `board hermes link` and `check`,
 # the sweep leg that records link drift, and the brief's decision line for a stale link.
 #
 # Hermes homes are scratch dirs under a scratch HOME; `hermes`, `sudo`, and the board
@@ -25,11 +25,11 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-HERMES_PY="$HERE/../lib/sync/sweep/board-hermes"
+HERMES_PY="$HERE/../lib/adapters/hermes/link.py"
 BRIEF="$HERE/../lib/sync/sweep/board-brief"
 SWEEP="$HERE/../lib/sync/sweep/board-sweep"
 BOARD="$HERE/../bin/board"
-SKILLS_SRC="$HERE/../adapters/hermes/skills"
+SKILLS_SRC="$HERE/../integrations/hermes/skills"
 PASS=0; FAIL=0
 
 ok()  { PASS=$((PASS+1)); printf "  ok   %s\n" "$1"; }
@@ -38,7 +38,7 @@ eq()  { [ "$2" = "$3" ] && ok "$1" || bad "$1 (got '$2', want '$3')"; }
 has() { printf '%s' "$2" | grep -qF -- "$3" && ok "$1" || bad "$1 (missing '$3' in '$2')"; }
 lacks() { printf '%s' "$2" | grep -qF -- "$3" && bad "$1 (found '$3' in '$2')" || ok "$1"; }
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'command rm -rf "$WORK"' EXIT
 export HOME="$WORK/home"; mkdir -p "$HOME"
 export DWARVES_HERMES_LINKS="$WORK/links.json"
@@ -128,7 +128,7 @@ has "it says to pass --yes" "$out" "pass --yes"
 echo "case install (skills, stamp, record with the cluster's mapping):"
 reset; mkhome "$HOME/hermes-alpha/home"
 cat > "$WORK/board.json" <<'EOF'
-{"cluster_map":"ops=personal,family=family","common":{"hub":["ops=ops-toolkit"],"board":["ops=df-content","family=other"]}}
+{"cluster_map":"ops=personal,family=family","common":{"hub":["ops=acme-hub"],"board":["ops=df-content","family=other"]}}
 EOF
 out="$(DWARVES_BOARD_CONFIG="$WORK/board.json" link --yes --no-verify --cluster ops --label chonky)"; rc=$?
 eq "exit 0" "$rc" "0"
@@ -138,8 +138,8 @@ eq "the stamp carries a 16-char digest" "$(jq -r '.skills_digest | length' "$sta
 eq "and the skill names" "$(jq -r '.skills | join(" ")' "$stamp")" "$SKILL_NAMES"
 eq "and the kit version" "$(jq -r '.kit_version' "$stamp")" "$(cat "$HERE/../VERSION")"
 eq "the link is recorded with its label and cluster" "$(jq -r '.links[0] | [.label, .profile, .cluster] | join(" ")' "$DWARVES_HERMES_LINKS")" "chonky default ops"
-eq "with the cluster's rail, hub, boards" "$(jq -r '.links[0] | [.rail, .hub, (.boards | join(","))] | join(" ")' "$DWARVES_HERMES_LINKS")" "personal ops-toolkit df-content"
-eq "the links file is 0600" "$(stat -f '%Lp' "$DWARVES_HERMES_LINKS" 2>/dev/null || stat -c '%a' "$DWARVES_HERMES_LINKS")" "600"
+eq "with the cluster's rail, hub, boards" "$(jq -r '.links[0] | [.rail, .hub, (.boards | join(","))] | join(" ")' "$DWARVES_HERMES_LINKS")" "personal acme-hub df-content"
+eq "the links file is 0600" "$(stat -c '%a' "$DWARVES_HERMES_LINKS" 2>/dev/null || stat -f '%Lp' "$DWARVES_HERMES_LINKS")" "600"
 has "no verify: says so" "$out" "installed, not verified"
 
 echo "case profile:"
@@ -285,7 +285,7 @@ jq '.skills_digest = "0000000000000000"' "$HOME/hermes-alpha/home/profiles/chief
   && command cp "$WORK/s.json" "$HOME/hermes-alpha/home/profiles/chief/skills/.dwarves-kit-skills.json"
 brief "$DWARVES_HERMES_LINKS"
 has "a stale link is a decision line for its cluster" "$(msg_of c2)" "• kit skills on \`chief\` are stale: re-run \`board hermes link\`"
-has "under the decision head" "$(msg_of c2)" "### 🙋 Needs your decision (1)"
+has "under the Your call header" "$(msg_of c2)" "**🙋 Your call**"
 lacks "and not in another cluster's brief" "$(msg_of c1)" "kit skills on"
 python3 - "$DWARVES_HERMES_LINKS" <<'PYEOF'
 import json, sys

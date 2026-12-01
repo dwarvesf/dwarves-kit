@@ -14,7 +14,7 @@ set -uo pipefail
 # Hermetic git: no inherited repo env (GIT_DIR/GIT_COMMON_DIR/...), no user
 # config, no real HOME -- the suite must behave identically on any host.
 unset $(git rev-parse --local-env-vars)
-VR_HOME="$(mktemp -d)"; HOME="$VR_HOME"; export HOME
+VR_HOME="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; HOME="$VR_HOME"; export HOME
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 GL="$KIT_DIR/lib/gate/gate-ledger.sh"
@@ -24,7 +24,7 @@ RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ]; then echo -e "  ${GREEN}PASS${NC} $1"; PASS=$((PASS+1)); else echo -e "  ${RED}FAIL${NC} $1"; FAIL=$((FAIL+1)); fi; }
 
 TMPS=("$VR_HOME")
-_mk() { local d; d="$(mktemp -d)"; TMPS+=("$d"); printf '%s' "$d"; }
+_mk() { local d; d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; TMPS+=("$d"); printf '%s' "$d"; }
 cleanup() { local d; for d in "${TMPS[@]:-}"; do [ -n "$d" ] && rm -rf "$d" 2>/dev/null; done; }
 trap cleanup EXIT
 
@@ -200,7 +200,7 @@ ROUND | close | token=$T verdict=APPROVED"
 fi
 
 # ---------------------------------------------------------------------------
-# C3: NEEDS-REVISION with R6 pass: validate skipped + caught=true, design-record
+# C3: NEEDS-REVISION with R6 pass: validate rejected + caught=true, design-record
 # ran + caught=false. Summary default `<critical> critical`.
 # ---------------------------------------------------------------------------
 if want C3; then
@@ -209,7 +209,7 @@ if want C3; then
   T="$(gl validate-round open vr-c3 "$SP")"
   gl validate-round close vr-c3 "$T" verdict=NEEDS-REVISION critical=2 warnings=1 agents=7 r6="design-bearing=no pass" summary="stale fixture" >/dev/null 2>&1
   EXP="ROUND | closing | token=$T kind=close verdict=NEEDS-REVISION critical=2 warnings=1 agents=7 | design-bearing=no pass | stale fixture
-GATE | validate | skipped | NEEDS REVISION: stale fixture
+GATE | validate | rejected | NEEDS-REVISION: stale fixture
 OUTCOME | validate | end | at=E caught=true dur_s=D
 GATE | design-record | ran | design-bearing=no pass
 OUTCOME | design-record | end | at=E caught=false dur_s=D
@@ -221,7 +221,7 @@ ROUND | close | token=$T verdict=NEEDS-REVISION"
   T="$(gl validate-round open vr-c3 "$SP")"
   gl validate-round close vr-c3 "$T" verdict=NEEDS-REVISION critical=2 warnings=0 agents=4 r6="design-bearing=yes pass" >/dev/null 2>&1
   G="$(tailn vr-c3 6 | sed -n '2p')"
-  assert "C3 missing summary defaults to '<critical> critical'" "$([ "$G" = 'GATE | validate | skipped | NEEDS REVISION: 2 critical' ]; echo $?)"
+  assert "C3 missing summary defaults to '<critical> critical'" "$([ "$G" = 'GATE | validate | rejected | NEEDS-REVISION: 2 critical' ]; echo $?)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -234,7 +234,7 @@ if want C4; then
   T="$(gl validate-round open vr-c4 "$SP")"
   gl validate-round close vr-c4 "$T" verdict=NEEDS-REVISION critical=1 warnings=0 agents=5 r6="design-bearing=yes critical: empty Design section" summary="1 critical" >/dev/null 2>&1
   EXP="ROUND | closing | token=$T kind=close verdict=NEEDS-REVISION critical=1 warnings=0 agents=5 | design-bearing=yes critical: empty Design section | 1 critical
-GATE | validate | skipped | NEEDS REVISION: 1 critical
+GATE | validate | rejected | NEEDS-REVISION: 1 critical
 OUTCOME | validate | end | at=E caught=true dur_s=D
 GATE | design-record | skipped | critical: empty Design section
 OUTCOME | design-record | end | at=E caught=true dur_s=D
@@ -695,6 +695,29 @@ OUTCOME | design-record | end | at=E caught=false dur_s=D
 ROUND | incomplete | token=$T"
   assert "C10d resume completes the full incomplete block" "$([ "$(tailn vr-c10d 6)" = "$EXP" ]; echo $?)"
 
+  # a half-written close from before the hyphen spelling (space form) resumes cleanly
+  new_log
+  T="$(gl validate-round open vr-c10d "$SP")"
+  printf '%s | ROUND | closing | token=%s kind=close verdict=NEEDS-REVISION critical=1 warnings=0 agents=3 | design-bearing=no pass | 1 critical\n' "$TS" "$T" >> "$(ledger vr-c10d)"
+  printf '%s | GATE | validate | skipped | NEEDS REVISION: 1 critical\n' "$TS" >> "$(ledger vr-c10d)"
+  gl validate-round close vr-c10d "$T" >/dev/null 2>&1; RC=$?
+  assert "C10d legacy space-form line resumes: exits 0" "$([ "$RC" = 0 ]; echo $?)"
+  G=$(grep -c ' | GATE | validate | skipped' "$(ledger vr-c10d)")
+  assert "C10d legacy space-form line not duplicated" "$([ "$G" = 1 ]; echo $?)"
+
+  # a half-written close from before the rejected state (skipped NEEDS-REVISION) resumes
+  # without a second validate line, and the rest of the block is written
+  new_log
+  T="$(gl validate-round open vr-c10d "$SP")"
+  printf '%s | ROUND | closing | token=%s kind=close verdict=NEEDS-REVISION critical=1 warnings=0 agents=3 | design-bearing=no pass | 1 critical\n' "$TS" "$T" >> "$(ledger vr-c10d)"
+  printf '%s | GATE | validate | skipped | NEEDS-REVISION: 1 critical\n' "$TS" >> "$(ledger vr-c10d)"
+  gl validate-round close vr-c10d "$T" >/dev/null 2>&1; RC=$?
+  assert "C10d pre-rejected skipped line resumes: exits 0" "$([ "$RC" = 0 ]; echo $?)"
+  G=$(grep -c ' | GATE | validate | ' "$(ledger vr-c10d)")
+  assert "C10d pre-rejected skipped line not duplicated by a rejected line" "$([ "$G" = 1 ]; echo $?)"
+  assert "C10d pre-rejected resume writes the design-record gate" "$(grep -q ' | GATE | design-record | ran | ' "$(ledger vr-c10d)"; echo $?)"
+  assert "C10d pre-rejected resume ends with ROUND close" "$([ "$(tailn vr-c10d 1)" = "ROUND | close | token=$T verdict=NEEDS-REVISION" ]; echo $?)"
+
   # a forged line after `closing` is foreign, never adopted: both resume paths
   # must list it on stderr, refuse 1, and leave the ledger byte-identical
   new_log
@@ -809,6 +832,11 @@ EOF
   O1="$(env DWARVES_KIT_LOG_DIR="$D1" bash "$GL" report --period month 2>/dev/null)"
   O2="$(env DWARVES_KIT_LOG_DIR="$D2" bash "$GL" report --period month 2>/dev/null)"
   assert "C12 report --period month non-empty (run inside the window)" "$([ -n "$O1" ] && { trap '' PIPE; echo "$O1" | grep -q 'vr-c12'; } && echo 0 || echo 1)"
+  # The header's `since <now-30d>` stamp has one-second resolution and the two calls run
+  # back to back, so a second boundary between them moves it. Mask the stamp; the rows
+  # and totals stay byte-compared.
+  O1="$(printf '%s\n' "$O1" | sed 's/since [0-9T:Z-]*)/since STAMP)/')"
+  O2="$(printf '%s\n' "$O2" | sed 's/since [0-9T:Z-]*)/since STAMP)/')"
   assert "C12 report --period month byte-identical" "$([ "$O1" = "$O2" ]; echo $?)"
   # python marker readers
   A1="$(env DWARVES_KIT_LOG_DIR="$D1" python3 -c "import sys,os;from pathlib import Path;sys.path.insert(0,'$KIT_DIR/lib/stats/src');from stats.adapters import read_kit_gates;print(read_kit_gates(Path(os.environ['DWARVES_KIT_LOG_DIR'])/'runs'))" 2>/dev/null)"

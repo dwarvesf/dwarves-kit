@@ -5,10 +5,12 @@
 # INJECTED aggregate (--aggregate-file) and MOCKED LLM seams (LEARN_PROPOSE_INTERPRETER /
 # LEARN_PROPOSE_VERIFIER), so the propose-only / cite-the-number / dedup-hard disciplines
 # are proven without a live model or live stats. Stage 1 (the live stats aggregate) is
-# proven by the LIVE run in docs/verification/loop-05-retro-cycle.md.
+# proven by the LIVE run in history/2026-10-27:docs/verification/loop-05-retro-cycle.md.
 #
 # Run: bash tests/test-reflect-propose.sh
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROPOSE="$KIT_DIR/lib/reflect/propose.py"
@@ -25,7 +27,7 @@ assert_true() { if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1"; fi; }
 # A fresh sandbox per test: an injected aggregate, a HOLDS interpreter+verifier by default,
 # isolated staging/board/ledger. Sets TD, AGG, STAGING, BACKLOG. Exports the seams.
 setup() {
-  TD="$(mktemp -d)"; SANDBOXES+=("$TD")
+  TD="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; SANDBOXES+=("$TD")
   AGG="$TD/agg.json"; STAGING="$TD/staging.md"; BACKLOG="$TD/BACKLOG.md"
   cat > "$AGG" <<'EOF'
 {"window":{"days":30,"megas":null,"rids":["loop-05","loop-04"],"n_rids":2},
@@ -268,14 +270,14 @@ assert_true "subprocess-fail: 0 candidates, staging untouched" "$([ ! -f "$STAGI
 # retype one to act on it, and so nobody did. Same disease session-intel had (T6).
 echo ""
 echo "== T7: reflect propose --retro stages a retro's action items =="
-RT="$(mktemp -d)"
+RT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 cat > "$RT/RETRO-2026-07-15.md" <<'EOF'
 # Retro: a cycle
 ## What worked
 - the negative controls.
 ## Action items
-- [ ] Route Explore subagents to Haiku instead of the inherited Opus -- owner: @tieubao -- deadline: 2026-07-22
-- [ ] Compose commit subjects under 72 chars -- owner: tieubao
+- [ ] Route Explore subagents to Haiku instead of the inherited Opus -- owner: @acme-dev -- deadline: 2026-07-22
+- [ ] Compose commit subjects under 72 chars -- owner: acme-dev
 - [x] Close the money-gate snake_case hole
 - [ ] [concrete change] -- owner: [person] -- deadline: [date]
 ## Kit feedback
@@ -289,11 +291,11 @@ OUT="$(python3 "$PROPOSE" --retro "$RT/RETRO-2026-07-15.md" --staging "$RSTG" --
 assert_true "T7a: the two OPEN action items are staged" $?
 grep -q '^## \[staged\] Route Explore subagents to Haiku instead of the inherited Opus$' "$RSTG"
 assert_true "T7b: the title is the change alone (owner/deadline stripped, not swallowed)" $?
-grep -q '^- Source: retro 2026-07-15 | RETRO-2026-07-15.md owner=@tieubao' "$RSTG"
-assert_true "T7c: owner rides on the citation as a GitHub handle (@tieubao)" $?
+grep -q '^- Source: retro 2026-07-15 | RETRO-2026-07-15.md owner=@acme-dev' "$RSTG"
+assert_true "T7c: owner rides on the citation as a GitHub handle (@acme-dev)" $?
 # The second item writes a BARE handle; it must be normalized to @handle, not passed through.
-grep -c 'owner=@tieubao' "$RSTG" | grep -q '^2$'
-assert_true "T7c2: a bare handle is normalized to @tieubao (both items)" $?
+grep -c 'owner=@acme-dev' "$RSTG" | grep -q '^2$'
+assert_true "T7c2: a bare handle is normalized to @acme-dev (both items)" $?
 
 # NEGATIVE CONTROL: a CHECKED item is already done; staging it would propose finished work.
 grep -q 'snake_case' "$RSTG" && bad "T7d NC: a [x] item was staged" || ok "T7d NC: a checked [x] item is NOT staged"
@@ -329,7 +331,7 @@ printf '# registry\nother  %s/other/BACKLOG.md\n' "$TD" > "$TD/boards.txt"
 cat > "$TD/megagoals/nft-migration/TODO.md" <<'EOF'
 # TODO
 
-- [ ] Retire the legacy indexer -- owner: @tieubao
+- [ ] Retire the legacy indexer -- owner: @acme-dev
 - [x] Backfill the token metadata
 EOF
 mock_interp '[
@@ -366,8 +368,8 @@ assert_true "off: exit 0" "$([ $RC -eq 0 ]; echo $?)"
 assert_true "off: no staging file written" "$([ ! -f "$STAGING" ]; echo $?)"
 assert_true "off: the block is printed on stdout" "$({ trap '' PIPE; echo "$OUT" 2>/dev/null || :; } | grep -q '## \[staged\] Printed not staged'; echo $?)"
 assert_true "off: the summary says it did not stage" "$({ trap '' PIPE; echo "$OUT" 2>/dev/null || :; } | grep -q 'BACKLOG_STAGE_AUTO is off'; echo $?)"
-RT="$(mktemp -d)"; SANDBOXES+=("$RT")
-printf '# Retro\n## Action items\n- [ ] Print this retro item -- owner: @tieubao\n' > "$RT/RETRO-2026-09-18.md"
+RT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; SANDBOXES+=("$RT")
+printf '# Retro\n## Action items\n- [ ] Print this retro item -- owner: @acme-dev\n' > "$RT/RETRO-2026-09-18.md"
 printf '| ID | Item | Notes | Status |\n|---|---|---|---|\n' > "$RT/BACKLOG.md"
 OUT="$(env -u BACKLOG_STAGE_AUTO python3 "$PROPOSE" --retro "$RT/RETRO-2026-09-18.md" --staging "$RT/staging.md" --backlog "$RT/BACKLOG.md" 2>&1)"; RC=$?
 assert_true "off --retro: exit 0" "$([ $RC -eq 0 ]; echo $?)"

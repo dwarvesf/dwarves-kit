@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # test-wrap-deploy.sh -- the default-branch and deploy-wait cases; split out of tests/test-wrap.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
 
@@ -309,7 +309,7 @@ chk_has "commands/wrap.md takes follow all, and all only right after follow" "$W
 chk_has "commands/wrap.md resolves the mode through follow-mode" "$WRAP_MD" "bin/wrap follow-mode [lanes|all]"
 chk_has "the off mode drafts one exact FYI row" "$WRAP_MD" "| STATE | wrap.follow_through is off, <n> in-lane items stay REPORTED; /kit:wrap follow builds them | |"
 chk_has "the lead creates worktrees serially before dispatch" "$WRAP_MD" "create the worktree first, serially, from the lead"
-chk_has "a full-lane PR opens as a draft titled from the feature commit" "$WRAP_MD" "gh pr create --draft --head <branch> --title \"<the feature commit subject the worker reported>\""
+chk_has "a full-lane PR opens as a draft titled from the feature commit" "$WRAP_MD" "bin/wrap land --draft <wt> --title \"<the feature commit subject the worker reported>\""
 chk_no "no step-10 PR is titled by a bare --fill" "$WRAP_MD" '--fill`'
 chk_has "a follow-through PR takes the first commit title" "$WRAP_MD" "gh pr create --head <branch> --fill-first"
 chk_has "the draft and the removed worktree keep a later wrap from merging it" "$WRAP_MD" "\`wrap merge --apply\` skips a draft, and no worktree is left for a later wrap's step 3"
@@ -333,14 +333,14 @@ chk_has "step 10 keeps Needs-you class rows out" "$WRAP_MD" "is a \`Needs you\` 
 chk_has "step 10 runs full-lane items only in all mode" "$WRAP_MD" "(c) FULL, \`all\` mode only"
 chk_has "step 10 never merges a full-lane PR" "$WRAP_MD" "**Wrap never merges a full-lane PR, green or not.**"
 chk_has "step 10 says why a full-lane PR waits for the operator" "$WRAP_MD" "its design is the one thing the operator must see before it lands"
-chk_has "a spec-validate BLOCK or second NEEDS REVISION stops a full-lane candidate" "$WRAP_MD" "reported: spec-validate BLOCK|NEEDS REVISION: <criticals>"
+chk_has "a spec-validate BLOCK or second NEEDS-REVISION stops a full-lane candidate" "$WRAP_MD" "reported: spec-validate BLOCK|NEEDS-REVISION: <criticals>"
 chk_has "step 10 keeps the own-PR refusal" "$WRAP_MD" "Every refusal above step 10 still holds: never merge a PR the operator did not open, never force-push"
 # Step 0's stop protects the main checkout. Two real sessions read "leave that repo alone" as
 # "build nothing there" and reported in-lane candidates that a worktree build never touches.
 chk_has "step 0 scopes the stop to main-checkout writes" "$WRAP_MD" "STOP every write to that repo's MAIN CHECKOUT"
 chk_has "step 0 says the stop covers exactly the checkout writes" "$WRAP_MD" "so it covers exactly the steps that write one of those"
 chk_has "step 0 keeps land stopped, with the reason" "$WRAP_MD" "\`bin/wrap land\` without \`--no-pull\` (its closing fast-forward pull writes the checkout)"
-chk_has "step 0 keeps the pull, stash and pop, and the stray-commits move stopped" "$WRAP_MD" "the stray-commits move of the default branch, the activity line (step 6)"
+chk_has "step 0 keeps the pull, stash and pop, and the stray-commits move stopped" "$WRAP_MD" "the stray-commits move of the default branch, the activity line (step 8)"
 chk_has "step 0 says the stop does not cover the merge or the own-worktree tidy" "$WRAP_MD" "The stop does NOT cover the merge or the own-worktree tidy"
 chk_has "step 0 merges under a stop with merge --apply --no-pull" "$WRAP_MD" "as \`bin/wrap merge --apply --no-pull --pr <n> <repo>\`"
 chk_has "step 0 gives the verb's skip line for a PR the main checkout holds" "$WRAP_MD" "\`SKIP #<n>: head <branch> is checked out in the main checkout (--no-pull)\`"

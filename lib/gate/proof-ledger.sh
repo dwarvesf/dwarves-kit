@@ -15,7 +15,10 @@
 #                 Pass = a fresh verification entry with a green run AND a NEGATIVE CONTROL
 #                 ([gate] negative_control = full drops the control unless a hard path or a
 #                 full-lane spec is involved; default `always`).
-#   inert      -- docs / comments / cosmetic (markdown-only diff). Pass (no ritual).
+#   inert      -- docs / comments / cosmetic: a diff made only of *.md/*.txt, .kit.toml, or documentation
+#                 and asset files under a docs/ tree (generated .html/.svg/.png included). Also a push whose
+#                 committed paths are all board files (_meta/BACKLOG.md, BACKLOG.md, _meta/archive/BACKLOG*.md),
+#                 whatever else sits uncommitted in the checkout. Pass (no ritual).
 #
 # "Fresh" = the branch diff itself added/modified the docs/verification/*.md entry, so an
 # old proof from unrelated work does not satisfy a new change.
@@ -59,11 +62,16 @@ source "$LIB_ROOT/ledger/ledger.sh" || { echo "FATAL: lib/ledger/ledger.sh missi
 # dependency on kit-config.sh is explicit, not incidental to another lib's internals.
 # shellcheck source=lib/config/kit-config.sh
 source "$LIB_ROOT/config/kit-config.sh" || { echo "FATAL: lib/config/kit-config.sh missing or unreadable" >&2; exit 1; }
+# The proof class names and the stateful words both classifiers share (lib/gate/proof-classes.tsv).
+# shellcheck source=lib/gate/proof-classes.sh
+source "$PROOF_LEDGER_DIR/proof-classes.sh" || exit 1
+# shellcheck source=lib/proof/digest.sh
+source "$LIB_ROOT/proof/digest.sh" || { echo "FATAL: lib/proof/digest.sh missing or unreadable" >&2; exit 1; }
 # shellcheck source=lib/spec/spec-find.sh
 # A stale install without spec-find.sh keeps the root-only lookup (mirrors hooks/ship-gate.sh).
 if ! source "$LIB_ROOT/spec/spec-find.sh" 2>/dev/null; then
-  spec_files() { ls "$1"/docs/specs/SPEC-*.md 2>/dev/null; return 0; }
-  spec_for_slug() { [ -n "$2" ] || return 0; ls "$1"/docs/specs/SPEC-*-"$2".md 2>/dev/null | head -1 || true; return 0; }
+  spec_files() { ls "$1"/docs/specs/SPEC-*.md 2>/dev/null; return 0; } # spec-active-ok: stale-install fallback, the shared lookup is missing from an old install
+  spec_for_slug() { [ -n "$2" ] || return 0; ls "$1"/docs/specs/SPEC-*-"$2".md 2>/dev/null | head -1 || true; return 0; } # spec-active-ok: stale-install fallback, the shared lookup is missing from an old install
 fi
 kit_migrate_log_dir || true
 LOG_DIR="$(kit_resolve_log_dir)" || exit 1
@@ -87,12 +95,38 @@ _changed() {
 
 _subjects() { git -C "$1" log "$2"..HEAD --format='%s' 2>/dev/null || true; }
 
+# _nondoc_paths: stdin paths minus the docs. A doc is *.md, *.txt, *.markdown, a .kit.toml, or a file in a docs/
+# tree with a documentation or asset extension (html, htm, svg only under the repo-root docs/). A secret-shaped
+# path (case-insensitive) is never a doc. Build files (package.json, Makefile, compose, toml, yaml) are not on
+# the allowlist, so they keep their class.
+_nondoc_paths() {
+  awk '{ lc = tolower($0) }
+    lc ~ /(^|\/)[^\/]*credentials?[^\/]*$|(^|\/)secrets?\/|\.(pem|key|p12|pfx)$|(^|\/)\.env/ { print; next }
+    $0 ~ /\.(md|txt|markdown)$/ || $0 ~ /(^|\/)\.kit\.toml$/ { next }
+    ($0 ~ /(^|\/)docs\// && $0 ~ /\.(rst|adoc|png|jpe?g|gif|webp|pdf|csv)$/) || ($0 ~ /^docs\// && $0 ~ /\.(html?|svg)$/) { next }
+    { print }'
+}
+
 classify() {
   local root="${1:-}" base="${2:-}"
   [ -n "$root" ] && [ -n "$base" ] || { echo "usage: classify <root> <base>" >&2; return 64; }
   local changed subjects blob
   changed="$(_changed "$root" "$base")"
-  [ -n "$changed" ] || { echo inert; return 0; }   # empty diff: nothing to gate
+  [ -n "$changed" ] || { pc_emit inert; return 0; }   # empty diff: nothing to gate
+
+  # board-only: begin
+  # A push whose COMMITTED paths are all board files (the backlog, its archive) is inert: a row flip
+  # or filing carries no behavior. It reads base..HEAD alone, because only commits ship, so an
+  # unrelated dirty or untracked file in a shared checkout cannot turn a board flip into a
+  # behavioral push. An empty or unreadable diff (bad base, git error) skips this rule and falls
+  # through to the path rules below. Capture the non-board paths, never `grep -q` (pipefail SIGPIPE).
+  local committed notboard
+  committed="$(git -C "$root" diff --name-only --no-renames "$base"..HEAD 2>/dev/null)" || committed=""
+  if [ -n "$committed" ]; then
+    notboard="$(printf '%s\n' "$committed" | awk '$0 !~ /^(_meta\/BACKLOG\.md|BACKLOG\.md|_meta\/archive\/BACKLOG[^\/]*\.md)$/')"
+    [ -n "$notboard" ] || { pc_emit inert; return 0; }
+  fi
+  # board-only: end
 
   # inert FIRST: a markdown/txt-only diff is docs, never load-bearing, regardless of what the
   # commit subject says. Checking stateful keywords against the subject before this misread a
@@ -101,8 +135,10 @@ classify() {
   # where the ledger lives), never project behavior: a .kit.toml-only diff owes no proof-of-done,
   # whatever key it touches; otherwise flipping a [gate] key would itself be gated. A diff that
   # also touches code is classified by the code.
-  if [ -z "$(printf '%s\n' "$changed" | grep -vE '\.(md|txt|markdown)$|(^|/)\.kit\.toml$')" ]; then
-    echo inert; return 0
+  # A docs tree counts as docs: a generated HTML/SVG/PNG drawing set under docs/ holds JS and images but
+  # ships no behavior (see _nondoc_paths for what stays code). Any other file keeps its own class.
+  if [ -z "$(printf '%s\n' "$changed" | _nondoc_paths)" ]; then
+    pc_emit inert; return 0
   fi
 
   # Subject words count only when a non-doc path is also a non-test path. A tests-only diff
@@ -115,17 +151,19 @@ classify() {
   # tests, and a nested test/ dir (k8s/overlays/test/) is not a test tree.
   local code_ext='(py|go|rs|rb|js|jsx|ts|tsx|sh|bash|swift|kt|java|ex|exs)'
   subjects=""
-  if [ -n "$(printf '%s\n' "$changed" | grep -vE '\.(md|txt|markdown)$|(^|/)\.kit\.toml$' \
+  if [ -n "$(printf '%s\n' "$changed" | _nondoc_paths \
        | grep -vE "^(tests?|__tests__)/|(^|/)__tests__/|(^|/)test_[^/]*\.${code_ext}\$|[._]test\.${code_ext}\$")" ]; then
     subjects="$(_subjects "$root" "$base")"
   fi
   blob="$(printf '%s\n%s' "$changed" "$subjects" | tr 'A-Z' 'a-z')"
   # stateful: deploy / migration / data / persistent-state signals (only reached when the diff
   # touches non-doc files, so a docs-only commit can no longer be misclassified by its subject).
-  if grep -qE 'deploy|rollout|production|migrat|schema|data[ -]model|database|/db/|\bseed\b|backup|restore|persistent|drop .*(table|column)|alter table|data loss' < <(printf '%s' "$blob"); then
-    echo stateful; return 0
+  # Shared words come from proof-classes.tsv; the diff-only extras (a /db/ path, the word seed) stay here.
+  local stateful_re; stateful_re="$(pc_stateful_ere)|/db/|\bseed\b"
+  if grep -qE "$stateful_re" < <(printf '%s' "$blob"); then
+    pc_emit stateful; return 0
   fi
-  echo behavioral
+  pc_emit behavioral
 }
 
 # deployable <root> <base>: prints yes|no by mapping classify()'s existing "stateful" class
@@ -352,6 +390,20 @@ _captured_output() {
 }
 _has_captured_output() { [ -n "$(_captured_output)" ]; }
 
+# _green_marks: stdin = proof text. 0 when the text carries a green-run marker; the FAIL/INCONCLUSIVE
+# veto on the last Verdict line stays with the caller (last_ok). A bare PASS in prose is NOT a marker.
+#   (a) the last line-start `Verdict:` is PASS    (b) an `Exit: 0` line
+#   (c) a table cell starting PASS/PASSED, and no cell that is exactly FAIL/INCONCLUSIVE
+#   (d) a line-start `PASS` harness token
+_green_marks() {
+  local t lv; t="$(cat)"
+  grep -qE 'Exit:[[:space:]]*0' <<<"$t" && return 0
+  lv="$(grep -iE '^[[:space:]]*Verdict:' <<<"$t" | tail -1)"
+  grep -qiE '^[[:space:]]*Verdict:[[:space:]]*PASS' <<<"$lv" && return 0
+  { grep -qE '\|[[:space:]]*PASS(ED)?([[:space:]][^|]*)?(\||$)' <<<"$t" || grep -qE '^PASS[[:space:]]' <<<"$t"; } || return 1
+  ! grep -qE '\|[[:space:]]*(FAIL|INCONCLUSIVE)[[:space:]]*(\||$)' <<<"$t"
+}
+
 # _negctl_required <root> <base> <slug>: prints yes|no, whether a behavioral proof must carry a
 # NEGATIVE CONTROL. [gate] negative_control = always (default, every behavioral change) | full
 # (only a hard-path diff per lane-classify, or a spec whose Lane: is full). A project-level
@@ -366,14 +418,14 @@ _negctl_required() {
     full) kit_config_tracked_clean "$root/.kit.toml" && mode=full ;;
   esac
   [ "$mode" = full ] || { echo yes; return 0; }
-  [ -z "$slug" ] || spec="$(spec_for_slug "$root" "$slug")"
+  [ -z "$slug" ] || spec="$(spec_for_slug "$root" "$slug")" # spec-active-ok: the enforcement name pick, the answer spec_active returns by default
   if [ -n "${spec:-}" ]; then
     lane="$(grep -m1 -iE '^(\*\*)?Lane(\*\*)?:' "$spec" 2>/dev/null | sed -E 's/^(\*\*)?[Ll]ane(\*\*)?:(\*\*)?[[:space:]]*//; s/[[:space:]].*$//')"
     [ "$lane" = full ] && { echo yes; return 0; }
   fi
   local LC="$LIB_ROOT/classify/lane-classify.sh"
   [ -f "$LC" ] || { echo yes; return 0; }
-  [ -z "$(KIT_PROJECT_ROOT="$root" bash "$LC" floor "$root" "$base" 2>/dev/null)" ] || { echo yes; return 0; }
+  [ -z "$(KIT_FLOOR_SQLI_CARVEOUT=0 KIT_PROJECT_ROOT="$root" bash "$LC" floor "$root" "$base" 2>/dev/null)" ] || { echo yes; return 0; }
   changed="$(_changed "$root" "$base" | tr '\n' ' ')"
   grep -qx 'flags: hard-path' < <(KIT_PROJECT_ROOT="$root" bash "$LC" explain --files "$changed" "negative control check" 2>/dev/null) \
     && { echo yes; return 0; }
@@ -471,7 +523,7 @@ _visual_proof() {
     assets_local=yes
   fi
 
-  local reasons="" pending=0 fetches=0 m mfile mslug n st url sha f by got
+  local reasons="" pending=0 fetches=0 m mfile mslug st url sha f by got
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     mfile="$root/$m"; [ -f "$mfile" ] || continue
@@ -481,9 +533,7 @@ _visual_proof() {
     mslug="$(jq -r '.slug // empty' "$mfile" 2>/dev/null)"
     [ -n "$mslug" ] || mslug="$(basename "$(dirname "$m")")"
     # Upload progress is the gitignored queue file, never the manifest: a leftover
-    # .pending line (or a legacy pending status) is what the flush hint points at.
-    n="$(jq '[.assets[]? | select(.status == "pending")] | length' "$mfile" 2>/dev/null)"
-    [ "${n:-0}" -gt 0 ] 2>/dev/null && pending=1
+    # .pending line is what the flush hint points at.
     _visual_slug_ok "$mslug" && [ -s "$root/.kit/proof-assets/$mslug/.pending" ] && pending=1
     # fields joined on \x1f, never \t: read collapses consecutive IFS whitespace, so an
     # empty url/sha256 would shift the file field into url's slot.
@@ -529,7 +579,7 @@ _visual_proof() {
       if ! got="$($PROOF_ASSET_FETCH "$url?kit-check=$(date +%s)" 2>/dev/null | shasum -a 256 | awk '{print $1}')"; then
         reasons="${reasons}fetch failed: $url"$'\n'; continue
       fi
-      [ "$got" = "$sha" ] && return 0
+      [ "$got" = "$(proof_digest_hex "$sha")" ] && return 0   # sha256:<hex> or the older bare hex
       reasons="${reasons}hash mismatch: $url"$'\n'
     done < <(jq -r '.assets[]? | [(.status // ""), (.url // ""), (.sha256 // ""), (.file // ""), (.bytes // "")] | join("\u001f")' "$mfile" 2>/dev/null)
   done <<< "$manifests"
@@ -603,7 +653,7 @@ check() {
         # noisy run, so only the most recent Verdict: line in the file decides.
         last_v="$(grep -iE '^[[:space:]]*Verdict:' "$p" | tail -1)"
         has_negctl=1; { [ "$negctl_req" = no ] || grep -qi 'NEGATIVE CONTROL' "$p"; } && has_negctl=0
-        has_green=1; [ "$has_out" -eq 0 ] && { grep -qE 'Exit:[[:space:]]*0|VERDICT: PASS|Verdict: PASS|PASS' "$p" || _has_committed_image "$p" "$root"; } && has_green=0
+        has_green=1; [ "$has_out" -eq 0 ] && { _green_marks < "$p" || _has_committed_image "$p" "$root"; } && has_green=0
         last_ok=1; ! printf '%s' "$last_v" | grep -qiE 'Verdict:[[:space:]]*(INCONCLUSIVE|FAIL)' && last_ok=0
         if [ "$has_negctl" -eq 0 ] && [ "$has_green" -eq 0 ] && [ "$last_ok" -eq 0 ]; then
           ok=0; break
@@ -640,7 +690,7 @@ check() {
         # order, so the union's final Verdict: line is the latest run's.
         last_v="$(printf '%s' "$content" | grep -iE '^[[:space:]]*Verdict:' | tail -1)"
         has_negctl=1; { [ "$negctl_req" = no ] || grep -qi 'NEGATIVE CONTROL' < <(printf '%s' "$content"); } && has_negctl=0
-        has_green=1; [ "$has_out" -eq 0 ] && { grep -qE 'Exit:[[:space:]]*0|VERDICT: PASS|Verdict: PASS|PASS' < <(printf '%s' "$content") || [ "$grp_img" -eq 0 ]; } && has_green=0
+        has_green=1; [ "$has_out" -eq 0 ] && { _green_marks < <(printf '%s' "$content") || [ "$grp_img" -eq 0 ]; } && has_green=0
         last_ok=1; ! printf '%s' "$last_v" | grep -qiE 'Verdict:[[:space:]]*(INCONCLUSIVE|FAIL)' && last_ok=0
         if [ "$has_negctl" -eq 0 ] && [ "$has_green" -eq 0 ] && [ "$last_ok" -eq 0 ]; then
           ok=0; break

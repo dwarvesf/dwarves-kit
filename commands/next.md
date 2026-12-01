@@ -8,7 +8,7 @@ You are a task dispatcher. Read the spec, find the next task to work on, and set
 
 ### Step 1: Find the next task
 
-Read the active spec. Resolve it the same way the hooks do (the dual-mode rule): among `docs/specs/SPEC-*.md`, take the lone non-SHIPPED/PARKED spec; if several are live, pick the one whose slug matches the current git branch; if the branch match is zero or ambiguous, ask the user which spec (do NOT guess). `docs/specs/SPEC-NNN-<slug>.md` is the sole active-spec location (root only).
+Read the active spec. Resolve it with the one lookup the hooks use: `bash lib/spec/spec-active.sh --live --branch "$(git branch --show-current)" .` (a lone open spec, or the open spec whose slug matches the branch); on `ambiguous` lines or none, ask the user which spec (do NOT guess). `docs/specs/SPEC-NNN-<slug>.md` is the sole active-spec location (root only).
 
 Find the first task that is:
 - Not marked as done (`[x]` or `DONE`)
@@ -53,7 +53,7 @@ For the selected task, gather:
 
 Say: "Ready to implement. Work through the acceptance criteria one by one. When done, run `/kit:next` again for the next task, or `/kit:review` to review your changes."
 
-**Also remind**: "As you implement, maintain `docs/implementation-notes/<spec-slug>.md`. Append an entry whenever you make a decision the spec did not pin down, deviate from the spec, hit a tradeoff worth surfacing, discover a missing constraint, or hit an open question you'd want the operator to confirm or revise. Entry shape: `## YYYY-MM-DD HH:MM <title>` with Context / Decision / Why / Alternatives considered / Impact / Open questions lines. If the task runs with zero deviations, append a one-line `No deviations; matches the spec verbatim` entry so the absence is intentional. The file is surfaced in the `/wrap-session` LAB_LOG line and the PR description."
+**Also remind**: "As you implement, maintain `docs/implementation-notes/<spec-slug>.md`. Append an entry whenever you make a decision the spec did not pin down, deviate from the spec, hit a tradeoff worth surfacing, discover a missing constraint, or hit an open question you'd want the operator to confirm or revise. Entry shape: `## YYYY-MM-DD HH:MM <title>` with Context / Decision / Why / Alternatives considered / Impact / Open questions lines. If the task runs with zero deviations, append a one-line `No deviations; matches the spec verbatim` entry so the absence is intentional. The file is surfaced in the `/kit:wrap` LAB_LOG line and the PR description."
 
 If the file does not yet exist, create it with a short header (`# Implementation notes: <spec-slug>` + a one-line pointer to the spec path) before handing off, so the implementor only has to append.
 
@@ -68,7 +68,7 @@ If the user runs `/kit:next` again:
 
 ## Edge cases
 
-- **All tasks done**: "All tasks in the spec are complete. Run `/kit:review` for code review, then `/kit:ship` to merge." Then surface the `_meta/BACKLOG.md` Active queue (read-only; the Schema there defines the columns) as "what's left next", plus any `.claude/goals/` drafts (top-level `*.md` only; archived drafts under `.claude/goals/done/` are skipped), so the next item can be picked with `/kit:assign ID-NNN`. Degrade gracefully on a malformed queue; never mutate.
+- **All tasks done**: "All tasks in the spec are complete. Run `/kit:review` for code review, then `/kit:ship` to merge." Then surface the `_meta/BACKLOG.md` Active queue (read-only; the Schema there defines the columns) as "what's left next", plus any `.claude/goals/` drafts (top-level `*.md` only; archived drafts under `.claude/goals/done/` are skipped), so the next item can be picked with `/kit:assign ID-NNN`. Skip the queue when the checkout has no `_meta/BACKLOG.md`. Degrade gracefully on a malformed queue; never mutate.
 - **No spec found**: "No spec found. Run `/kit:spec` to generate one first."
 - **Ambiguous spec** (several live `docs/specs/` specs, no single branch match): list them and ask which to work on; do not pick one silently (mirrors the hooks' `spec:ambiguous(...)`).
 - **Blocked task**: "TASK-[ID] depends on TASK-[X] which is not yet done. Complete TASK-[X] first, or choose a different task."

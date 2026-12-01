@@ -19,7 +19,7 @@
 #   --n N          merged PRs to replay (default 30)
 #   --ta PATH      the bin/test-affected copy under test (default: bin/test-affected of this checkout)
 #   --compare PATH a second copy (for example master's); adds its picked count as the "before" column
-#   --repo R       GitHub repo for `gh pr list` (default dwarvesf/dwarves-kit)
+#   --repo R       GitHub repo for `gh pr list` (default consolelabs/devkit)
 # Env: TA_REPLAY_PRS_FILE=<file of "<pr> <merge sha>" lines> skips gh (offline replay, the unit tests).
 # Exit: 0 no MISS, 1 any MISS, 2 usage or setup trouble.
 set -uo pipefail
@@ -28,7 +28,7 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 
 die() { echo "test-affected-replay: $*" >&2; exit 2; }
 
-N=30 TA="$ROOT/bin/test-affected" CMP="" REPO="dwarvesf/dwarves-kit"
+N=30 TA="$ROOT/bin/test-affected" CMP="" REPO="consolelabs/devkit"
 while [ $# -gt 0 ]; do
   case "$1" in
     --n) [ $# -ge 2 ] || die "--n needs a number"; N="$2"; shift 2 ;;

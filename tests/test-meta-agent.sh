@@ -52,7 +52,7 @@ grep -q '2b-0' "$EX" && bad "execute.md has no 2b-0 persona step" || ok "execute
 grep -qF 'role-classify.sh agent-for' "$EX"; chk "execute.md keeps the deterministic builder lookup (agent-for)" $?
 # the SUBAGENT itself never installs (it drafts to staging); promotion is the command's job.
 grep -qi 'never install\|only draft to staging' "$MA"; chk "meta-agent (subagent) itself never installs , drafts to staging" $?
-grep -q '^| `meta-agent` ' "$KIT_DIR/docs/MANUAL.md"; chk "meta-agent listed in MANUAL.md (test-meta.sh cross-ref, bulk at docs/MANUAL.md per SPEC-185)" $?
+grep -q '^| `meta-agent` ' "$KIT_DIR/docs/MANUAL.md"; chk "meta-agent listed in docs/MANUAL.md (test-meta.sh cross-ref, bulk at docs/MANUAL.md per SPEC-185)" $?
 DA_CMD="$KIT_DIR/commands/draft-agent.md"
 [ -f "$DA_CMD" ] && head -1 "$DA_CMD" | grep -q '^---$'; chk "commands/draft-agent.md exists with frontmatter" $?
 # pin the NEW contract: default-install + a --draft opt-out + the roster/test-meta guard + runtime activation.
@@ -76,7 +76,7 @@ LC_ALL=C grep -qF "$EMDASH" "$DA" && bad "drafted-agent.md: no em-dash" || ok "d
 # Simulate the DEFAULT install promotion of the golden draft (strip marker -> agents/<name>.md),
 # into a temp dir so the real repo + ~/.claude are untouched. Proves the install path yields a
 # valid, marker-free, lint-passing agent that is dispatchable-shaped.
-TMPAG="$(mktemp -d "${TMPDIR:-/tmp}/meta-install.XXXXXX")"
+TMPAG="$(mktemp -d "${TMPDIR:-/tmp}/meta-install.XXXXXX")" || exit 1
 tail -n +2 "$DA" > "$TMPAG/installed.md"   # drop the line-1 DRAFT marker
 [ "$(head -1 "$TMPAG/installed.md")" = "---" ]; chk "install: marker stripped, frontmatter is now line 1" $?
 LC_ALL=C grep -qF "$MARKER" "$TMPAG/installed.md" && bad "install: no DRAFT marker remains" || ok "install: no DRAFT marker remains"

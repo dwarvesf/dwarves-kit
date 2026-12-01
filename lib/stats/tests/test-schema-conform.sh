@@ -5,6 +5,8 @@
 # adapter contract. No engine, no DuckDB -- grep/parse + one real gate-ledger.sh
 # invocation into a disposable scratch log dir (never the live one).
 set -euo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CONFORM="$HERE/lib/conform.sh"
@@ -38,7 +40,9 @@ check() {
 }
 
 echo "== Tier A: a real line copied from a live kit ledger =="
-real_line="$(grep -m1 '| START |' "$HOME/.local/state/dwarves-kit/logs/runs"/*.log 2>/dev/null | head -1 | sed 's/^[^:]*\.log://')"
+# `|| true`: with pipefail a missing ledger dir (grep exits 2) or many logs (head closes the pipe, grep
+# dies of SIGPIPE) ended the suite before any assertion; no live line means the fixture fallback below.
+real_line="$(grep -m1 '| START |' "$HOME/.local/state/dwarves-kit/logs/runs"/*.log 2>/dev/null | head -1 | sed 's/^[^:]*\.log://' || true)"
 if [ -z "$real_line" ]; then
   echo "SKIP  no live kit run ledger found on this machine; falling back to a fixture line"
   real_line="2026-07-02T18:52:48Z | START | lane=normal classified=normal type=spec-feature ctype=spec-feature repo=dwarves-kit"
@@ -47,7 +51,7 @@ check "real live kit line passes" PASS "$real_line"
 
 echo
 echo "== Tier A: the planned debt + token marker shapes (generated, never hand-typed) =="
-SCRATCH="$(mktemp -d)"
+SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 export DWARVES_KIT_LOG_DIR="$SCRATCH"
 bash "$GATE_LEDGER" tokens sg01-nc-rid in=1200 out=340 cache_read=5000 cache_create=0 cost=0.42 >/dev/null
 bash "$GATE_LEDGER" debt sg01-nc-rid significance=high worthiness=high verdict=tap response=defer reason="weekend batch" >/dev/null
@@ -61,7 +65,9 @@ echo "== Negative control: a malformed line is REJECTED (load-bearing) =="
 check "no timestamp" FAIL "not-a-timestamp | START | lane=normal classified=normal type=x"
 check "unknown verb" FAIL "2026-07-03T18:54:29Z | BOGUS | whatever=here"
 check "no pipe delimiters at all" FAIL "just a plain line with no structure whatsoever"
-check "START missing required k=v token" FAIL "2026-07-03T18:54:29Z | START | repo=ops-toolkit"
+check "START missing required k=v token" FAIL "2026-07-03T18:54:29Z | START | repo=acme-app"
+check "GATE rejected state conforms" PASS "2026-07-03T18:54:29Z | GATE | validate | rejected | NEEDS-REVISION: 1 critical"
+check "GATE with an unknown state is rejected" FAIL "2026-07-03T18:54:29Z | GATE | validate | frobnicated | odd"
 
 echo
 echo "== Outlier adapter samples parse under their contract =="
@@ -92,7 +98,7 @@ fi
 # fail-safe, when that sibling simply is not present in THIS repo.
 TIDE_SCHEMA="$(cd "$HERE/../../.." && pwd)/tools/tide/src/tide/state.py"
 if [ ! -f "$TIDE_SCHEMA" ]; then
-  echo "SKIP  tide state.py not present in this repo (ops-toolkit-only sibling tool; nothing to cross-check here)"
+  echo "SKIP  tide state.py not present in this repo (consumer-only sibling tool; nothing to cross-check here)"
 else
   tide_ok=1
   for col in id ts source_path target_path content_sha size_bytes route confidence ai_response_json undone_at; do

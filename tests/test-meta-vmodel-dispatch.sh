@@ -12,9 +12,9 @@ echo "=== V-model lens, convergence, and inventory parity (SPEC-031) ==="
 # ============================================================
 
 # (a) No "8 (workflow|lifecycle )?phases" string in operating surfaces.
-# Scope: docs/, commands/, WORKFLOW.md, README.md, MANUAL.md, AGENTS.md --
+# Scope: docs/, commands/, WORKFLOW.md, README.md, docs/MANUAL.md, AGENTS.md --
 # EXCLUDING docs/specs/, docs/decisions/, docs/research/, docs/retro/, docs/handoff/,
-# docs/CHANGELOG.md (AMEND-001: archive dirs / the changelog are point-in-time and may
+# CHANGELOG.md (AMEND-001: archive dirs / the changelog are point-in-time and may
 # reference old counts -- a retro or a changelog entry that documents the fix must be
 # free to quote the forbidden string; only live surfaces are checked).
 # git ls-files, never a filesystem walk (SPEC-029's dead-prefix scan already
@@ -25,8 +25,8 @@ echo "=== V-model lens, convergence, and inventory parity (SPEC-031) ==="
 # point-in-time artifact that legitimately quotes the very string it fixed
 # (like retro/handoff), so it is not a live operating surface.
 PHASES_8_HITS=$(cd "$KIT_DIR" && git ls-files \
-      'docs/*' 'commands/*' 'WORKFLOW.md' 'README.md' 'MANUAL.md' 'AGENTS.md' \
-    | grep -vE '^(docs/specs/|docs/decisions/|docs/research/|docs/retro/|docs/handoff/|docs/verification/|docs/CHANGELOG\.md)' \
+      'docs/*' 'commands/*' 'WORKFLOW.md' 'README.md' 'docs/MANUAL.md' 'AGENTS.md' \
+    | grep -vE '^(docs/specs/|docs/decisions/|docs/research/|docs/retro/|docs/handoff/|docs/verification/|CHANGELOG\.md)' \
     | xargs grep -In -E "8 (workflow|lifecycle )?phases" 2>/dev/null | head -1)
 TOTAL=$((TOTAL + 1))
 if [ -z "$PHASES_8_HITS" ]; then
@@ -130,14 +130,14 @@ while IFS= read -r entry; do
   fi
 done <<< "$HANDS_OFF_ENTRIES"
 
-# (d) The command/agent V-phase inventory table in docs/architecture.md has a row
+# (d) The command/agent V-phase inventory table in docs/reference/architecture.md has a row
 # count equal to the live file count (ls commands/*.md + ls agents/*.md).
 # Implementation note: rows are counted from the inventory table only, delimited
 # between "## Command and agent V-phase inventory" and "## State model" (the next
 # ## heading after the table). Only pipe-prefixed data rows are counted (excluding
 # the header row and separator row identified by "| Entry" and "|---").
 ARCH_TABLE_ROWS=$(sed -n '/^## Command and agent V-phase inventory/,/^## /p' \
-  "$KIT_DIR/docs/architecture.md" \
+  "$KIT_DIR/docs/reference/architecture.md" \
   | grep "^|" | grep -v "^| Entry\|^|---" | wc -l | tr -d ' ')
 CMD_COUNT=$(ls "$KIT_DIR/commands/"*.md 2>/dev/null | wc -l | tr -d ' ')
 AGT_COUNT=$(ls "$KIT_DIR/agents/"*.md 2>/dev/null | wc -l | tr -d ' ')
@@ -149,39 +149,45 @@ assert_eq "architecture.md inventory table rows == live file count ($ARCH_TABLE_
 # every addition and cost more to maintain than they informed; the operator retired them).
 # Completeness is still pinned below by the ROW checks, live tree vs table rows, both sides
 # computed, no hand-maintained number anywhere.
+# shellcheck disable=SC2034  # retained hook-count helper in meta suite
 HOOK_COUNT=$(ls "$KIT_DIR/hooks/"*.sh 2>/dev/null | wc -l | tr -d ' ')
 
-# SG-10 (harness-loop): the README inventory TABLES (not just the layout comment) stay
-# pinned to live counts , the agents table sat at 11 rows against 25 files because only
-# the layout number was pinned. Both the <summary> header number and the table row count
-# are computed and compared; a new agent/command/skill without a README row fails here.
+# SG-10 (harness-loop): the roster inventories stay pinned to live counts , the agents table sat
+# at 11 rows against 25 files because only the layout number was pinned. Since the README became a
+# routing page, the rosters live in docs/MANUAL.md (commands: one `### /kit:<name>` section each;
+# agents: a table row each), docs/reference/skills.md (skills: a table row each) and
+# docs/reference/hooks.md (every hook file named). Both sides are
+# computed; a new agent/command/skill/hook without an entry fails here.
 SKILL_COUNT=$(ls "$KIT_DIR/skills/"*/SKILL.md 2>/dev/null | wc -l | tr -d ' ')
+MANUAL_DOC="$KIT_DIR/docs/MANUAL.md"
+SKILLS_DOC="$KIT_DIR/docs/reference/skills.md"
+STRUCTURE_DOC="$KIT_DIR/docs/reference/project-structure.md"
 # No-counts policy: header/layout numbers retired; a stray survivor fails here so one can
 # never quietly come back and start drifting again.
-assert_eq "README carries no literal roster counts (headers/layout)" "0" \
-  "$(grep -cE '<b>(Agents|Commands|Skills|Hooks)</b> \([0-9]+|(agents|commands|hooks)/ *\([0-9]+' "$KIT_DIR/README.md" | tr -d ' ')"
+assert_eq "README, MANUAL, project-structure and install carry no literal roster counts (headers/layout)" "0" \
+  "$(grep -cE '<b>(Agents|Commands|Skills|Hooks)</b> \([0-9]+|(agents|commands|hooks)/ *\([0-9]+' "$KIT_DIR/README.md" "$MANUAL_DOC" "$KIT_DIR/docs/reference/project-structure.md" "$KIT_DIR/docs/reference/install.md" | awk -F: '{s+=$NF} END {print s+0}')"
 
-# Table row counts (data rows only: exclude the header row and |--- separator).
-AGT_DETAILS=$(sed -n '/<summary><b>Agents<\/b>/,/<\/details>/p' "$KIT_DIR/README.md")
-README_AGT_ROWS=$(echo "$AGT_DETAILS" | sed -n '/^| Agent |/,/^$/p' | grep '^|' | grep -cv '^| Agent\|^|---' | tr -d ' ')
-README_SKILL_ROWS=$(echo "$AGT_DETAILS" | sed -n '/^| Skill |/,/^$/p' | grep '^|' | grep -cv '^| Skill\|^|---' | tr -d ' ')
-README_CMD_ROWS=$(sed -n '/<summary><b>Commands<\/b>/,/<\/details>/p' "$KIT_DIR/README.md" \
-  | grep '^|' | grep -cv '^| Command\|^|---' | tr -d ' ')
-README_HOOK_ROWS=$(sed -n '/<summary><b>Hooks<\/b>/,/<\/details>/p' "$KIT_DIR/README.md" \
-  | grep '^|' | grep -cv '^| Hook\|^|---' | tr -d ' ')
-assert_eq "README agents table rows == live agents ($README_AGT_ROWS == $AGT_COUNT)" "$AGT_COUNT" "$README_AGT_ROWS"
-assert_eq "README skills table rows == live skills ($README_SKILL_ROWS == $SKILL_COUNT)" "$SKILL_COUNT" "$README_SKILL_ROWS"
-assert_eq "README commands table rows == live commands ($README_CMD_ROWS == $CMD_COUNT)" "$CMD_COUNT" "$README_CMD_ROWS"
-assert_eq "README hooks table rows == live hooks ($README_HOOK_ROWS == $HOOK_COUNT)" "$HOOK_COUNT" "$README_HOOK_ROWS"
+# Row counts (data rows only: exclude the header row and |--- separator).
+MANUAL_AGT_ROWS=$(sed -n '/^## Agents (dispatched, not invoked)/,/^## /p' "$MANUAL_DOC" | grep -c '^| `')
+MANUAL_SKILL_ROWS=$(grep '^|' "$SKILLS_DOC" | grep -cv '^| Skill\|^|---' | tr -d ' ')
+MANUAL_CMD_ROWS=$(grep -c '^### `/kit:' "$MANUAL_DOC")
+HOOKS_MISSING=""
+for hf in "$KIT_DIR"/hooks/*.sh; do
+  grep -qF "$(basename "$hf" .sh)" "$KIT_DIR/docs/reference/hooks.md" || HOOKS_MISSING="$HOOKS_MISSING $(basename "$hf")"
+done
+assert_eq "MANUAL agents table rows == live agents ($MANUAL_AGT_ROWS == $AGT_COUNT)" "$AGT_COUNT" "$MANUAL_AGT_ROWS"
+assert_eq "skills reference table rows == live skills ($MANUAL_SKILL_ROWS == $SKILL_COUNT)" "$SKILL_COUNT" "$MANUAL_SKILL_ROWS"
+assert_eq "MANUAL command sections == live commands ($MANUAL_CMD_ROWS == $CMD_COUNT)" "$CMD_COUNT" "$MANUAL_CMD_ROWS"
+assert_eq "docs/reference/hooks.md names every hook file (missing:${HOOKS_MISSING:- none})" "" "$HOOKS_MISSING"
 
 # No-counts policy: the architecture.md headline tally is retired the same way.
 assert_eq "architecture.md carries no headline roster tally" "0" \
-  "$(grep -cE '^Total: [0-9]+ commands' "$KIT_DIR/docs/architecture.md" | tr -d ' ')"
+  "$(grep -cE '^Total: [0-9]+ commands' "$KIT_DIR/docs/reference/architecture.md" | tr -d ' ')"
 
-# The README five-stage table covers every module the registry assigns a stage (ADR-0034
-# decision 3 rendered without omissions; the two tables share one truth). "leg" renamed to
-# "stage" by the 2026-07-18 amendment (ID-292).
-FIVE_LEG_BLOCK=$(sed -n '/^## The five stages/,/^## /p' "$KIT_DIR/README.md")
+# The five-stage table (folded into docs/reference/workflow-paths.md) covers every module the registry assigns a
+# stage (ADR-0034 decision 3 rendered without omissions; the two tables share one truth). "leg"
+# renamed to "stage" by the 2026-07-18 amendment (ID-292).
+FIVE_LEG_BLOCK=$(sed -n '/^## The five stages/,/^## /p' "$KIT_DIR/docs/reference/workflow-paths.md")
 REGISTRY_MODULES=$(sed -n '/^## Module stages/,/^## /p' "$KIT_DIR/lib/config/module-registry.md" \
   | grep '^| ' | grep -v '^| Module\|^|---' | awk -F'|' '{gsub(/ /,"",$2); print $2}')
 TOTAL=$((TOTAL + 1))
@@ -191,10 +197,10 @@ while IFS= read -r m; do
   { trap '' PIPE; echo "$FIVE_LEG_BLOCK" 2>/dev/null || :; } | grep -q "\`$m\`" || MISSING_LEG_MODULES="$MISSING_LEG_MODULES $m"
 done <<< "$REGISTRY_MODULES"
 if [ -z "$MISSING_LEG_MODULES" ]; then
-  echo -e "  ${GREEN}PASS${NC} README five-stage table covers every module-registry stage row"
+  echo -e "  ${GREEN}PASS${NC} lifecycle five-stage table covers every module-registry stage row"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} README five-stage table missing module(s):$MISSING_LEG_MODULES"
+  echo -e "  ${RED}FAIL${NC} lifecycle five-stage table missing module(s):$MISSING_LEG_MODULES"
   FAIL=$((FAIL + 1))
 fi
 
@@ -215,7 +221,7 @@ fi
 
 # (b) The un-nerf is cross-referenced from the live policy + map docs (not silently
 # broken): PHILOSOPHY and architecture.md both cite ADR-0019.
-for doc in "docs/PHILOSOPHY.md" "docs/architecture.md"; do
+for doc in "docs/reference/PHILOSOPHY.md" "docs/reference/architecture.md"; do
   TOTAL=$((TOTAL + 1))
   if grep -q "ADR-0019" "$KIT_DIR/$doc" 2>/dev/null; then
     echo -e "  ${GREEN}PASS${NC} $doc cross-references ADR-0019 (un-nerf recorded)"
@@ -231,7 +237,7 @@ done
 # form is the cross-goal fan-out carve-out. Scoped to PHILOSOPHY.md (the live policy);
 # specs/ADRs that QUOTE the old wording to document the supersession are exempt.
 TOTAL=$((TOTAL + 1))
-if grep -q "not competing with agent runtimes" "$KIT_DIR/docs/PHILOSOPHY.md" 2>/dev/null; then
+if grep -q "not competing with agent runtimes" "$KIT_DIR/docs/reference/PHILOSOPHY.md" 2>/dev/null; then
   echo -e "  ${RED}FAIL${NC} stale C1 ban ('not competing with agent runtimes') still live in PHILOSOPHY.md"
   FAIL=$((FAIL + 1))
 else
@@ -318,14 +324,14 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# (f) dispatch.md is registered in the human-facing inventories (README + MANUAL).
+# (f) dispatch.md is registered in the human-facing inventories (MANUAL command section + FEATURES).
 TOTAL=$((TOTAL + 1))
-if grep -q 'kit:dispatch' "$KIT_DIR/README.md" 2>/dev/null \
-   && grep -q 'kit:dispatch' "$KIT_DIR/docs/MANUAL.md" 2>/dev/null; then
-  echo -e "  ${GREEN}PASS${NC} /kit:dispatch registered in README + MANUAL command inventories (SPEC-032)"
+if grep -q '^### `/kit:dispatch`' "$KIT_DIR/docs/MANUAL.md" 2>/dev/null \
+   && grep -q 'kit:dispatch' "$KIT_DIR/docs/reference/FEATURES.md" 2>/dev/null; then
+  echo -e "  ${GREEN}PASS${NC} /kit:dispatch registered in the MANUAL command inventory + the FEATURES registry (SPEC-032)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} /kit:dispatch must be in the README command table + MANUAL command list"
+  echo -e "  ${RED}FAIL${NC} /kit:dispatch must have a MANUAL command section + a FEATURES registry row"
   FAIL=$((FAIL + 1))
 fi
 
@@ -407,7 +413,7 @@ fi
 # vocabulary carries the claimed state. A drop on any leg makes pull a phantom.
 TOTAL=$((TOTAL + 1))
 if [ -x "$KIT_DIR/lib/board/backlog.sh" ] && grep -qF -- '--next' "$KIT_DIR/commands/assign.md" \
-   && grep -qF '`claimed`' "$KIT_DIR/_meta/BACKLOG.md"; then
+   && bash "$KIT_DIR/lib/board/backlog.sh" states 2>/dev/null | grep -qx 'claimed'; then
   echo -e "  ${GREEN}PASS${NC} backlog kanban wired: lib/board/backlog.sh + assign --next + claimed state (SPEC-055)"
   PASS=$((PASS + 1))
 else
@@ -417,50 +423,53 @@ fi
 
 # SPEC-146: the cockpit board command. board.sh + parse-board.sh exist and are executable,
 # board.sh actually delegates base render to backlog.sh (never reimplements it), and the
-# doc-impact map (README + architecture.md) mentions both new lib files. A drop on any leg
+# doc-impact map (project-structure.md + architecture.md) mentions both new lib files. A drop on any leg
 # means the render-migration contract this depends on is silently unwired.
 TOTAL=$((TOTAL + 1))
 if [ -x "$KIT_DIR/lib/board/board.sh" ] && [ -x "$KIT_DIR/lib/board/parse-board.sh" ] \
    && grep -qF 'backlog.sh' "$KIT_DIR/lib/board/board.sh" \
-   && grep -qF 'lib/board/board.sh' "$KIT_DIR/README.md" \
-   && grep -qF 'lib/board/parse-board.sh' "$KIT_DIR/README.md" \
-   && grep -qF 'board.sh' "$KIT_DIR/docs/architecture.md"; then
+   && grep -qF 'lib/board/board.sh' "$STRUCTURE_DOC" \
+   && grep -qF 'lib/board/parse-board.sh' "$STRUCTURE_DOC" \
+   && grep -qF 'board.sh' "$KIT_DIR/docs/reference/architecture.md"; then
   echo -e "  ${GREEN}PASS${NC} cockpit board wired: lib/board/board.sh + lib/board/parse-board.sh executable, delegates to backlog.sh, doc-impact map updated (SPEC-146)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} cockpit board incomplete: need lib/board/board.sh + lib/board/parse-board.sh executable, backlog.sh delegation, README + architecture.md mentions (SPEC-146)"
+  echo -e "  ${RED}FAIL${NC} cockpit board incomplete: need lib/board/board.sh + lib/board/parse-board.sh executable, backlog.sh delegation, MANUAL + architecture.md mentions (SPEC-146)"
   FAIL=$((FAIL + 1))
 fi
 
-# SPEC-147: the board-bridge mirror. board-mirror.sh exists and is executable, board.sh wires
-# both mirror and status dispatch cases to it, and the doc-impact map (README + architecture.md)
-# mentions the new lib file. A drop on any leg means the bridge is silently unwired.
+# SPEC-147: the board-bridge mirror. board-mirror.sh exists and is executable, the adapter manifest
+# routes the mirror and status verbs to bridge.sh and board.sh resolves them through adapters_verb, and
+# the doc-impact map (MANUAL + architecture.md) mentions the new lib file. A drop on any leg means the bridge is silently unwired.
 TOTAL=$((TOTAL + 1))
-if [ -x "$KIT_DIR/lib/board/board-mirror.sh" ] \
-   && grep -qF 'mirror) shift; cmd_mirror "$@" ;;' "$KIT_DIR/lib/board/board.sh" \
-   && grep -qF 'status) shift; cmd_status "$@" ;;' "$KIT_DIR/lib/board/board.sh" \
-   && grep -qF 'lib/board/board-mirror.sh' "$KIT_DIR/README.md" \
-   && grep -qF 'board-mirror.sh' "$KIT_DIR/docs/architecture.md"; then
-  echo -e "  ${GREEN}PASS${NC} board-bridge mirror wired: lib/board/board-mirror.sh executable, board.sh dispatches mirror+status, doc-impact map updated (SPEC-147)"
+if [ -x "$KIT_DIR/lib/adapters/hermes/board-mirror.sh" ] \
+   && [ -x "$KIT_DIR/lib/adapters/hermes/bridge.sh" ] \
+   && grep -qF 'adapters_verb' "$KIT_DIR/lib/board/board.sh" \
+   && grep -qE '^verb[[:space:]]+mirror[[:space:]]+bridge\.sh[[:space:]]+mirror$' "$KIT_DIR/lib/adapters/hermes/adapter.tsv" \
+   && grep -qE '^verb[[:space:]]+status[[:space:]]+bridge\.sh[[:space:]]+status$' "$KIT_DIR/lib/adapters/hermes/adapter.tsv" \
+   && grep -qF 'lib/adapters/hermes/board-mirror.sh' "$STRUCTURE_DOC" \
+   && grep -qF 'board-mirror.sh' "$KIT_DIR/docs/reference/architecture.md"; then
+  echo -e "  ${GREEN}PASS${NC} board-bridge mirror wired: lib/adapters/hermes/board-mirror.sh executable, the manifest routes mirror+status, doc-impact map updated (SPEC-147)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} board-bridge mirror incomplete: need lib/board/board-mirror.sh executable, board.sh mirror/status dispatch, README + architecture.md mentions (SPEC-147)"
+  echo -e "  ${RED}FAIL${NC} board-bridge mirror incomplete: need lib/adapters/hermes/board-mirror.sh executable, bridge.sh, the mirror/status verb rows in adapter.tsv, MANUAL + architecture.md mentions (SPEC-147)"
   FAIL=$((FAIL + 1))
 fi
 
 # SPEC-149: the board-bridge writeback (the reverse leg). board-writeback.sh exists and is
-# executable, board.sh wires the writeback dispatch case to it, and the doc-impact map
-# (README + architecture.md) mentions the new lib file. A drop on any leg means the writeback
+# executable, the adapter manifest routes the writeback verb to bridge.sh, and the doc-impact map
+# (MANUAL + architecture.md) mentions the new lib file. A drop on any leg means the writeback
 # leg is silently unwired.
 TOTAL=$((TOTAL + 1))
-if [ -x "$KIT_DIR/lib/board/board-writeback.sh" ] \
-   && grep -qF 'writeback) shift; cmd_writeback "$@" ;;' "$KIT_DIR/lib/board/board.sh" \
-   && grep -qF 'lib/board/board-writeback.sh' "$KIT_DIR/README.md" \
-   && grep -qF 'board-writeback.sh' "$KIT_DIR/docs/architecture.md"; then
-  echo -e "  ${GREEN}PASS${NC} board-bridge writeback wired: lib/board/board-writeback.sh executable, board.sh dispatches writeback, doc-impact map updated (SPEC-149)"
+if [ -x "$KIT_DIR/lib/adapters/hermes/board-writeback.sh" ] \
+   && [ -x "$KIT_DIR/lib/adapters/hermes/bridge.sh" ] \
+   && grep -qE '^verb[[:space:]]+writeback[[:space:]]+bridge\.sh[[:space:]]+writeback$' "$KIT_DIR/lib/adapters/hermes/adapter.tsv" \
+   && grep -qF 'lib/adapters/hermes/board-writeback.sh' "$STRUCTURE_DOC" \
+   && grep -qF 'board-writeback.sh' "$KIT_DIR/docs/reference/architecture.md"; then
+  echo -e "  ${GREEN}PASS${NC} board-bridge writeback wired: lib/adapters/hermes/board-writeback.sh executable, the manifest routes writeback, doc-impact map updated (SPEC-149)"
   PASS=$((PASS + 1))
 else
-  echo -e "  ${RED}FAIL${NC} board-bridge writeback incomplete: need lib/board/board-writeback.sh executable, board.sh writeback dispatch, README + architecture.md mentions (SPEC-149)"
+  echo -e "  ${RED}FAIL${NC} board-bridge writeback incomplete: need lib/adapters/hermes/board-writeback.sh executable, bridge.sh, the writeback verb row in adapter.tsv, MANUAL + architecture.md mentions (SPEC-149)"
   FAIL=$((FAIL + 1))
 fi
 
@@ -545,7 +554,7 @@ else
 fi
 
 TOTAL=$((TOTAL + 1))
-if grep -qF 'Skill routing: what belongs in the kit' "$KIT_DIR/docs/PHILOSOPHY.md"; then
+if grep -qF 'Skill routing: what belongs in the kit' "$KIT_DIR/docs/reference/PHILOSOPHY.md"; then
   echo -e "  ${GREEN}PASS${NC} PHILOSOPHY carries the skill-routing rule (SPEC-059)"
   PASS=$((PASS + 1))
 else

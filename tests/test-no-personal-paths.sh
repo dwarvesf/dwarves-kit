@@ -25,8 +25,9 @@ no() { FAIL=$((FAIL + 1)); echo "NOT ok - $1"; }
 # up this machine's real operator overlay (e.g. adopt.single_source = true), which skips
 # the two-file render this check depends on -- same isolation test-adopt.sh already uses.
 SENTINEL="/opt/kit-root-sentinel"
-T="$(mktemp -d)"; git -C "$T" init -q
-CLAUDE_PLUGIN_ROOT="$SENTINEL" KIT_CONFIG_OPERATOR="$(mktemp -d)" bash lib/adopt.sh "$T" >/dev/null 2>&1
+T="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; git -C "$T" init -q
+_op="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+CLAUDE_PLUGIN_ROOT="$SENTINEL" KIT_CONFIG_OPERATOR="$_op" bash lib/adopt.sh "$T" >/dev/null 2>&1
 RENDERED="$(grep -rl -e "$SENTINEL" -e '/Users/' "$T" --exclude-dir=.git 2>/dev/null)"
 if [ -z "$RENDERED" ]; then
   ok "adopt renders no render-time install path into the consumer repo"
@@ -44,23 +45,23 @@ else
 fi
 
 # --------------------------------------------------------------- 2. TREE
-# These three files quote the patterns as data: two leak-guard tests and this guard's
-# own proof, whose negative-control transcript has to show the string it caught. Skip
-# them by name; matching the pattern is their job, not a leak.
+# These two files quote the patterns as data: two leak-guard tests. Skip them by name;
+# matching the pattern is their job, not a leak.
 SELF="tests/test-no-personal-paths.sh"
 GUARD="tests/test-kit-foldin-hooks.sh"
-PROOF="docs/verification/no-personal-paths.md"
 
 OWNER="tieu""bao"   # split so this file is not itself a hit in a plain tree grep
 
 # Enumerate via `git ls-files`, not a recursive walk: it is exactly the set that
-# ships. A walk both misses force-tracked files that .gitignore also names (kit.toml
+# ships, plus untracked-but-not-ignored files (--others --exclude-standard): a proof
+# written after the last test run is untracked until committed and must not slip past
+# a local run. A walk both misses force-tracked files that .gitignore also names (kit.toml
 # is one, which is why ripgrep skipped a real leak there) and drags in local build
 # noise like __pycache__. -I skips binaries so a stale .pyc cannot fail the run.
-LEAKS="$(git ls-files -z \
+LEAKS="$(git ls-files -z --cached --others --exclude-standard \
   | xargs -0 grep -IHn -F -e "/Users/$OWNER" -e "workspace/$OWNER" -e "Hans-Air" \
       -e "mini-$OWNER" 2>/dev/null \
-  | grep -v -e "^$SELF:" -e "^$GUARD:" -e "^$PROOF:")"
+  | grep -v -e "^$SELF:" -e "^$GUARD:")"
 if [ -z "$LEAKS" ]; then
   ok "no operator path or hostname anywhere in the tree"
 else

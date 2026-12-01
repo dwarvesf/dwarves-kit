@@ -14,6 +14,8 @@
 #
 # Run: bash tests/test-onboard-detect.sh   (exit 0 = all AC green)
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DETECT="$KIT_DIR/lib/onboard-detect.sh"
 
@@ -23,7 +25,7 @@ assert_eq() { TOTAL=$((TOTAL+1)); if [ "$2" = "$3" ]; then echo -e "  ${GREEN}PA
 assert_ne() { TOTAL=$((TOTAL+1)); if [ "$2" != "$3" ]; then echo -e "  ${GREEN}PASS${NC} $1"; PASS=$((PASS+1)); else echo -e "  ${RED}FAIL${NC} $1 (got the forbidden '$3')"; FAIL=$((FAIL+1)); fi; }
 assert_nonempty() { TOTAL=$((TOTAL+1)); if [ -n "$2" ]; then echo -e "  ${GREEN}PASS${NC} $1"; PASS=$((PASS+1)); else echo -e "  ${RED}FAIL${NC} $1 (empty)"; FAIL=$((FAIL+1)); fi; }
 
-ROOT="$(mktemp -d -t onboard-detect.XXXXXX)"
+ROOT="$(mktemp -d "${TMPDIR:-/tmp}/onboard-detect.XXXXXX")" || exit 1
 trap 'rm -rf "$ROOT"' EXIT
 
 # --- fixture builders -------------------------------------------------------
@@ -111,12 +113,42 @@ after="$(find "$D" -type f | sort | xargs shasum 2>/dev/null | shasum | cut -d' 
 assert_eq "detector wrote nothing under CLAUDE_DIR (tree hash unchanged)" "$before" "$after"
 
 echo ""
-echo "=== AC8: DRIFT PIN -- install.sh still carries both detection signals the helper mirrors ==="
+echo "=== AC8: DRIFT PIN -- install.sh and adopt.sh ask THIS detector, they keep no copy of its signals ==="
 INSTALL_SH="$KIT_DIR/install.sh"
-RC=0; grep -q 'plugins/cache/dwarves-marketplace/kit' "$INSTALL_SH" || RC=1
-assert_eq "install.sh still carries the plugin-cache glob signal (onboard-detect mirrors it)" "$RC" "0"
-RC=0; grep -q 'dwarves-kit/hooks/' "$INSTALL_SH" || RC=1
-assert_eq "install.sh still carries the dwarves-kit/hooks/ signal (onboard-detect mirrors it)" "$RC" "0"
+ADOPT_SH="$KIT_DIR/lib/adopt.sh"
+RC=0; grep -q 'onboard-detect\.sh' "$INSTALL_SH" || RC=1
+assert_eq "install.sh calls lib/onboard-detect.sh" "$RC" "0"
+RC=0; grep -q 'onboard-detect\.sh' "$ADOPT_SH" || RC=1
+assert_eq "lib/adopt.sh calls lib/onboard-detect.sh" "$RC" "0"
+RC=0; grep -q 'installed_plugins\.json' "$INSTALL_SH" && RC=1
+assert_eq "install.sh no longer reads installed_plugins.json itself (one detector)" "$RC" "0"
+# Roster-only plugin (no cache dir): the detector still says plugin, so install and adopt agree.
+D="$ROOT/roster"; mkdir -p "$D/plugins"
+echo '{"version":2,"plugins":{"kit@dwarves-marketplace":[{"scope":"user"}]}}' > "$D/plugins/installed_plugins.json"
+assert_eq "roster names kit@dwarves-marketplace, no cache dir -> plugin" "$(run_mode "$D")" "plugin"
+# Negative control: a roster that names only some other plugin is not the kit.
+D="$ROOT/roster-other"; mkdir -p "$D/plugins"
+echo '{"version":2,"plugins":{"other@elsewhere":[{"scope":"user"}]}}' > "$D/plugins/installed_plugins.json"
+assert_eq "roster naming only another plugin -> none" "$(run_mode "$D")" "none"
+# The roster is the authority: a cache dir outlives /plugin uninstall, so cache plus a roster
+# without the kit is a stale cache, not an install (else install.sh would refuse every hook).
+D="$ROOT/stale-cache"; make_plugin_cache "$D"; mkdir -p "$D/plugins"
+echo '{"version":2,"plugins":{}}' > "$D/plugins/installed_plugins.json"
+assert_eq "stale cache dir, roster without the kit -> none" "$(run_mode "$D")" "none"
+# NC: the same cache with no roster file at all is still read as a plugin (older Claude Code, fixtures).
+D="$ROOT/cache-no-roster"; make_plugin_cache "$D"
+assert_eq "cache dir and no roster file -> plugin" "$(run_mode "$D")" "plugin"
+# An unanchored match would read devkit@dwarves-marketplace as the kit.
+D="$ROOT/roster-lookalike"; mkdir -p "$D/plugins"
+echo '{"version":2,"plugins":{"devkit@dwarves-marketplace":[{"scope":"user"}]}}' > "$D/plugins/installed_plugins.json"
+assert_eq "roster key devkit@dwarves-marketplace is not the kit -> none" "$(run_mode "$D")" "none"
+# A plugin switched off in settings.json is not present, roster or not.
+D="$ROOT/disabled"; mkdir -p "$D/plugins"
+echo '{"version":2,"plugins":{"kit@dwarves-marketplace":[{"scope":"user"}]}}' > "$D/plugins/installed_plugins.json"
+echo '{"enabledPlugins":{"kit@dwarves-marketplace":false}}' > "$D/settings.json"
+assert_eq "kit plugin disabled in enabledPlugins -> none" "$(run_mode "$D")" "none"
+echo '{"enabledPlugins":{"kit@dwarves-marketplace":true}}' > "$D/settings.json"
+assert_eq "NC: the same install enabled -> plugin" "$(run_mode "$D")" "plugin"
 
 echo ""
 echo "=== AC9: NO HARDCODED ROSTER -- commands/onboard.md generates the module list from the registry ==="

@@ -3,9 +3,14 @@
 # (SPEC-387 T1a). Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures,
 # chk). Cases 30 and 31 hand-build the leftovers a landed-but-unproven run leaves,
 # the state T1b's apply will produce.
-# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh
+# modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-apply.sh lib/wrap/wrap-pull.sh lib/wrap/wrap-carry.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/wrap/wrap-start.sh lib/wrap/wrap-log.sh lib/wrap/wrap-deploy.sh lib/wrap/wrap-rebase.sh lib/wrap/report-lint.sh lib/wrap/wrap-adopt.sh lib/wrap/wrap-ship.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
+
+# adopt reads $CLAUDE_DIR to see whether the kit plugin is installed; with it, adopt writes no
+# project hooks. The cases below stub the driver against the settings.json the default wiring
+# writes, so an empty Claude home keeps them the same on a machine that has the plugin.
+CLAUDE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; export CLAUDE_DIR
 
 # adopt_clone <name> -- a bare remote plus a clean clone on main, unadopted. Prints
 # the clone path. One commit is everything adopt's fixtures need, so they do not
@@ -437,6 +442,24 @@ out="$(GH_STUB_MERGED_chore_kit_adopt="[{\"number\":7,\"headRefOid\":\"$tip31\",
   "$WRAP" adopt "$C31" 2>&1)"
 chk_has "31: every merged PR named" "$out" "merged #7 #8; read $WT31P"
 
+echo "=== adopt: the merged-PR read honours origin's tip and the default base (31b) ==="
+C31B="$(adopt_leftover 31b)"
+WT31BP="$(cd "$C31B/.claude/worktrees/kit-adopt" && pwd -P)"
+otip31b="$(git -C "$C31B" rev-parse origin/chore/kit-adopt)"
+git -C "$WT31BP" commit -q --allow-empty -m "chore: a commit made after the push"
+tip31b="$(git -C "$WT31BP" rev-parse HEAD)"
+chk "31b: the worktree tip is past origin's tracking tip" "$([ "$tip31b" != "$otip31b" ]; echo $?)"
+out="$(GH_STUB_MERGED_chore_kit_adopt="[{\"number\":7,\"headRefOid\":\"$otip31b\",\"baseRefName\":\"main\",\"mergedAt\":\"2026-01-01T00:00:00Z\"}]" \
+  "$WRAP" adopt "$C31B" 2>&1)"
+chk_has "31b: a PR at origin's tracking tip counts as merged" "$out" "merged #7; read $WT31BP"
+chk_no "31b: and prints no resume:" "$out" "resume:"
+out="$(GH_STUB_MERGED_chore_kit_adopt="[{\"number\":7,\"headRefOid\":\"$tip31b\",\"baseRefName\":\"develop\",\"mergedAt\":\"2026-01-01T00:00:00Z\"}]" \
+  "$WRAP" adopt "$C31B" 2>&1)"
+chk_no "31b: a PR merged into another base is not a merge of this branch" "$out" "merged #7"
+out="$(GH_STUB_MERGED_chore_kit_adopt="[{\"number\":7,\"headRefOid\":\"$tip31b\",\"baseRefName\":\"main\",\"mergedAt\":null}]" \
+  "$WRAP" adopt "$C31B" 2>&1)"
+chk_no "31b: a PR with no mergedAt is not merged" "$out" "merged #7"
+
 echo "=== adopt: an ignored adoption path refuses (32) ==="
 C32A="$(adopt_clone c32a)"
 printf '.claude/\n' > "$C32A/.gitignore"
@@ -636,6 +659,74 @@ echo "=== adopt: a signal to the verb's process group hits the trap (34b) ==="
 adopt_kill pg INT 34bi;  adopt_kill_chk 34b-INT  "interrupted: INT"
 adopt_kill pg TERM 34bt; adopt_kill_chk 34b-TERM "interrupted: TERM"
 
+echo "=== adopt: a staged symlink on an allowed name fails before commit (40) ==="
+adopt_stub "$TMPD/adopt-stub40.sh" 'rm -f "$1/CLAUDE.md"; ln -s /etc/hosts "$1/CLAUDE.md"'
+C40="$(adopt_clone c40)"
+: > "$GH_STUB_CALLS"
+out="$(WRAP_ADOPT_TEST=1 WRAP_ADOPT_SH="$TMPD/adopt-stub40.sh" \
+  adopt_apply "$C40" "$TMPD/abare-c40")"; rc=$?
+chk "40: exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "40: names the symlink" "$out" "failed: adoption staged a symlink or a type change"
+chk "40: no commit on the branch" \
+  "$([ "$(git -C "$C40" rev-list --count origin/main..chore/kit-adopt)" = 0 ]; echo $?)"
+
+# ao_clone <name> <on|off> -- an unadopted clone with a tracked CLAUDE.md that is then edited
+# by hand (the dirty file R3c reads). "on" also commits and pushes a .kit.toml that sets
+# adopt.agents_only.
+ao_clone() {
+  local c; c="$(adopt_clone "$1")"
+  printf 'repo rules\n' > "$c/CLAUDE.md"
+  [ "$2" = on ] && printf '[adopt]\nagents_only = true\n' > "$c/.kit.toml"
+  git -C "$c" add -A; git -C "$c" commit -qm "chore: add claude md"; git -C "$c" push -q origin main
+  printf 'repo rules, edited\n' > "$c/CLAUDE.md"
+  printf '%s\n' "$c"
+}
+
+echo "=== adopt: agents_only drops CLAUDE.md from the collision check (41) ==="
+C41="$(ao_clone c41 on)"
+out="$("$WRAP" adopt "$C41" 2>&1)"; rc=$?
+chk "41: dirty CLAUDE.md, key on: exits 0" "$rc"
+chk_has "41: dirty CLAUDE.md, key on: would adopt" "$out" "would adopt"
+chk_no "41: dirty CLAUDE.md, key on: no collision line" "$out" "CLAUDE.md in the main checkout"
+C41N="$(ao_clone c41n off)"
+out="$("$WRAP" adopt "$C41N" 2>&1)"; rc=$?
+chk "41: negative control, key off: exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "41: negative control, key off: CLAUDE.md still collides" "$out" "M CLAUDE.md in the main checkout would block the post-land pull"
+
+echo "=== adopt: agents_only apply lands a commit with no CLAUDE.md (42) ==="
+: > "$GH_STUB_CALLS"
+out="$(adopt_apply "$C41" "$TMPD/abare-c41")"; rc=$?
+chk "42: exits 0" "$rc"
+chk_has "42: result row names the PR" "$out" "result: #7 adopted"
+chk "42: origin CLAUDE.md is the committed bytes" \
+  "$([ "$(git -C "$C41" show origin/main:CLAUDE.md)" = "repo rules" ]; echo $?)"
+chk "42: origin AGENTS.md is the kit pointer (it carries the rules, so no block)" \
+  "$(git -C "$C41" show origin/main:AGENTS.md | grep -q 'kit:agents-pointer'; echo $?)"
+chk "42: the hand edit to CLAUDE.md is still in the checkout" \
+  "$([ "$(cat "$C41/CLAUDE.md")" = "repo rules, edited" ]; echo $?)"
+
+echo "=== adopt: agents_only makes a driver that writes CLAUDE.md fail the path guard (43) ==="
+adopt_stub "$TMPD/adopt-stub43.sh" 'echo oops > "$1/CLAUDE.md"'
+C43="$(ao_clone c43 on)"; git -C "$C43" checkout -q -- CLAUDE.md
+: > "$GH_STUB_CALLS"
+out="$(WRAP_ADOPT_TEST=1 WRAP_ADOPT_SH="$TMPD/adopt-stub43.sh" \
+  adopt_apply "$C43" "$TMPD/abare-c43")"; rc=$?
+chk "43: exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "43: names CLAUDE.md as outside the scaffold set" "$out" "failed: adoption wrote CLAUDE.md, outside the scaffold set"
+# negative control: the same driver with the key off is inside the scaffold set
+C43N="$(ao_clone c43n off)"; git -C "$C43N" checkout -q -- CLAUDE.md
+: > "$GH_STUB_CALLS"
+out="$(WRAP_ADOPT_TEST=1 WRAP_ADOPT_SH="$TMPD/adopt-stub43.sh" \
+  adopt_apply "$C43N" "$TMPD/abare-c43n")"; rc=$?
+chk_no "43: negative control, key off: CLAUDE.md passes the path guard" "$out" "outside the scaffold set"
+
+echo "=== adopt: the key committed in the main checkout but not on origin does not decide the preflight (44) ==="
+C44="$(ao_clone c44 off)"
+printf '[adopt]\nagents_only = true\n' > "$C44/.kit.toml"
+git -C "$C44" add .kit.toml; git -C "$C44" commit -qm "chore: key not pushed"
+out="$("$WRAP" adopt "$C44" 2>&1)"; rc=$?
+chk "44: exits 1" "$([ "$rc" -eq 1 ]; echo $?)"
+chk_has "44: the dirty CLAUDE.md still collides, the worktree adopt would read origin's file" "$out" "M CLAUDE.md in the main checkout would block the post-land pull"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-adopt: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

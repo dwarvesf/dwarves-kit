@@ -193,8 +193,16 @@ so the existing driver can walk it unmodified):
   (`bash tests/run-all.sh --times p95`), never a fresh full run; and a `Wall budget:` line
   states the worker's minutes. A goal file never prescribes N full-suite runs: a measurement
   that seems to need one is a history query, or a sub-goal for the nightly job.
-  **Include a `## Touches` section** listing the directory-prefix globs this sub-goal
-  will write, one per line, form `dir/**` (or `dir/sub/**`) -- the SAME shape
+  **The goal file also carries the fast-loop rule** (`docs/patterns/worker-brief.md`): while
+  iterating, run only the test sections the change touches (`bash tests/test-<name>.sh`, or the
+  repo's documented subset mechanism) and run the repo's full check once, before opening the PR
+  (in this kit that is `run-all.sh --changed`, never `--all`). Wait on CI with ONE blocking
+  call, `gh run watch <id> --exit-status` or `gh pr checks <pr> --watch`, never a `sleep` poll
+  loop. After the merge, do not hold the sub-goal open for the main-branch CI run unless the
+  repo's contract says so: hand off, let the next cycle start, and act only if main turns red.
+  **Include a `## Touches` section** listing the directory-prefix globs or literal file
+  paths this sub-goal will write, one per line, form `dir/**` (or `dir/sub/**`), or an
+  exact path such as `docs/notes/x.md` -- the SAME shapes
   `lib/gate/dispatch-gate.sh` proves disjointness over. This is what makes the sub-goal
   **wave-eligible**: `lib/queue/orchestrate.sh` runs dep-independent sub-goals whose
   `## Touches` are provably disjoint CONCURRENTLY (default `WAVE_CAP=2`).
@@ -214,7 +222,7 @@ so the existing driver can walk it unmodified):
   (`lib/queue/orchestrate.sh`'s two-tier HOT/WARM feed-forward).
 
 `<dir>` resolves the same way the skill resolves its scaffold root (an explicit
-override, a `megagoal_root:` CLAUDE.md hint, or auto-detect by repo shape); for the
+override, a `megagoal_root:` hint in CLAUDE.md (or AGENTS.md when the repo has no CLAUDE.md), or auto-detect by repo shape); for the
 kit's own repo this is `.claude/goals/<slug>/` (`_meta/` is
 reserved for the BACKLOG cockpit, never a working roadmap).
 
@@ -230,6 +238,10 @@ reroutes, never blocks; `orchestrate.sh run` calls it itself.
 worktree lands with `bin/wrap land <worktree>` (publish, PR, checks, squash merge, one
 command), never a hand-typed publish, PR create and merge loop. A `gate` PR is the exception:
 it opens as a draft by hand because it must not merge.
+A repo that sets `[merge] command` in its committed `.kit.toml` merges every PR through that
+command (`lib/goal/mega-merge.sh merge` runs `<command> <pr>` in place of the `gh pr merge` it
+would print, with the gated head in `KIT_MERGE_HEAD_COMMIT`). A refusal blocks the merge, exits
+non-zero, and never falls back to the plain merge.
 
 **Run mode (mirrors the skill's knob).** The conductor dispatches ready sub-goals
 as parallel background SUBAGENTS by default (workers keep the kit's internal
@@ -240,6 +252,8 @@ identical -- the mode changes where a worker's context lives, never what it must
 record. After dispatching background subagents, the conductor MAY run
 `bash lib/queue/orchestrate.sh panes <dir> --latest` to grow a read-only tmux pane
 per worker transcript for the operator to watch.
+
+**Tiered verification (`[mega] verify = "tiered"` in the repo's `.kit.toml`, off by default).** Each node runs every verification step on the affected selection, as every run does; the join runs the affected selection of the union of heads once per wave on the merged tree, inside `_wave_converge`, before any merge. The lead owns three things. (1) A failure that already fails on the base goes in the committed `tests/known-failures.txt` (path: `[test] known_failures`) before wave 1, with `[test] failure_line` and `[test] count_line` set so a log can be parsed; a run whose failures are all listed, with a non-zero executed count that did not drop, spends no fix retry and does not stop ship. A node that edits the list fails its gate (`known-failures.sh guard`) unless its goal file declares `Known-failures: edit <reason>`. (2) `[test] join_cmd` names the affected-selection command the join runs on the merged tree with each PR head pinned; `KIT_JOIN_BASE` holds the base commit it diffs against (this repo: `bin/test-affected --base "$KIT_JOIN_BASE"`). A failure the known-failures list does not name stops the wave and nothing merges. (3) A PR head that moves after the join is refused (`mega-merge.sh merge --expect-head`, exit 75) and the join reruns once for the sub-goals not yet merged. Every key is read from the base commit, never a node's branch. `WAVE_ROLLING=1` is refused with `tiered`; the serial path joins once per DAG level instead: before each dispatch, every level whose sub-goals and lower levels are all checked runs `join_cmd` on origin's base tree (each serial worker has already merged its own PR) with `KIT_JOIN_BASE` set to the base pinned before the first dispatch against the committed known-failures list, and a red join halts the loop; a re-run joins that level again first.
 
 **Opt-in trial: `--backend orca`.** `bash lib/queue/orchestrate.sh run <dir> --backend orca`
 (or `MEGA_BACKEND=orca`; the flag wins) runs the same ROADMAP through Orca Tasks and supervised
@@ -281,7 +295,10 @@ one place a human watching the mega run actually sees output.
 `lib/goal/mega-merge.sh` is the ship-layer auto-merge ENFORCEMENT: `gate` reuses
 `lib/gate/gate-ledger.sh check` verbatim (the lane's `measure-twice` gates -- the same
 set `hooks/ship-gate.sh` enforces at push) -- it never re-derives or loosens that
-logic. `merge` runs `gate` FIRST; on a failing or missing gate it **REFUSES
+logic. `merge` fetches the PR's head (`refs/pull/<n>/head`) and base branch from `origin`, refuses when the
+fetched head is not the head it pinned, and runs `gate --head <pinned sha>`, so the hard-path floor and the
+large-spec rule read the commit GitHub merges, against the PR's own base branch, whatever branch the
+orchestrator checkout is on. On a failing or missing gate it **REFUSES
 unconditionally** (prints `BLOCKED: ship-gate not satisfied, refusing auto-merge`,
 logs it, exits nonzero, never touches `gh`) -- a failing/missing gate can **never**
 auto-merge, the exact mis-build the autonomous-loop hardening design names as its risk. On a passing gate it is
@@ -310,6 +327,7 @@ is DISPATCHED like an `auto` one, its prompt carries the held-PR instruction abo
 holds AFTER the session, grounded on the PR existing (a gate sub-goal never flips its own box, so a
 missing PR is the same no-self-claim halt an unflipped box gets). `MEGA_GATE_DISPATCH=0` restores
 the older stop-before-running posture.
+A `gate` / `gate!` sub-goal whose goal file has no `**Branch:**` header is refused pre-flight (the hold finds its PR by that branch); `auto` sub-goals without one still run.
 
 `mega-merge.sh mark` ensures the `do-not-merge` label exists (so `--label` never fails),
 converts the PR to a draft, and adds the label -- exactly the state `_merge_exclusion`
@@ -547,8 +565,11 @@ removes).
   `merge` asks before touching `gh`; there is no second override path inside
   `mega-merge.sh` -- the existing `lib/gate/gate-ledger.sh override <rid> <phase>
   <reason>` audit trail is still how a human clears a gate.
-- **A DAG / wave scheduler.** Single chain only; fan-in/fan-out
-  is the GSD v2 handoff tripwire, rejected at Step 1.
+- **A dependency-graph planner.** This command writes a chain; fan-in/fan-out
+  is the GSD v2 handoff tripwire, rejected at Step 1. The runtime does run
+  dependency-independent sub-goals with provably disjoint `## Touches` as concurrent
+  waves (`lib/queue/orchestrate.sh`, `WAVE_CAP` default 2, a `depends SG-NN` tail per
+  line), but that scheduler lives in the orchestrator, not in this command.
 - **The activator loop itself.** `/goal` / `ralph-loop` / `lib/queue/orchestrate.sh` own
   the turn-by-turn execution (staying activator-agnostic); this command is
   planning plus the merge-enforcement affordance it hands the loop, not a new

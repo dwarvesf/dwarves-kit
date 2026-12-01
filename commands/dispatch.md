@@ -8,7 +8,7 @@ This is the kit's bounded concurrency surface (the parallel-execution-boundary d
 
 ## Prerequisites
 
-1. Each input spec is `Status: VALIDATED` and has a `## Touches` section (directory-prefix globs). A spec lacking `## Touches` is rejected by the gate (not assumed-empty).
+1. Each input spec is `Status: VALIDATED` and has a `## Touches` section (directory-prefix globs). A spec lacking `## Touches` is never assumed empty: `plan` serializes it (`WAIT`) and `disjoint` rejects it (exit 2).
 2. The session runs under **bypassPermissions** (unattended workers cannot answer prompts). Worker isolation rides on the worktree + the gate + the drift guard + the human-gated merge, NOT on per-command approval.
 3. Git working tree is clean (uncommitted changes would leak into worktrees).
 
@@ -26,9 +26,9 @@ Take the specs named in the command argument, or if none given, list `docs/specs
 bash lib/gate/dispatch-gate.sh plan <spec1> <spec2> ...
 ```
 
-This prints one line per spec: `PARALLEL <spec>` (admitted to the concurrent set) or `WAIT <spec> after <other>` (overlaps an admitted spec; serialized into the wait-queue). The gate is conservative: any pair it cannot PROVE disjoint is serialized (over-serializing is safe-but-slower; merges are human-gated, so under-serializing is the only real danger and the gate structurally prevents it). A spec with no `## Touches` makes the gate exit non-zero with a REJECT message; fix the spec, do not bypass the gate.
+This prints one line per spec: `PARALLEL <spec>` (admitted to the concurrent set) or `WAIT <spec> after <other>` (overlaps an admitted spec; serialized into the wait-queue). The gate is conservative: any pair it cannot PROVE disjoint is serialized (over-serializing is safe-but-slower; merges are human-gated, so under-serializing is the only real danger and the gate structurally prevents it). A spec with no `## Touches` comes back as `WAIT` from `plan` (exit 0), and `dispatch-gate.sh disjoint` rejects it with `REJECT` and exit 2; add the section, do not bypass the gate.
 
-Specs that touch the same module (the same `lib/<module>/` or file) also wait for each other, even when their `## Touches` globs differ by a suffix: they run serially inside the wave, and the first merges before the next worker starts. Present the parallel-safe set + the wait-queue to the user. Cap concurrent workers at a small max (default **4**); queue the rest even if disjoint (rate-limit / quota protection).
+Specs that touch the same module (the same `lib/<module>/` or file) also wait for each other, even when their `## Touches` globs differ by a suffix: they run serially inside the wave, and the first merges before the next worker starts. Present the parallel-safe set + the wait-queue to the user. Cap concurrent workers at a small max (guidance: **4**; the lead enforces it by hand, since `dispatch-gate.sh plan` prints every PARALLEL spec and applies no cap); queue the rest even if disjoint (rate-limit / quota protection).
 
 ### Step 3: Fan out one background worktree worker per parallel-safe spec
 
@@ -111,9 +111,9 @@ STATUS: READY                 (all tasks verified, branch clean, no cross-task b
 STATUS: BLOCKED -- <one line> (a Pause-if blocker you committed WIP for)
 ```
 
-A worker that returns `STATUS: BLOCKED` is BLOCKED. A worker that ERRORS OUT with a reported failure is **FAILED**: never read silence as READY.
+A worker writes only `STATUS: READY` or `STATUS: BLOCKED`. A worker that returns `STATUS: BLOCKED` is BLOCKED. A worker that ERRORS OUT with a reported failure is **FAILED**: the lead's reading of that failure, never a line the worker writes. Never read silence as READY.
 
-**Silence is neither.** A worker that stops reporting, drops its stream, or exceeds its timeout without a `STATUS:` line is **DISCONNECTED**: an unknown outcome, not a failure. An API drop kills the stream, not the agent, and the agent usually still holds its branch. Treating that as FAILED and re-dispatching is how a resumed agent and its replacement both land on one branch: the incident the memory note `resume-a-dead-subagent-never-respawn-on-its-branch` records.
+**Silence is neither.** A worker that stops reporting, drops its stream, or exceeds its timeout without a `STATUS:` line is **DISCONNECTED**: an unknown outcome, not a failure. DISCONNECTED is only an attempt-state value (`lib/goal/attempt-state.sh`), never a `STATUS:` a worker writes. An API drop kills the stream, not the agent, and the agent usually still holds its branch. Treating that as FAILED and re-dispatching is how a resumed agent and its replacement both land on one branch: the incident the memory note `resume-a-dead-subagent-never-respawn-on-its-branch` records.
 
 Track it instead of guessing:
 
@@ -159,7 +159,7 @@ Exit 0 = clean (eligible to converge). Exit 1 = drift (out-of-glob or hands-off 
 - Integrate the lead-owned hands-off shared surfaces (CHANGELOG, VERSION, plugin.json, tool.toml, BACKLOG, retro, marketplace.json, test-meta.sh) **once**, via `/kit:ship`. Workers never wrote them; this is the only place they are written. See WORKFLOW.md "Lead-owned convergence."
 - **No auto-merge.** The human merges each `goal/<slug>` branch at ship.
 - Release each task's attempt record once the task is settled: its result is committed and merged (`commit-result` ran), or it is lost and abandoned. `release` deletes the whole `<task>.task` record, attempt history included, so nothing survives it for audit; the durable trail is the merged branch and the run ledger, not the attempt store. Release only after the record has served its purpose, or a resumed worker's state is gone while the task is still in flight.
-- GC each worktree after its branch is PR'd/merged. The harness LOCKS agent worktrees, so a bare `git worktree remove --force` fails (`cannot remove a locked working tree`). The sequence is:
+- GC each worktree after its branch is PR'd/merged, and only once `bash -c 'source lib/gate/branch-merged.sh; branch_merged --need pr "$PWD" master "$(_gh_state)" goal/<slug>'` prints `SAFE squash` (the shared merged check; never remove a worktree or `branch -D` on a guess). The harness LOCKS agent worktrees, so a bare `git worktree remove --force` fails (`cannot remove a locked working tree`). The sequence is:
 
 ```bash
 bash lib/goal/attempt-state.sh release <slug>   # settled task: drop the attempt record
@@ -178,8 +178,8 @@ Workers run **autonomous** (bypassPermissions); the kit:task-verifier inside eac
 ## What this command refuses
 
 - **Auto-merge** of worker branches. Merge is the human's, at `/kit:ship`.
-- **A DAG / wave scheduler / crash-recovery durability.** Flat set + pairwise gate + wait-queue only. Real ordering chains -> GSD v2.
+- **A DAG scheduler / crash-recovery durability.** Flat set + pairwise gate + wait-queue only. Dependent chains go through `/kit:mega`, whose orchestrator (`lib/queue/orchestrate.sh`) runs disjoint dependency-independent sub-goals as waves; dispatch has no wave scheduler of its own.
 - **Intra-spec task parallelism.** That is `/kit:execute`, and it stays sequential.
-- **Running a spec without `## Touches`.** The gate rejects it; an undeclared file-set is the "gate lies" failure by default.
+- **Running a spec without `## Touches`.** `plan` serializes it and `disjoint` rejects it; an undeclared file-set is the "gate lies" failure by default.
 
 Source: the concurrent-goal-dispatch design, the parallel-execution-boundary decision, the dispatch-primitive-lock decision (in-session `Agent(run_in_background, isolation:worktree)`, proven by an early spike), the lead-owned-convergence design. The gate + drift guard are `lib/gate/dispatch-gate.sh`.

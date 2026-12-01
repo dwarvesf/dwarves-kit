@@ -31,13 +31,14 @@ import sys
 from dataclasses import dataclass
 
 from . import ceremony
+from . import config
 from . import materialize
 
 # --- thresholds (open-fork 3: defensible scaffolds, tune via --threshold) ----------------
 # Every key is overridable by the single repeatable `--threshold KEY=VALUE` CLI flag. These
 # are deliberately loose-ish scaffolds to be tightened after real ledger data accrues.
 DEFAULTS: dict[str, float] = {
-    "debt_max": 5.0,          # >5 accumulated waved gates (overrides) = debt piling up
+    "waived_gates_max": 5.0,  # >5 accumulated waved gates (gate overrides) = waivers piling up
     "cost_window": 5.0,       # rolling-median window AND min-sample floor for a cost spike
     "cost_multiplier": 3.0,   # latest cost > 3x the recent median = a spike, not variance
     "misfire_rate_max": 0.25,  # >25% of runs misrouting is signal, not noise
@@ -89,23 +90,23 @@ class Anomaly:
 
 # --- detectors: each reads ONLY via materialize.query (one data path) --------------------
 
-def _detect_debt(th: dict) -> Anomaly | None:
-    """Unpaid understanding-debt: SUM(kit_runs.gates_ovr). A gate override is a consciously
-    WAVED gate = unpaid debt (the signal materialized in the lens today;)."""
+def _detect_waived_gates(th: dict) -> Anomaly | None:
+    """Waived gates: SUM(kit_runs.gates_ovr). A gate override is a consciously WAVED gate. This
+    is NOT understanding debt: that is the `| DEBT |` ledger line (`reflect debt list`)."""
     _cols, rows = materialize.query("SELECT COALESCE(SUM(gates_ovr), 0) AS n FROM kit_runs")
     n = int(rows[0][0] or 0) if rows else 0
-    if n <= th["debt_max"]:
+    if n <= th["waived_gates_max"]:
         return None
     return Anomaly(
-        key="debt",
-        title="Feedback: unpaid understanding-debt over threshold",
-        intent=(f"Pay down accumulated understanding debt: {n} waved gates (kit gate overrides) "
-                f"exceed the threshold of {int(th['debt_max'])}."),
-        approach=("Review the kit runs carrying gate overrides (kit_runs.gates_ovr) and engage the "
-                  "deferred/waved items (weekend debt-paydown). Detected via `ledger anomalies`."),
+        key="waived_gates",
+        title="Feedback: waived gates over threshold",
+        intent=(f"Review the waived gates: {n} gate overrides exceed the threshold of "
+                f"{int(th['waived_gates_max'])}."),
+        approach=("Review the kit runs carrying gate overrides (kit_runs.gates_ovr) and decide per "
+                  "override whether the waiver still stands. Detected via `stats anomalies`."),
         tags="#u-mid #f-mid",
         home="dwarves-kit",
-        metric=f"gates_ovr_sum={n}",
+        metric=f"waived_gates={n}",
     )
 
 
@@ -132,7 +133,7 @@ def _detect_cost_spike(th: dict) -> Anomaly | None:
         approach=("Check tide_tier_b_calls for the expensive call's backend/model; confirm it is "
                   "intended, not a runaway. Detected via `ledger anomalies`."),
         tags="#u-hi #f-mid",
-        home="ops-toolkit",
+        home=config.home_repo(),
         metric=f"latest={latest:.4f} median={med:.4f} mult={latest / med:.2f}",
     )
 
@@ -185,7 +186,7 @@ def _detect_unknown_density(th: dict) -> Anomaly | None:
     med = statistics.median(series)
     if med <= th["deviation_median_max"]:
         return None
-    home = recent[-1][0] if recent else "ops-toolkit"
+    home = recent[-1][0] if recent else config.home_repo()
     return Anomaly(
         key="unknown_density",
         title="Feedback: implementation-notes deviation density over threshold",
@@ -237,15 +238,17 @@ def _detect_ceremony(th: dict) -> Anomaly | None:
     sql = f"""
     WITH gate_agg AS (
         SELECT gate,
-               count(*) FILTER (WHERE outcome IN ('ran', 'override')) AS ran,
-               count(*) FILTER (WHERE outcome IN ('ran', 'override') AND caught) AS caught_true,
-               count(*) FILTER (WHERE outcome IN ('ran', 'override') AND caught IS NOT NULL)
+               count(*) FILTER (WHERE outcome IN ('ran', 'override', 'rejected')) AS ran,
+               count(*) FILTER (WHERE outcome = 'rejected'
+                                OR (outcome IN ('ran', 'override') AND caught)) AS caught_true,
+               count(*) FILTER (WHERE outcome = 'rejected'
+                                OR (outcome IN ('ran', 'override') AND caught IS NOT NULL))
                    AS caught_known
         FROM kit_gates
         GROUP BY gate
     ),
     candidates AS (
-        SELECT DISTINCT gate, rid FROM kit_gates WHERE outcome IN ('ran', 'override')
+        SELECT DISTINCT gate, rid FROM kit_gates WHERE outcome IN ('ran', 'override', 'rejected')
     ),
     mentions AS (
         SELECT DISTINCT c.gate, c.rid, g.sha, g.ts, g.files
@@ -366,7 +369,7 @@ def _detect_token_runaway(th: dict) -> Anomaly | None:
                   "consider splitting the work across sessions or /clear-ing more often. "
                   "Detected via `ledger anomalies`/`ledger digest`."),
         tags="#u-mid #f-mid",
-        home="ops-toolkit",
+        home=config.home_repo(),
         metric=f"session_id={session_id} project_slug={project_slug} total_tokens={total}",
     )
 
@@ -392,8 +395,8 @@ def _detect_serial_when_parallel(th: dict) -> Anomaly | None:
     DELIBERATELY anchored on `git_fixes.ts`, NEVER `kit_runs.first_ts/last_ts` (the HANDOFF
     windowing lesson, reconfirmed this sub-goal: `kit_runs` returns 0 rows in this local
     environment -- the `kit_runs` adapter's own subprocess into the installed
-    `lane-telemetry.sh` returns nothing here, a pre-existing, out-of-scope issue per
-    `_meta/megagoals/harness-observatory/DECISIONS.md` -- and `kit_gates.start_ts/end_ts` is
+    `lane-telemetry.sh` returns nothing here, a pre-existing, out-of-scope issue --
+    and `kit_gates.start_ts/end_ts` is
     100% NULL on the real corpus). This
     also means the bridge draws its rid universe from EVERY `kit_gates` rid (no `gate='ship'`
     filter -- `kit_gates` carries no per-run "did this ship" column to filter on for this
@@ -501,7 +504,7 @@ def _detect_memory_hygiene(th: dict) -> Anomaly | None:
                   "delete a memory -- propose only, a human confirms or dismisses each row. "
                   "Detected via `ledger anomalies`."),
         tags="#u-mid #f-lo",
-        home="ops-toolkit",
+        home=config.home_repo(),
         metric=f"with_dead={with_dead} total={total} rate={rate:.2f}",
     )
 
@@ -607,7 +610,7 @@ def _detect_ceremony_share(th: dict) -> Anomaly | None:
 
 
 DETECTORS = (
-    _detect_debt, _detect_cost_spike, _detect_misfire, _detect_unknown_density,
+    _detect_waived_gates, _detect_cost_spike, _detect_misfire, _detect_unknown_density,
     _detect_ceremony, _detect_token_runaway, _detect_serial_when_parallel,
     _detect_memory_hygiene, _detect_review_fp, _detect_ceremony_share,
 )
@@ -677,7 +680,7 @@ def _ops_toolkit_root() -> str | None:
 def _staging_env(canonical: str, legacy: str) -> str | None:
     """Read the canonical env name, falling back to the legacy `CC_*` name with
     a one-line deprecation on stderr. The kit's naming invariant bans host-agent
-    prefixes (docs/verification/kit-foldin-hooks.md renamed the legacy backlog vars to
+    prefixes (history/2026-10-27:docs/verification/kit-foldin-hooks.md renamed the legacy backlog vars to
     BACKLOG_STAGE_* once already); stats entered the kit after that sweep and kept the
     banned name, so board/reflect/hooks/session-audit and stats addressed the SAME two
     files under different env names. Canonical wins; the alias keeps existing setups
@@ -808,19 +811,13 @@ def stage_proposals(anomalies: list[Anomaly], staging: str | None, backlog: str 
             raise RuntimeError(
                 "ledger anomalies --propose has a proposal to stage but no destination is "
                 "configured: set BACKLOG_STAGE_STAGING (or OPS_TOOLKIT) to an explicit "
-                "absolute path (ops-toolkit-specific source, no default post-05K move)"
+                "absolute path (an explicit destination, no default post-05K move)"
             )
         _append_blocks(staging, new_blocks)
     return staged, skipped
 
 
 def _append_blocks(staging: str, blocks: list[str]) -> None:
-    """Append blocks to the staging buffer (create with the cc-backlog header if new)."""
-    exists = os.path.isfile(staging)
-    parent = os.path.dirname(staging)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(staging, "a", encoding="utf-8") as fh:
-        if not exists:
-            fh.write(_STAGING_HEADER + "\n")
-        fh.write("".join(blocks))
+    """Append blocks to the staging buffer through the kit's one locked staging writer
+    (staging-format.py `append_blocks`: the staging lock, header written once for a new file)."""
+    _staging_format().append_blocks(staging, blocks, header=_STAGING_HEADER + "\n")

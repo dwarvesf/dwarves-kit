@@ -4,7 +4,7 @@
 # wired at the merge boundary keyed on the SPEC-123 verdict, three logged responses, routed
 # through the understand.teach seam, and NEVER must-pass.
 #   AC1  a high×high change generates exactly 5 quiz questions FROM the actual diff + test results
-#   AC2  the three responses (engage/defer/wave) each land in the debt ledger
+#   AC2  the three responses (engage/defer/accept) each land in the debt ledger
 #   AC3  engage routes through the understand.teach seam (dispatch, not a reimplementation); an
 #        empty seam prints skipped: no teacher and hands the payload over directly
 #   AC4  GROUNDED NC: a narrative that contradicts the diff -> the quiz is built from the DIFF
@@ -24,7 +24,7 @@ assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ] 2>/dev/null; then echo -e "  ${
 gitq() { git -C "$1" "${@:2}"; }
 mkrepo() { local d="$1"; mkdir -p "$d"; git init -q -b master "$d"; gitq "$d" config user.email t@t; gitq "$d" config user.name t; }
 
-LOGDIR="$(mktemp -d)"
+LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$LOGDIR"' EXIT
 export DWARVES_KIT_LOG_DIR="$LOGDIR"
 
@@ -32,7 +32,7 @@ export DWARVES_KIT_LOG_DIR="$LOGDIR"
 # Fixture A: a multi-rank change (background doc + new file + modified file + test) with a recorded
 # proof under docs/verification/, so `questions` has real files, real added lines, and a real verdict.
 # ---------------------------------------------------------------------------
-DA="$(mktemp -d)"; mkrepo "$DA"
+DA="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkrepo "$DA"
 printf 'let a = 1;\n' > "$DA/alpha.js"
 gitq "$DA" add -A; gitq "$DA" commit -qm "init base"
 mkdir -p "$DA/docs/verification/widget" "$DA/tests"
@@ -69,13 +69,25 @@ echo "=== AC2: three responses each land in the debt ledger ==="
 RID="ac2-rid-$$"
 bash "$QG" respond "$RID" engage --ref "$REFA" >/dev/null 2>&1
 bash "$QG" respond "$RID" defer  >/dev/null 2>&1
-bash "$QG" respond "$RID" wave   >/dev/null 2>&1
+bash "$QG" respond "$RID" accept >/dev/null 2>&1
 LF="$LOGDIR/runs/$(printf '%s' "$RID" | tr '/ ' '--').log"
 NRESP=$( [ -f "$LF" ] && grep -c '| DEBT | response=' "$LF" || echo 0 )
 assert "AC2 three | DEBT | response= lines written, got $NRESP" "$([ "$NRESP" -eq 3 ] && echo 0 || echo 1)"
 assert "AC2 engage logged"  "$(grep -q '| DEBT | response=engage' "$LF" && echo 0 || echo 1)"
 assert "AC2 defer logged"   "$(grep -q '| DEBT | response=defer'  "$LF" && echo 0 || echo 1)"
-assert "AC2 wave logged"    "$(grep -q '| DEBT | response=wave'   "$LF" && echo 0 || echo 1)"
+assert "AC2 accept logged"  "$(grep -q '| DEBT | response=accept' "$LF" && echo 0 || echo 1)"
+# `wave` is the legacy name of `accept`: it still works, writes the NEW word, and says so once.
+LEGACY_RID="legacy-wave-rid-$$"
+LEGACY_OUT="$(bash "$QG" respond "$LEGACY_RID" wave 2>&1)"; LEGACY_RC=$?
+LEGACY_LF="$LOGDIR/runs/$LEGACY_RID.log"
+assert "AC2 legacy 'respond wave' exits 0" "$LEGACY_RC"
+assert "AC2 legacy 'respond wave' writes response=accept, never response=wave" \
+  "$({ grep -q '| DEBT | response=accept' "$LEGACY_LF" && ! grep -q 'response=wave' "$LEGACY_LF"; } && echo 0 || echo 1)"
+assert "AC2 legacy 'respond wave' prints one line saying accept is the new name" \
+  "$([ "$(printf '%s\n' "$LEGACY_OUT" | grep -c 'accept.*new name')" -eq 1 ] && echo 0 || echo 1)"
+ACCEPT_OUT="$(bash "$QG" respond "accept-rid-$$" accept 2>&1)"
+assert "AC2 'respond accept' prints no rename note" \
+  "$(printf '%s\n' "$ACCEPT_OUT" | grep -q 'new name' && echo 1 || echo 0)"
 # BEHAVIORAL additive-marker guard: a ledger of ONLY debt-response lines must NOT satisfy any required
 # gate. Run the real gate-ledger check() against a lane with required gates; it must still report the
 # gates MISSING (the DEBT lines did not fake a `| GATE | ran`). This exercises check()'s reader, not the
@@ -87,7 +99,7 @@ assert "AC2 a DEBT-only ledger fails gate check (response lines never satisfy a 
 echo "=== AC3: engage routes through the understand.teach seam (dispatch, not reimplementation) ==="
 # Fixture operator kit.toml with understand.teach FILLED, isolated from the real machine's own
 # ~/.config/dwarves-kit/kit.toml (KIT_CONFIG_OPERATOR points here instead).
-OPDIR="$(mktemp -d)"; trap 'rm -rf "$LOGDIR" "$OPDIR"' EXIT
+OPDIR="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; trap 'rm -rf "$LOGDIR" "$OPDIR"' EXIT
 mkdir -p "$OPDIR/filled" "$OPDIR/none" "$OPDIR/whitespace"
 printf '[understand]\nteach = "fixture-teacher"\n' > "$OPDIR/filled/kit.toml"
 printf '[understand]\nteach = " "\n' > "$OPDIR/whitespace/kit.toml"
@@ -109,9 +121,9 @@ assert "AC3 engage output names the CONFIGURED teacher (fixture-teacher), not a 
 ROUT_EMPTY="$( cd "$DA" && KIT_CONFIG_OPERATOR="$OPDIR/none" KIT_CONFIG_ROOT="$KIT_DIR" bash "$QG" respond "engage-rid2-$$" engage --ref "$REFA" )"
 assert "AC3 empty seam: engage prints 'skipped: no teacher' and still hands over the questions" \
   "$({ trap '' PIPE; printf '%s' "$ROUT_EMPTY" 2>/dev/null || :; } | grep -q 'skipped: no teacher' && { trap '' PIPE; printf '%s' "$ROUT_EMPTY" 2>/dev/null || :; } | grep -q '^Q1\.' && echo 0 || echo 1)"
-# defer / wave do NOT route through the seam at all (only engage does)
-DWAVE="$( KIT_CONFIG_OPERATOR="$OPDIR/filled" KIT_CONFIG_ROOT="$KIT_DIR" bash "$QG" respond "wave-rid-$$" wave )"
-assert "AC3 wave does NOT route through the seam (no teacher name, no ROUTE: line)" \
+# defer / accept do NOT route through the seam at all (only engage does)
+DWAVE="$( KIT_CONFIG_OPERATOR="$OPDIR/filled" KIT_CONFIG_ROOT="$KIT_DIR" bash "$QG" respond "accept-rid-$$" accept )"
+assert "AC3 accept does NOT route through the seam (no teacher name, no ROUTE: line)" \
   "$({ trap '' PIPE; printf '%s' "$DWAVE" 2>/dev/null || :; } | grep -q 'fixture-teacher\|ROUTE:' && echo 1 || echo 0)"
 # the kit does NOT reimplement a quiz scorer: quiz-gate.sh has no answer-key / grading logic
 assert "AC3 quiz-gate.sh reimplements no scorer (no answer-key/grade/score logic)" \
@@ -123,7 +135,7 @@ assert "AC3 commands/quiz-gate.md reaches understand.teach and names no skill di
 echo "=== AC4: GROUNDED negative control (narrative differs from the diff) ==="
 # Fixture B: the diff adds `subtract`; the commit BODY and an untracked file claim `multiply`. `questions`
 # takes the ref ONLY -- there is no narrative channel -- so the quiz must name `subtract`, never `multiply`.
-DB="$(mktemp -d)"; mkrepo "$DB"
+DB="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkrepo "$DB"
 printf '// calc\n' > "$DB/calc.js"; gitq "$DB" add -A; gitq "$DB" commit -qm "init calc"
 printf '// calc\nfunction subtract(a, b) { return a - b; }\n' > "$DB/calc.js"      # DIFF truth: subtract
 printf 'This change adds a multiply function.\n' > "$DB/AGENT_NARRATIVE.txt"       # untracked lie
@@ -143,7 +155,7 @@ assert "AC4 no recorded proof -> Q4 says '[no recorded test result]' (does not i
 echo "=== Edges: docs/tests-only change + a range ref ==="
 # MAJOR-2: a change touching ONLY docs/ + tests/ has no primary code file -> Q3 fires the
 # "touches only docs/tests" branch (not a doc mis-labeled as the primary code file).
-DD="$(mktemp -d)"; mkrepo "$DD"
+DD="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkrepo "$DD"
 printf 'seed\n' > "$DD/seed.txt"; gitq "$DD" add -A; gitq "$DD" commit -qm "seed"
 mkdir -p "$DD/docs" "$DD/tests"
 printf '# Doc\nnew doc line\n'   > "$DD/docs/note.md"
@@ -174,20 +186,20 @@ T_NONGATE="$( bash "$QG" tap wr-ng --pr-kind normal --files "lib/x.sh" "$TAP_DES
 V_TAP="$(  bash "$KIT_DIR/lib/classify/significance-classify.sh" classify --files "lib/x.sh" "$TAP_DESC" )"
 V_WAVE="$( bash "$KIT_DIR/lib/classify/significance-classify.sh" classify --files "lib/queue/orchestrate.sh lib/foo.sh" "$WAVE_DESC" )"
 V_NS="$(   bash "$KIT_DIR/lib/classify/significance-classify.sh" classify "$NS_DESC" )"
-assert "AC5 classifier sanity: tap/$V_TAP wave/$V_WAVE ns/$V_NS" \
-  "$([ "$V_TAP" = tap ] && [ "$V_WAVE" = wave ] && [ "$V_NS" = not-significant ] && echo 0 || echo 1)"
+assert "AC5 classifier sanity: tap/$V_TAP log/$V_WAVE ns/$V_NS" \
+  "$([ "$V_TAP" = tap ] && [ "$V_WAVE" = log ] && [ "$V_NS" = not-significant ] && echo 0 || echo 1)"
 assert "AC5 tap FIRES on a tap-verdict gate PR (nudge printed)" \
   "$({ trap '' PIPE; printf '%s' "$T_TAP" 2>/dev/null || :; } | grep -q '★ worth understanding' && echo 0 || echo 1)"
-assert "AC5 tap ABSENT on a wave-verdict change (anti-fatigue)" \
+assert "AC5 tap ABSENT on a log-verdict change (anti-fatigue)" \
   "$([ -z "$T_WAVE" ] && echo 0 || echo 1)"
 assert "AC5 tap ABSENT on a not-significant change" \
   "$([ -z "$T_NS" ] && echo 0 || echo 1)"
 assert "AC5 tap ABSENT on a non-gate PR even when the verdict is tap" \
   "$([ -z "$T_NONGATE" ] && echo 0 || echo 1)"
 
-echo "=== AC6: NEVER must-pass (a waved change still merges; nothing blocks) ==="
-bash "$QG" respond "ac6-rid-$$" wave >/dev/null 2>&1; RC_WAVE=$?
-assert "AC6 respond wave exits 0 (advisory, not a block)" "$RC_WAVE"
+echo "=== AC6: NEVER must-pass (an accepted change still merges; nothing blocks) ==="
+bash "$QG" respond "ac6-rid-$$" accept >/dev/null 2>&1; RC_WAVE=$?
+assert "AC6 respond accept exits 0 (advisory, not a block)" "$RC_WAVE"
 bash "$QG" tap "ac6-tap-$$" --files "lib/x.sh" "$TAP_DESC" >/dev/null 2>&1; RC_TAP=$?
 assert "AC6 tap exits 0 (never blocks the merge)" "$RC_TAP"
 # no hook blocks a merge/push on the quiz: quiz-gate is referenced by NO hook as a gate
@@ -196,12 +208,11 @@ assert "AC6 no hook blocks merge on the quiz (0 hook refs to quiz-gate, got $HOO
   "$([ "$HOOK_BLOCK" -eq 0 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
-# Capture the fixture-A quiz as the proof artifact. REFA is a fresh SHA every run (a new temp
-# repo per invocation), so normalize it to a fixed placeholder -- else the committed sample
-# rewrites on every test run and leaves the tree dirty (ID-830).
+# Capture the fixture-A quiz as a scratch sample (the old committed sample lives at tag
+# history/2026-10-27). REFA is a fresh SHA every run, so normalize it to a fixed placeholder;
+# the sample goes to a temp dir so a run never writes into the tree (ID-830).
 # ---------------------------------------------------------------------------
-PROOF_DIR="$KIT_DIR/docs/verification/quiz-gate"
-mkdir -p "$PROOF_DIR"
+PROOF_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 { printf '# Sample quiz (fixture A, ref %s)\n\n' "$REFA"; printf '%s\n' "$QOUT"; } \
   | sed "s/${REFA}/deadbeefdeadbeefdeadbeefdeadbeefdeadbeef/g" > "$PROOF_DIR/sample-quiz.md"
 

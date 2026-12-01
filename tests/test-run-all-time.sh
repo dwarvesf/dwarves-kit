@@ -21,12 +21,12 @@ export KIT_RUN_ALL=1
 # at a time). Each fixture's elapsed value is pinned to [sleep, sleep+1], not to one exact second.
 SLOW_S='[23]'; QUICK_S='[01]'
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
 mkkit() {  # $1 = dir ; $2 = the run-all.sh to install ; plus the two fixture suites
   mkdir -p "$1/tests/lib"
-  cp "$2" "$1/tests/run-all.sh"; cp "$DIR/tests/lib/job-count.sh" "$1/tests/lib/"
+  cp "$2" "$1/tests/run-all.sh"; cp "$DIR/tests/lib/job-count.sh" "$DIR/tests/lib/suites.sh" "$DIR/tests/lib/timeout.sh" "$1/tests/lib/"
   printf '#!/usr/bin/env bash\nsleep 2\nexit 0\n' > "$1/tests/test-slowfixture.sh"
   printf '#!/usr/bin/env bash\nsleep 0\nexit 0\n' > "$1/tests/test-quickfixture.sh"
 }

@@ -20,10 +20,10 @@
 #                                    static source-audit that neither lib file ever `eval`s or
 #                                    `sh -c`'s parsed content)
 #   NC-e RENDER NON-REGRESSION    -> board/next/priority[overview|matrix]/states against the REAL
-#                                    ops-toolkit cockpit are byte-identical to the pre-migration
+#                                    consumer cockpit are byte-identical to the pre-migration
 #                                    `_meta/board`/`_meta/board-all` output. The cockpit lives in a
 #                                    sibling repo whose location is per-operator, so the test reads
-#                                    $KIT_SIBLING_ROOT/ops-toolkit and hard-codes no home. SKIPS
+#                                    $KIT_SIBLING_ROOT/$KIT_COCKPIT_REPO and hard-codes no home. SKIPS
 #                                    (not fails) when that is unset or absent, which is the CI case
 #                                    -- same precedent as test-weekend-batch.sh's dotfiles skip.
 #                                    Both sides run THIS checkout: the shim resolves the kit
@@ -48,7 +48,7 @@ assert() {
 }
 skip() { TOTAL=$((TOTAL+1)); SKIP=$((SKIP+1)); echo -e "  ${YELLOW}SKIP${NC} $1"; }
 
-TMPDIR_T="$(mktemp -d "${TMPDIR:-/tmp}/dk-board-test.XXXXXX")"
+TMPDIR_T="$(mktemp -d "${TMPDIR:-/tmp}/dk-board-test.XXXXXX")" || exit 1
 TMPDIR_T="$(cd "$TMPDIR_T" && pwd)"   # normalize away a double slash (macOS $TMPDIR often ends
                                        # in one), so string-prefix assertions below compare
                                        # apples to apples against board.sh's own canonicalization
@@ -354,8 +354,8 @@ assert "AC7: a current estate emits no trailer and no marker" \
   "$(printf '%s\n' "$CLEAN_OUT" | grep -q 'STALE' && echo 1 || echo 0)"
 
 echo ""
-echo "=== NC-e: RENDER NON-REGRESSION against the REAL ops-toolkit cockpit ==="
-OPS="${KIT_SIBLING_ROOT:-}/ops-toolkit"
+echo "=== NC-e: RENDER NON-REGRESSION against a REAL consumer cockpit ==="
+OPS="${KIT_SIBLING_ROOT:-}/${KIT_COCKPIT_REPO:-}"
 if [ -x "$OPS/_meta/board" ] && [ -x "$OPS/_meta/board-all" ] && [ -f "$OPS/_meta/BACKLOG.md" ]; then
   RP="$TMPDIR_T/render-proof"; mkdir -p "$RP"
   pair() {
@@ -379,8 +379,61 @@ if [ -x "$OPS/_meta/board" ] && [ -x "$OPS/_meta/board-all" ] && [ -f "$OPS/_met
   pair "all-priority-matrix"     "$OPS/_meta/board-all priority matrix"    "bash $BOARD all priority matrix --repo-root $OPS"
   pair "all-states"              "$OPS/_meta/board-all states"             "bash $BOARD all states --repo-root $OPS"
 else
-  skip "NC-e (ops-toolkit path absent -- $OPS; not present in CI, run locally to exercise)"
+  skip "NC-e (cockpit path absent -- set KIT_SIBLING_ROOT and KIT_COCKPIT_REPO to exercise locally: $OPS)"
 fi
+
+echo ""
+echo "=== AC7: promote translates --backlog-file (issue #443) ==="
+# Consumer shims scaffolded by `board init` ALWAYS append --backlog-file, and
+# bin/add-backlog takes no flags. Forwarding argv verbatim broke twice: the flag
+# reached add-backlog's int() selection parse (so `promote <n>` always failed
+# usage, leaving `all` as the only working path), and the operator's explicit
+# target was dropped, so promote wrote to a cwd-derived board -- possibly a
+# DIFFERENT repo's than the shim addressed.
+PROMO_A="$TMPDIR_T/promoA"; PROMO_B="$TMPDIR_T/promoB"
+for r in "$PROMO_A" "$PROMO_B"; do
+  mkdir -p "$r/_meta"
+  printf '# BACKLOG\n\n| ID | Item | Notes & source | Status |\n|---|---|---|---|\n' > "$r/_meta/BACKLOG.md"
+done
+cat > "$PROMO_A/_meta/backlog-staging.md" <<'STAGE'
+# staging
+
+## [staged] A-first
+- Intent: selected by number
+- Tags: #u-lo #f-lo
+
+## [staged] A-second
+- Intent: must stay staged
+- Tags: #u-lo #f-lo
+STAGE
+cat > "$PROMO_B/_meta/backlog-staging.md" <<'STAGE'
+# staging
+
+## [staged] B-own
+- Intent: must never be touched by repoA's shim
+- Tags: #u-lo #f-lo
+STAGE
+
+# Run from INSIDE promoB while addressing promoA's board -- the cross-repo case.
+( cd "$PROMO_B" && bash "$BOARD" promote 1 --backlog-file "$PROMO_A/_meta/BACKLOG.md" ) >/dev/null 2>&1
+A_ROWS="$(grep -c '^| ID-' "$PROMO_A/_meta/BACKLOG.md" || true)"
+B_ROWS="$(grep -c '^| ID-' "$PROMO_B/_meta/BACKLOG.md" || true)"
+
+assert "AC7a: numeric selection works through the shim's --backlog-file (was: usage error)" \
+  "$([ "$A_ROWS" -eq 1 ] && echo 0 || echo 1)"
+assert "AC7b: the addressed repo is written, not the cwd repo" \
+  "$([ "$B_ROWS" -eq 0 ] && echo 0 || echo 1)"
+assert "AC7c: promoted the SELECTED candidate (A-first), not all of them" \
+  "$(grep -q 'A-first' "$PROMO_A/_meta/BACKLOG.md" && echo 0 || echo 1)"
+assert "AC7d: unselected candidate stays staged -- the review gate is not all-or-nothing" \
+  "$(grep -q '^## \[staged\] A-second' "$PROMO_A/_meta/backlog-staging.md" && echo 0 || echo 1)"
+
+# NC-f: the engine no longer misreports an unknown flag as a selection error.
+NCF_OUT="$(BACKLOG_STAGE_BACKLOG="$PROMO_A/_meta/BACKLOG.md" \
+  BACKLOG_STAGE_STAGING="$PROMO_A/_meta/backlog-staging.md" \
+  python3 "$KIT_DIR/lib/board/bin/add-backlog" 1 --bogus 2>&1 || true)"
+assert "NC-f: unrecognised flag is named explicitly, not reported as a bad candidate number" \
+  "$(echo "$NCF_OUT" | grep -q 'unrecognised option' && echo 0 || echo 1)"
 
 echo ""
 echo "=== Coverage delta ==="

@@ -72,9 +72,12 @@ Add specialized lenses when the diff touches their domain; each is its own agent
 | secrets, keys, symlinks, subprocess, network, containers, persist paths | kit:security-reviewer | high |
 | a public interface / request-response shape | kit:api-reviewer | mid |
 | UI | kit:frontend-reviewer | mid |
+| UI with a preview URL for the head commit | kit:ui-acceptance-verifier | mid |
 | deploy, CI, IaC, launchd | kit:infra-reviewer | mid |
 | hot paths, N+1, allocations | kit:performance-reviewer | mid |
 | input handling, a trust boundary, a state machine, or a stated numeric/format contract, WITH tests | kit:break-it | high |
+
+The UI verifier needs a lead-written `scenario.json` and the preview URL; its brief contract is in `agents/ui-acceptance-verifier.md` `## Input`. It is a first slice, the scenario layer only: a criterion behind a sign-in cannot be checked, so its `skip` entry is NO-CHECK and the merged verdict escalates. Without a preview or a scenario, skip it and record the reason.
 
 The measured lesson behind the escalation rule: a diff that qualified for the
 security lens shipped without it, and the lens later found a HIGH (a key-persist
@@ -200,7 +203,9 @@ Cap: <250> words. Read-only; never write the test.
      silence; say so in the report so the lead does not read it as laziness.
 4. Write the spec's `## Review` section (replace-not-stack) and record the legs in
    the gate ledger under the BRANCH SLUG: `bash lib/gate/gate-ledger.sh record <rid> battery ran "<verdict> arms=<n> caught=<n>"`
-   (the slug, never a board ID, is what the ship-gate reads). Then close the
+   (the slug, never a board ID, is what the ship-gate reads). `<verdict>` is the merged verdict, written exactly as in the
+   spec's `### Verdict:` line (`SHIP`, `FIX THEN SHIP` or `DO NOT SHIP`) and FIRST in the reason: the ship-gate reads it back
+   (`gate-ledger.sh review-verdict <rid>`) and refuses the push when the spec's verdict line differs from it. Then close the
    timing bracket: `bash lib/gate/gate-ledger.sh outcome <rid> battery end caught=<true if any arm found a defect, else false>`.
 5. Name what each arm caught in the report. Disagreement between arms is the
    signal this battery exists to produce.

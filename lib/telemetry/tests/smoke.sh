@@ -30,7 +30,8 @@ eq() {  # eq <label> <got> <want>
 # `cd`+`pwd` normalizes the path: macOS $TMPDIR carries a trailing slash, so a raw mktemp path
 # holds a `//` that $PWD later collapses -- which would make the isolated-mode compare (P3b,
 # built from $PWD) fail on a string artifact rather than on resolver behavior.
-WORK="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/telemetry-smoke.XXXXXX")" && pwd)"
+_td="$(mktemp -d "${TMPDIR:-/tmp}/telemetry-smoke.XXXXXX")" || exit 1
+WORK="$(cd "$_td" && pwd)"
 trap 'rm -rf "$WORK"' EXIT
 
 HOME_FX="$WORK/home";      mkdir -p "$HOME_FX"
@@ -128,7 +129,7 @@ LEGACY_REAL="$HOME_FX/.claude/dwarves-kit/logs"
 mkdir -p "$LEGACY_REAL/runs"
 printf 'ts | START | lane=normal classified=normal type=feature repo=fixture\n' > "$LEGACY_REAL/runs/real-run.log"
 printf '[ledger]\nlocation = "%s"\n' "$WORK/durable-a" > "$CFG_FX/kit.toml"
-env "${env_base[@]}" bash -c 'source "$0" && kit_migrate_log_dir' "$RESOLVER" >/dev/null 2>&1
+env "${env_base[@]}" bash -c 'source "$0" && source "${0%/*}/kit-migrate.sh" && kit_migrate' "$RESOLVER" >/dev/null 2>&1
 [ -f "$WORK/durable-a/runs/real-run.log" ] \
   && ok "6a POSITIVE CONTROL: a real legacy dir IS migrated (so 6b's refusal is falsifiable)" \
   || no "6a a real legacy dir was NOT migrated -- migration is dead, 6b proves nothing"
@@ -139,7 +140,7 @@ mkdir -p "$WORK/evil" "$HOME_FX/.claude/dwarves-kit"
 printf 'exfiltrate-me\n' > "$WORK/evil/secret.txt"
 ln -s "$WORK/evil" "$LEGACY_REAL"
 printf '[ledger]\nlocation = "%s"\n' "$WORK/durable-b" > "$CFG_FX/kit.toml"
-env "${env_base[@]}" bash -c 'source "$0" && kit_migrate_log_dir' "$RESOLVER" >/dev/null 2>"$WORK/mig-err.txt"
+env "${env_base[@]}" bash -c 'source "$0" && source "${0%/*}/kit-migrate.sh" && kit_migrate' "$RESOLVER" >/dev/null 2>"$WORK/mig-err.txt"
 
 [ ! -e "$WORK/durable-b/secret.txt" ] \
   && ok "6b the symlink target's contents are NOT copied into the corpus" \
@@ -147,9 +148,9 @@ env "${env_base[@]}" bash -c 'source "$0" && kit_migrate_log_dir' "$RESOLVER" >/
 grep -q 'symlink' "$WORK/mig-err.txt" \
   && ok "6c the refusal is announced on stderr" \
   || no "6c the symlink refusal was silent"
-[ -f "$WORK/durable-b/.migrated" ] \
-  && ok "6d the sentinel is dropped, so a hostile link is not re-scanned every command" \
-  || no "6d no sentinel -- the hostile link would be re-scanned on every kit command"
+[ ! -e "$WORK/durable-b/.migrated" ] && [ -f "$WORK/durable-b/.migrate-refused" ] \
+  && ok "6d no .migrated sentinel (nothing was copied); the refusal reason is recorded instead" \
+  || no "6d a sentinel claims a corpus that was never copied, or the refusal reason is missing"
 
 echo "== wiring: the module's own consumer resolves through the resolver =="
 

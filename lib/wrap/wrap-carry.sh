@@ -17,7 +17,7 @@ _stray_lines() {
 _stray_board_rows() {
   local base="$1" add="$2" tmp
   grep -qE '^\| *[A-Z]+-[0-9]+ *\|' "$base" || return 0
-  tmp="$(mktemp)"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   awk -F'|' 'function rid() { if ($0 !~ /^\| *[A-Z]+-[0-9]+ *\|/) return ""; id = $2; gsub(/^ +| +$/, "", id); return id }
     FNR == NR { if ((i = rid()) != "") row[i] = $0; next }
     { i = rid(); if (i != "" && (i in row)) print row[i]; else print }' "$add" "$base" > "$tmp"
@@ -46,7 +46,7 @@ _carry_branch_ours() {
   printf '%s' "$b" | grep -qxE "wrap/stray-${slug}-[0-9]{8}-[0-9]{4}" || return 1
   base="$(git -C "$repo" merge-base "origin/${def}" "$oid" 2>/dev/null)" || return 1
   [ "$(git -C "$repo" diff --name-only "$base" "$oid")" = "$f" ] || return 1
-  d="$(mktemp -d)"
+  d="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")"
   # Every line before the first hunk is header; after it, a leading + or - is content.
   git -C "$repo" diff -U0 "$base" "$oid" -- "$f" | awk -v d="$d" '
     /^@@/ { h = 1; next }
@@ -69,10 +69,25 @@ _carry_branch_ours() {
 # refusal leaves the PR open for step 3, and a failed merge or tree check sets FAILURES.
 # <oid> is the head the caller checked; a branch or PR head anywhere else by the merge refuses,
 # so a push landing during the check wait never rides the merge unchecked.
+_CHECKS_SECS_ENV_SET="${KIT_WRAP_CARRY_CHECKS_SECS:+1}"
 KIT_WRAP_CARRY_CHECKS_SECS=${KIT_WRAP_CARRY_CHECKS_SECS:-300}
 case "$KIT_WRAP_CARRY_CHECKS_SECS" in ''|*[!0-9]*) KIT_WRAP_CARRY_CHECKS_SECS=300 ;; esac
+# _checks_secs_for <repo> -- settle the checks wait for a land of <repo>: the env bound when set,
+# else <repo>'s [wrap] checks_secs, else 300. A project value only lengthens or shortens a wait
+# and authorizes no write, so it reads through kit_config_get, not the root-only accessor.
+_checks_secs_for() {
+  [ -z "$_CHECKS_SECS_ENV_SET" ] || return 0
+  local v; v="$(KIT_PROJECT_ROOT="$1" kit_config_get wrap.checks_secs "")"
+  [ -n "$v" ] || return 0
+  case "$v" in *[!0-9]*|0*) v="" ;; esac
+  if [ -z "$v" ] || [ "${#v}" -gt 4 ] || [ "$v" -gt 3600 ]; then
+    echo "wrap: ignoring wrap.checks_secs in $1/.kit.toml (want a whole number of seconds, 1 to 3600); waiting 300s" >&2
+    return 0
+  fi
+  KIT_WRAP_CARRY_CHECKS_SECS="$v"
+}
 _autoland_carry() {
-  local repo="$1" def="$2" branch="$3" want="$4" ghs url tip open cnt n title created out rc waited=0 pending
+  local repo="$1" def="$2" branch="$3" want="$4" ghs url tip verdict sibling open cnt n title created out rc waited=0 pending
   ghs="$(_gh_state)"
   if [ "$ghs" != "ok" ]; then
     echo "     SKIP land ${branch}: $(_gh_note "$ghs")"
@@ -83,9 +98,9 @@ _autoland_carry() {
   [ -n "$tip" ] || { echo "     SKIP land ${branch}: not on origin"; return 1; }
   [ "$tip" = "$want" ] || { echo "     SKIP land ${branch}: origin moved to $(_short "$tip"), not the checked $(_short "$want")"; return 1; }
   # A squash-fallback replacement on <branch>-squash that merged landed this branch too.
-  if [ "$(_squash_verdict "$(_squash_json "$url" "$branch")" "$tip" "$def")" = "OK" ] \
-     || [ "$(_squash_json "$url" "${branch}-squash" | jq -r --arg d "$def" \
-           '[.[] | select(.mergedAt != null and .baseRefName == $d)] | length' 2>/dev/null)" -gt 0 ] 2>/dev/null; then
+  verdict="$(branch_merged --need pr --tip "$tip" "$repo" "$def" "$ghs" "$branch")"
+  sibling="$(_squash_json "$url" "${branch}-squash" | jq -r --arg d "$def" '[.[] | select(.mergedAt != null and .baseRefName == $d)] | length' 2>/dev/null)" # merged-ok: asks whether a replacement PR exists for the sibling head, not whether this branch landed; it only skips opening a duplicate PR
+  if [ "${verdict%% *}" = SAFE ] || { [ -n "$sibling" ] && [ "$sibling" -gt 0 ] 2>/dev/null; }; then
     echo "     origin/${branch} already merged"; return 0
   fi
   open="$(gh pr list --repo "$url" --head "$branch" --state open --json number,isDraft,isCrossRepository,author 2>/dev/null \
@@ -98,7 +113,7 @@ _autoland_carry() {
       # `--head`, never `--base`: with --repo, gh targets the repository's own default branch.
       created="$(gh pr create --repo "$url" --head "$branch" --title "$title" \
         --body "Carried by \`wrap apply\` from a shared checkout; wrap.autoland_carry lands it." 2>&1)"; rc=$?
-      n="$(printf '%s\n' "$created" | tail -1)"; n="${n##*/}"
+      n="$(_pr_url_from_create "$created" || true)"; n="${n##*/}"
       if [ "$rc" -ne 0 ] || ! [ "$n" -gt 0 ] 2>/dev/null; then
         echo "     FAILED land ${branch}: gh pr create exited ${rc}: ${created}"; FAILURES=1; return 1
       fi
@@ -147,7 +162,8 @@ _autoland_carry() {
   # A subshell keeps merge's globals (REMERGE_OID, SQ_PR, SQ_OID) out of this run.
   out="$( (cmd_merge --apply --pr "$n" "$repo") 2>&1)"; rc=$?
   printf '%s\n' "$out" | sed '/^[[:space:]]*$/d; s/^/       /'
-  if [ "$rc" -ne 0 ]; then FAILURES=1; return 1; fi
+  # A gate refusal (WRAP_MERGE_NOT_MERGED_RC) leaves the PR open for step 3; only a real failure counts.
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne "$WRAP_MERGE_NOT_MERGED_RC" ]; then FAILURES=1; return 1; fi
   printf '%s\n' "$out" | grep -qE '^merged #[0-9]+ \(.*\): tree verified' || {
     echo "     PR #${n} left open; wrap merge --apply --pr ${n} merges it once green"; return 1; }
   # The squash fallback landed a replacement; the original stays open unless closed here, and
@@ -206,7 +222,7 @@ _carry_stray_file() {
   branch="wrap/stray-${slug}-$(date +%Y%m%d-%H%M)"
   wt="$(_scratch_wt_add "$repo" "origin/${def}")" || {
     echo "     FAILED carry ${f}: a scratch worktree at origin/${def} failed"; FAILURES=1; return 0; }
-  base="$(mktemp)"
+  base="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   git -C "$repo" show "origin/${def}:${f}" > "$base" 2>/dev/null
   # A last line with no newline would fuse with the first carried line.
   [ -s "$base" ] && [ -n "$(tail -c 1 "$base")" ] && echo >> "$base"
@@ -248,7 +264,7 @@ _carry_stray() {
   if [ -z "$gd" ] || [ "$gd" != "$cd_" ]; then echo "     SKIP stray lines: not the main checkout"; return 0; fi
   while IFS= read -r -d '' f; do
     [ -f "$repo/$f" ] && _union_marked "$repo" "$f" || continue
-    add="$(mktemp)"
+    add="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
     _stray_lines "$repo" "$def" "$f" > "$add"
     n="$(grep -c '' "$add")"
     if [ "$n" -gt 0 ] 2>/dev/null; then
@@ -283,7 +299,7 @@ _carry_stray_commits() {
   gd="$(git -C "$repo" rev-parse --path-format=absolute --git-dir 2>/dev/null)"
   cd_="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"
   if [ -z "$gd" ] || [ "$gd" != "$cd_" ]; then echo "     SKIP stray commits: not the main checkout"; return 0; fi
-  ahead="$(git -C "$repo" rev-list --count "origin/${def}..HEAD" 2>/dev/null)"
+  ahead="$(git -C "$repo" rev-list --count "origin/${def}..HEAD" 2>/dev/null)" # merged-ok: counts the stray commits on the default branch; the move that follows is gated by the origin-holds-HEAD check
   if ! [ "$ahead" -gt 0 ] 2>/dev/null; then echo "     none"; return 0; fi
   if [ "$(kit_config_get_root wrap.carry_stray_lines true)" != "true" ]; then
     echo "     ${ahead} stray commits on ${def} stay local (wrap.carry_stray_lines=false)"; return 0
@@ -308,9 +324,9 @@ _carry_stray_commits() {
 
   # A carry PR that squash-merged put the commits' whole change on origin as one commit, and
   # the branch sweeps then deleted the carry branch. Pushing again would open a duplicate.
-  pid="$(git -C "$repo" diff "$fork" "$head" | git patch-id --stable | cut -d' ' -f1)"
+  pid="$(git -C "$repo" diff "$fork" "$head" | git patch-id --stable | cut -d' ' -f1)" # merged-ok: asks whether these stray commits on the LOCAL default branch already landed on origin/<default> under other hashes (patch equivalence), not whether a branch is merged; it guards `reset --keep` of that local branch, so a wrong yes would drop commits that exist nowhere else; the commits stay reachable from the reflog until it expires, and the move is also gated by the origin-holds-HEAD check
   [ -n "$pid" ] && landed="$(git -C "$repo" log -p --no-merges "${fork}..origin/${def}" \
-    | git patch-id --stable | awk -v p="$pid" '$1 == p { print $2; exit }')"
+    | git patch-id --stable | awk -v p="$pid" '$1 == p { print $2; exit }')" # merged-ok: the second half of the patch-id check above (same guard of `reset --keep`, same reflog recovery)
 
   if [ "$APPLY" != 1 ]; then
     if [ -n "$landed" ]; then

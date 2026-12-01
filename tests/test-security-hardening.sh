@@ -15,6 +15,8 @@
 # Run: bash tests/test-security-hardening.sh
 # Exit 0 = all pass. Exit 1 = failures.
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GEN="$KIT_DIR/lib/gate/proof-table-gen.sh"
@@ -28,7 +30,7 @@ bad() { TOTAL=$((TOTAL+1)); FAIL=$((FAIL+1)); echo -e "  ${RED}FAIL${NC} $1"; }
 eq()      { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$3' got '$2')"; fi; }
 present() { if [ -e "$2" ]; then bad "$1 (LEAK: '$2' exists outside docs/verification/generated)"; else ok "$1"; fi; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/kit-sec-harden.XXXXXX")"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/kit-sec-harden.XXXXXX")" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 export DWARVES_KIT_LOG_DIR="$WORK/logs"; mkdir -p "$DWARVES_KIT_LOG_DIR/runs"
 

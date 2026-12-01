@@ -20,12 +20,13 @@ node_modules/
 !/.claude/
 /.claude/*
 !/.claude/memory/
+!/.claude/settings.json
 
 # Legacy / retired artifacts the kit no longer writes: review output now lives in
 # the spec's `## Review` section, and the spec location unified onto docs/specs/
 # (ADR-0010). Kept ignored so a stray copy (an older kit version, a downstream
 # project, or a manual run) can never slip into version control.
-REVIEW.md
+/REVIEW.md
 TODOS.md
 .planning/
 
@@ -69,3 +70,15 @@ tests/.cache/
 # lands, or forever under assets = "local". Never committed, the kit keeps only the
 # manifest at docs/verification/<slug>/assets.json.
 .kit/proof-assets/
+
+# Retired staging lock: the staging lock now lives in the tmpdir (lib/reflect/staging-format.py), never beside the buffer.
+_meta/backlog-staging.md.lock
+
+# Gauntlet bulk run artifacts live in a release asset, not git (docs/verification/gauntlet/CORPUS.md).
+# An unpacked corpus or a fresh run's transcripts and tarballs must never be committed by accident.
+/docs/verification/gauntlet/**/transcript.jsonl
+/docs/verification/gauntlet/**/fixture-repo.tar.gz
+/docs/verification/gauntlet/**/*.tar.gz
+
+# The kit's own board lives in the private dwarves-kit-internal repo; a local `_meta` symlink points at it.
+/_meta

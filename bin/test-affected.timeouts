@@ -17,6 +17,7 @@
 test-lanes-data 692
 test-meta-docs-registry 682
 test-hooks 660
+test-ui-acceptance-verifier 600  # hand-set: 178 s alone, 270-310 s in a four-wide run on the Mini nightly (killed at 300 twice); 2 x the worst clean sample
 test-wrap-land 600  # hand-set: a cold run passed 152 s on a loaded host; re-measure with LAND_CACHE=0 before tightening
 test-orchestrate-orca 572
 test-config-seams 398
@@ -29,10 +30,25 @@ test-wrap-merge 250
 test-board-work 238
 test-wrap-apply 236
 test-wrap-ci 186
+lib-stats-test-anomalies-advisor 180  # hand-set: 12-32 s warm on a 14-core host, 126 s cold under load 50; every call is a uv run
+lib-stats-test-ceremony-lens 180  # hand-set: 12-32 s warm on a 14-core host, 126 s cold under load 50; every call is a uv run
+lib-stats-test-feedback 180  # hand-set: 12-32 s warm on a 14-core host, 126 s cold under load 50; every call is a uv run
+lib-stats-test-memory-lens 180  # hand-set: 12-32 s warm on a 14-core host, 126 s cold under load 50; every call is a uv run
+lib-stats-test-sessions-digest 180  # hand-set: 12-32 s warm on a 14-core host, 126 s cold under load 50; every call is a uv run
 test-config-registry 164
 test-wrap-pull 152
 test-wrap-carry 148
 test-install-modules 126
+lib-stats-test-defect-correlation 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-deviation-rate 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-docs-wiring 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-gate-yield 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-kit-gates-cost 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-ledger-cli 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-mega-durations 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-render-skill 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-review-yield 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
+lib-stats-test-schema-parity 120  # hand-set: every call is a uv run; a cold env under load 50 ran ledger-cli past 60 s (4 s warm)
 test-lane-telemetry 120
 test-adopt 118
 test-kit-foldin-hooks 118
@@ -48,10 +64,32 @@ test-turn-cap 82
 test-money-gate-parity 68
 test-repohygiene 68
 test-install-clis 66
+lib-stats-test-schema-conform 60
 test-gate-ledger-inherit 60
 test-gate-ledger-plan-record 64
 test-wrap-report-lint 64
 test-tier4-close 62
+lib-goal-test-megagoals 60
+lib-plugin-check-smoke 60
+lib-session-audit-smoke 60
+lib-session-intel-smoke 60
+lib-session-observe-smoke 60
+lib-session-observe-test-vps-report 60
+lib-session-test-handoffs 60
+lib-session-test-parse-transcript 60
+lib-skill-curator-test-async 60
+lib-skill-curator-test-curate 60
+lib-skill-curator-test-hook-async 60
+lib-skill-curator-test-install 60
+lib-skill-curator-test-promote 60
+lib-skill-curator-test-reentrancy 60
+lib-skill-curator-test-reviewer 60
+lib-skill-curator-test-signal-gate 60
+lib-skill-curator-test-staging-gate 60
+lib-skill-curator-test-surface 60
+lib-skill-curator-test-transcript-parse 60
+lib-telemetry-smoke 60
+lib-worktree-provision-smoke 60
 test-advisor 60
 test-agent-effectiveness 60
 test-attempt-state 60
@@ -92,6 +130,7 @@ test-docs-wiring 60
 test-e2e 60
 test-every-step-review 60
 test-explain 60
+test-front-door-advisory 60
 test-gate-ledger-history 60
 test-gate-ledger-report 60
 test-gate-opt-in 60
@@ -162,6 +201,7 @@ test-proof-verdict-hint 60
 test-proof-visual-evidence 60
 test-proof-visual-gate 60
 test-prose-rag-adapter 60
+test-queue 60
 test-quiz-gate 60
 test-redteam-gate 60
 test-reflect-drain 60
@@ -183,6 +223,7 @@ test-run-lock 60
 test-runs-dashboard 60
 test-security-hardening 60
 test-self-grill-watcher 60
+test-session-recall 60
 test-ship-gate-coverage-map 60
 test-ship-gate-fail-closed 60
 test-ship-gate-profiles 60
@@ -198,6 +239,7 @@ test-staging-stage 60
 test-stats-no-persist 60
 test-subagent-panes 60
 test-suite-knob 60
+test-suites-collect 60
 test-sync 60
 test-sync-cron-install 60
 test-sync-cron-launcher 60
@@ -217,7 +259,12 @@ test-weekend-batch 60
 test-whole-spec-dispatch 60
 test-wrap-cli 60
 test-wrap-deploy 60
+test-wrap-land-gate 60
 test-wrap-log 60
+test-wrap-merge-gate 60
 test-wrap-merge-nopull 60
+test-wrap-merge-resync 250
+test-wrap-merge-stacked 60
 test-wrap-scan 60
 test-wrap-start 60
+test-ceremony-fits-diff 900  # hand-set: about 150 scratch repos plus 12 mutated-lib runs; over 300 s at host load above 200, so the default ceiling killed it

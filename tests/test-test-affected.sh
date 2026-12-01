@@ -4,17 +4,19 @@
 # the test-meta input rule, UNCOVERED, the pass cache (hit, miss after a source edit, FAIL never
 # cached, --no-cache, unusable cache fails closed).
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TA="$KIT_DIR/bin/test-affected"
 # bin/test-affected appends to the per-host timing history and may warn on load: keep both off the real host.
-HIST_TMP="$(mktemp -d)"; export KIT_SUITE_TIMES_FILE="$HIST_TMP/suite-times.tsv" KIT_LOAD_WARN=100000
+HIST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; export KIT_SUITE_TIMES_FILE="$HIST_TMP/suite-times.tsv" KIT_LOAD_WARN=100000
 PASS=0; FAIL=0
 ok()  { echo "  ok: $1"; PASS=$((PASS+1)); }
 bad() { echo "  FAIL: $1" >&2; FAIL=$((FAIL+1)); }
 has() { grep -qF -- "$2" <<<"$1" && ok "$3" || { bad "$3 (missing '$2' in: $1)"; }; }
 hasnt() { grep -qF -- "$2" <<<"$1" && bad "$3 (unexpected '$2' in: $1)" || ok "$3"; }
 
-W="$(mktemp -d)"
+W="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 export DWARVES_KIT_LOG_DIR="$W/logs" TA_MARK="$W/mark"
 unset KIT_LEDGER_DIR
 trap 'chmod -R u+rwx "$W" 2>/dev/null; rm -rf "$W"' EXIT
@@ -89,9 +91,9 @@ echo "== test-meta: area suites picked by the path they read =="
 # only the areas that read it by glob or scan (meta_areas), plus any suite that names it; a meta
 # input no area is attributed falls back to the runner, never to nothing.
 git stash -q -u
-mkdir -p lib/wrap commands docs lib/z lib/board docs/verification
+mkdir -p lib/wrap commands docs/reference lib/z lib/board docs/verification
 printf 'echo w\n' > lib/wrap/wrap.sh; printf '#!/bin/bash\nbash lib/wrap/wrap.sh\n' > tests/test-wrap-x.sh
-printf -- '---\nname: c\n---\n' > commands/c.md; printf '# F\n' > docs/FEATURES.md
+printf -- '---\nname: c\n---\n' > commands/c.md; printf '# F\n' > docs/reference/FEATURES.md
 printf '#!/bin/bash\n# kit-verb: zz | a verb\necho z\n' > lib/z/verb.sh
 printf '#!/bin/bash\n# kit-verb: dd | goes away\necho d\n' > lib/z/dropped.sh
 printf 'echo u\n' > lib/board/unnamed.sh; printf 'echo n\n' > lib/board/named.sh
@@ -114,11 +116,11 @@ hasnt "$out" "tests/test-meta-spec-depth.sh" "a commands/ change does not pick a
 hasnt "$out" "tests/test-meta-goal-ledger.sh" "a commands/ change does not pick goal-ledger"
 hasnt "$out" "tests/test-meta.sh" "an attributed path does not pick the runner"
 git checkout -q -- commands/c.md
-echo "# edit" >> docs/FEATURES.md
+echo "# edit" >> docs/reference/FEATURES.md
 out="$(bash "$TA" --list 2>&1)"
-has   "$out" "tests/test-meta-docs-registry.sh  (reads docs/FEATURES.md)" "a docs/FEATURES.md change picks docs-registry"
-hasnt "$out" "tests/test-meta-contract.sh" "a docs/FEATURES.md change does not pick contract"
-git checkout -q -- docs/FEATURES.md
+has   "$out" "tests/test-meta-docs-registry.sh  (reads docs/reference/FEATURES.md)" "a docs/reference/FEATURES.md change picks docs-registry"
+hasnt "$out" "tests/test-meta-contract.sh" "a docs/reference/FEATURES.md change does not pick contract"
+git checkout -q -- docs/reference/FEATURES.md
 echo "# edit" >> lib/z/verb.sh
 out="$(bash "$TA" --list 2>&1)"
 has   "$out" "tests/test-meta-docs-registry.sh  (reads lib/z/verb.sh)" "a lib file declaring a kit-verb picks docs-registry"
@@ -252,7 +254,8 @@ has   "$out" "PASS tests/test-a.sh" "unreadable cache runs the test"
 hasnt "$out" "CACHED" "unreadable cache skips nothing"
 
 echo "== timeouts: per-suite data file, env override, TIMEOUT is not FAIL =="
-mkdir -p "$W/tabin" "$W/lib/telemetry"
+mkdir -p "$W/tabin" "$W/lib/telemetry" "$W/tests/lib"
+cp "$KIT_DIR/tests/lib/timeout.sh" "$W/tests/lib/"
 cp "$TA" "$W/tabin/test-affected"; cp "$KIT_DIR/lib/telemetry/kit-log-dir.sh" "$W/lib/telemetry/" 2>/dev/null || true
 TA2="$W/tabin/test-affected"
 git checkout -q -- . 2>/dev/null || true

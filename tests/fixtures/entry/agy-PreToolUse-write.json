@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "{{HOME}}/artifacts",
+  "conversationId": "{{SESSION}}",
+  "cwd": "{{REPO}}",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "{{PROMPT}}",
+  "modelName": "model",
+  "stepIdx": 9,
+  "toolCall": {
+    "args": {
+      "Content": "{{CONTENT}}",
+      "Overwrite": true,
+      "Path": "{{PATH}}"
+    },
+    "id": "{{CALL_ID}}",
+    "name": "write_file"
+  },
+  "transcriptPath": "{{HOME}}/transcript.jsonl",
+  "workspacePaths": [
+    "{{REPO}}"
+  ]
+}

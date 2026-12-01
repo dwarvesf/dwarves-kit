@@ -116,7 +116,7 @@ assert "T3-AC2 [NEGATIVE CONTROL]: the leaky hole is REAL (probe violates the co
 bash "$FIX/tight/test.sh" >/dev/null 2>&1
 assert "T3-AC3: the tight suite is GREEN with the guard in place" $?
 # Strip the GUARD-LINE into a temp impl and re-run the tight suite against it.
-STRIPPED=$(mktemp)
+STRIPPED=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX") || exit 1
 trap 'rm -f "$STRIPPED"' EXIT
 grep -v 'GUARD-LINE' "$FIX/tight/impl.sh" > "$STRIPPED"
 [ "$(wc -l < "$STRIPPED")" -lt "$(wc -l < "$FIX/tight/impl.sh")" ]
@@ -235,8 +235,7 @@ assert "T4-AC2: a cleared family gets a tried: line" $?
 echo ""
 echo "--- docs wiring ---"
 grep -q '^| `break-it` ' "$KIT_DIR/docs/MANUAL.md"; assert "T5-AC1: docs/MANUAL.md carries a break-it row" $?
-grep -q '^| break-it |' "$KIT_DIR/README.md"; assert "T5-AC1: README agents table carries a break-it row" $?
-grep -q '`break-it`' "$KIT_DIR/docs/architecture.md"; assert "T5-AC1: docs/architecture.md inventory carries break-it" $?
+grep -q '`break-it`' "$KIT_DIR/docs/reference/architecture.md"; assert "T5-AC1: docs/reference/architecture.md inventory carries break-it" $?
 # AC2: the three rungs appear in WORKFLOW.md's ladder paragraph, in ladder order.
 LADDER=$(sed -n '/three-rung ladder/,/^$/p' "$WF" | tr '\n' ' ')
 [ -n "$LADDER" ]; assert "T5-AC2: docs/WORKFLOW.md has a three-rung ladder paragraph" $?

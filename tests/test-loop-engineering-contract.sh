@@ -4,7 +4,7 @@
 # Pins the contract claims of skills/loop-engineering/SKILL.md, a prompt-file
 # skill with no prior spec or test coverage. One assertion per SPEC-209 Test
 # plan row (rows 1-27; row 28 is the one-time recorded live negative control,
-# see docs/verification/backfill-loop-engineering.md). Exact-string pins are
+# see history/2026-10-27:docs/verification/backfill-loop-engineering.md). Exact-string pins are
 # the point: the tested contract IS the prose, so a reword (or a re-wrap: the
 # body is hard-wrapped, several pins are single-physical-line fragments) breaks
 # the row and prompts a re-verify (same stance as SPEC-208).
@@ -129,7 +129,7 @@ echo "=== Row 27: in-suite NEGATIVE CONTROL (scratch copy, never the tracked fil
 # Substring strip, not line delete: row 13's pin and row 14's first fragment
 # share one physical line in the SKILL body (SPEC-209 coverage notes), so only
 # a substring removal keeps the blast radius at exactly one fragment.
-NC_DIR="$(mktemp -d -t loop-engineering-contract-nc.XXXXXX)"
+NC_DIR="$(mktemp -d "${TMPDIR:-/tmp}/loop-engineering-contract-nc.XXXXXX")" || exit 1
 trap 'rm -rf "$NC_DIR"' EXIT
 sed 's/A flat K still counts as progress if the worst severity dropped\. //' "$S" > "$NC_DIR/mut.md"
 

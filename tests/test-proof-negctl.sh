@@ -16,7 +16,7 @@ pass=0; fail=0
 ok(){ echo "  ok: $*"; pass=$((pass+1)); }
 no(){ echo "  FAIL: $*" >&2; fail=$((fail+1)); }
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'rm -rf "$TMP"' EXIT
 mkrepo() {  # $1 = dir; a lib with add() and a test that needs add 2 2 = 4
   mkdir -p "$1/sub dir"
@@ -375,15 +375,20 @@ else
   # so its PID is also its process group, letting one `kill -INT -$PID` reach the whole tree
   # the way a real terminal Ctrl-C would (negctl.sh itself and the shimmed git child alike).
   GITSHIM="$TMP/gitshim"; mkdir -p "$GITSHIM"
-  printf '#!/usr/bin/env bash\ncase " $* " in\n  *" checkout "*) sleep 2 ;;\nesac\nexec /usr/bin/git "$@"\n' > "$GITSHIM/git"
+  # The interrupt must land while the shim sleeps inside the restore's checkout. A fixed sleep before
+  # it guessed when negctl got there, and a loaded runner (macOS CI) was still starting up: the INT hit
+  # before the mutation, the run printed nothing, and both cases failed on a timing guess. The shim now
+  # drops a marker as it enters `checkout`; wait for it (20 s ceiling), then interrupt.
+  wait_for_mark() { local i=0; while [ ! -e "$1" ] && [ "$i" -lt 100 ]; do sleep 0.2; i=$((i+1)); done; }
+  printf '#!/usr/bin/env bash\ncase " $* " in\n  *" checkout "*) [ -z "${GITSHIM_MARK:-}" ] || : > "$GITSHIM_MARK"; sleep 2 ;;\nesac\nexec /usr/bin/git "$@"\n' > "$GITSHIM/git"
   chmod +x "$GITSHIM/git"
   SIGREPO="$TMP/sigrepo"; mkrepo "$SIGREPO"
   (
     set -m
-    PATH="$GITSHIM:$PATH" bash "$NC" "$SIGREPO" "bash test.sh" "sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak" \
+    GITSHIM_MARK="$TMP/shim-mark1" PATH="$GITSHIM:$PATH" bash "$NC" "$SIGREPO" "bash test.sh" "sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak" \
       > "$TMP/sigint-out.txt" 2>&1 &
     PID=$!
-    sleep 1.0
+    wait_for_mark "$TMP/shim-mark1"
     kill -INT -$PID 2>/dev/null
     wait $PID
   )
@@ -399,10 +404,10 @@ else
   SIGREPO2="$TMP/sigrepo2"; mkrepo "$SIGREPO2"
   (
     set -m
-    PATH="$GITSHIM:$PATH" bash "$NC_T2SIG" "$SIGREPO2" "bash test.sh" "sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak" \
+    GITSHIM_MARK="$TMP/shim-mark2" PATH="$GITSHIM:$PATH" bash "$NC_T2SIG" "$SIGREPO2" "bash test.sh" "sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak" \
       > "$TMP/sigint-out2.txt" 2>&1 &
     PID=$!
-    sleep 1.0
+    wait_for_mark "$TMP/shim-mark2"
     kill -INT -$PID 2>/dev/null
     wait $PID
   )
@@ -585,6 +590,116 @@ else
   echo "[45] skipped: SIGINT is already ignored in this process tree (see [31]/[32])"
   pass=$((pass+1))
 fi
+
+# --- load-error RED: a mutation that breaks compilation must not count as RED -----------
+# The fixtures print the runner output a broken source file produces; each exits 0 while
+# lib.sh is intact and 1 once the mutation breaks `add`.
+LREPO="$TMP/loaderr"; mkrepo "$LREPO"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ] && exit 0\nprintf " Test Files  1 failed (1)\\n      Tests  no tests\\n"\necho "Error: Transform failed with 1 error:"\nexit 1\n' > "$LREPO/test-vitest-load.sh"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ] && exit 0\nprintf " Test Files  1 failed (1)\\n      Tests  1 failed | 0 passed (1)\\n"\necho "Error: Transform failed with 1 error:"\nexit 1\n' > "$LREPO/test-vitest-both.sh"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ] && exit 0\nprintf "\\033[2m     Tests \\033[22m \\033[1m\\033[31m1 failed\\033[39m\\033[22m | 25 passed (26)\\n"\nprintf "\\033[31m\\033[1mSyntaxError\\033[22m: Unexpected token in JSON\\n\\033[31mError: Transform failed with 1 error:\\033[39m\\n"\nexit 1\n' > "$LREPO/test-vitest-color.sh"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ] && exit 0\nprintf "  1 passing (5ms)\\n  1 failing\\n"\necho "SyntaxError: Unexpected token"\necho "Error: Transform failed with 1 error:"\nexit 1\n' > "$LREPO/test-mocha.sh"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ] && exit 0\nprintf " Test Files  1 failed (1)\\n"\necho "Failed to parse source for import analysis because the content contains invalid JS syntax."\nexit 1\n' > "$LREPO/test-vitest-import.sh"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ] && exit 0\necho "SyntaxError: Unexpected token in JSON"\nexit 1\n' > "$LREPO/test-runtime-syntax.sh"
+git -C "$LREPO" add -A && git -C "$LREPO" -c user.name=t -c user.email=t@t commit -q -m loaderr
+LMUT="sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak"
+
+echo "[46] a RED that is a vitest load error (Tests  no tests) is FAIL, restored, tree clean"
+OUT="$(bash "$NC" "$LREPO" "bash test-vitest-load.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 1 ] && grep -q '^Verdict: FAIL: RED was a load or compile error, not a failing test (Tests  no tests)$' <<<"$OUT" && clean "$LREPO"; then
+  ok "load-error RED rejected, matched line named"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[47] NEGCTL_ALLOW_LOAD_RED=1 restores the old behaviour: the same RED is PASS"
+OUT="$(NEGCTL_ALLOW_LOAD_RED=1 bash "$NC" "$LREPO" "bash test-vitest-load.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && grep -q 'accepted because NEGCTL_ALLOW_LOAD_RED=1' <<<"$OUT" && clean "$LREPO"; then
+  ok "escape hatch accepts the load-error RED and says so"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[48] an assertion failure beside a load signature (Tests  1 failed + Transform failed) still counts as RED"
+OUT="$(bash "$NC" "$LREPO" "bash test-vitest-both.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && ! grep -q 'load or compile error' <<<"$OUT" && clean "$LREPO"; then
+  ok "assertion signal wins over the load signature"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[49] a load-error RED is never retried under NEGCTL_RED_ATTEMPTS=3"
+OUT="$(NEGCTL_RED_ATTEMPTS=3 bash "$NC" "$LREPO" "bash test-vitest-load.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 1 ] && grep -q 'Verdict: FAIL: RED was a load or compile error' <<<"$OUT" && grep -q 'attempt 1 of 3' <<<"$OUT" && clean "$LREPO"; then
+  ok "FAIL on attempt 1, no later attempt"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[50] a real bash syntax error from the mutation is FAIL; the --at mode judges it the same way"
+SYN="{ echo fi; cat lib.sh; } > lib.new && mv -f lib.new lib.sh"
+OUT="$(bash "$NC" "$LREPO" "bash test.sh" "$SYN" 2>&1)"; RC=$?
+OUT_AT="$(bash "$NC" --at HEAD "$LREPO" "bash test.sh" "$SYN" 2>&1)"; RC_AT=$?
+if [ "$RC" -eq 1 ] && grep -q 'Verdict: FAIL: RED was a load or compile error, not a failing test (.*syntax error near unexpected token' <<<"$OUT" \
+   && [ "$RC_AT" -eq 1 ] && grep -q 'Verdict: FAIL: RED was a load or compile error' <<<"$OUT_AT" && clean "$LREPO"; then
+  ok "bash syntax error rejected in mutate and --at modes"
+else no "rc=$RC/$RC_AT out=$OUT // $OUT_AT"; fi
+
+echo "[51] a colored vitest assertion failure plus a colored SyntaxError counts as RED (ANSI stripped before matching)"
+OUT="$(bash "$NC" "$LREPO" "bash test-vitest-color.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && ! grep -q 'load or compile error' <<<"$OUT" && clean "$LREPO"; then
+  ok "colored assertion line recognised, RED kept"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[52] a mocha-style '1 failing' plus SyntaxError counts as RED"
+OUT="$(bash "$NC" "$LREPO" "bash test-mocha.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && clean "$LREPO"; then
+  ok "mocha assertion signal accepted"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[53] a bare runtime SyntaxError is not a load signature: the RED counts"
+OUT="$(bash "$NC" "$LREPO" "bash test-runtime-syntax.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && clean "$LREPO"; then
+  ok "bare SyntaxError no longer rejects a RED"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[54] vitest 'Failed to parse source for import analysis' is a load error even beside Test Files 1 failed"
+OUT="$(bash "$NC" "$LREPO" "bash test-vitest-import.sh" "$LMUT" 2>&1)"; RC=$?
+if [ "$RC" -eq 1 ] && grep -q 'Verdict: FAIL: RED was a load or compile error, not a failing test (' <<<"$OUT" && clean "$LREPO"; then
+  ok "import-analysis parse failure rejected"
+else no "rc=$RC out=$OUT"; fi
+
+echo "[55] a SUBDIRECTORY root: the restore resolves toplevel-relative paths, the file is never left mutated"
+SREPO="$TMP/subrepo"; mkdir -p "$SREPO/tools/app"
+printf 'add() { echo $(( $1 + $2 )); }\n' > "$SREPO/tools/app/lib.sh"
+printf '#!/usr/bin/env bash\nsource ./lib.sh\n[ "$(add 2 2)" = "4" ]\n' > "$SREPO/tools/app/test.sh"
+printf 'top\n' > "$SREPO/top.txt"
+git -C "$SREPO" init -q && git -C "$SREPO" add -A && git -C "$SREPO" -c user.name=t -c user.email=t@t commit -q -m seed
+OUT="$(bash "$NC" "$SREPO/tools/app" "bash test.sh" "sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && grep -q 'Changed: tools/app/lib.sh' <<<"$OUT" \
+   && ! grep -q 'restore failed' <<<"$OUT" && grep -q '+' "$SREPO/tools/app/lib.sh" && clean "$SREPO"; then
+  ok "subdir root restored, tree clean"
+else no "rc=$RC tree=$(git -C "$SREPO" status --porcelain) out=$OUT"; fi
+
+echo "[56] every test run gets default INT/TERM: restore() ignores them, the post-restore run must not inherit that"
+GREPO="$TMP/sigrepo"; mkrepo "$GREPO"
+# The check is relative to what this process tree already ignores: a launcher that backgrounds the
+# run (the nightly's `&`) hands down an ignored SIGINT that no non-interactive shell can undo. Only a
+# disposition negctl ADDS on top of that baseline is a failure.
+SIGLOG="$TMP/sig.log"; : > "$SIGLOG"
+SIGBASE="$TMP/sig.base"; bash -c 'trap -p INT TERM' > "$SIGBASE" 2>/dev/null
+OUT="$(SIGLOG="$SIGLOG" bash "$NC" "$GREPO" 'echo run >> "$SIGLOG"; trap -p INT TERM >> "$SIGLOG"; bash test.sh' \
+  "sed -i.bak 's/+/-/' lib.sh && rm -f lib.sh.bak" 2>&1)"; RC=$?
+SIGEXTRA="$(grep -v '^run$' "$SIGLOG" | grep -vxF -f "$SIGBASE")"
+if [ "$RC" -eq 0 ] && grep -q '^Verdict: PASS$' <<<"$OUT" && [ "$(grep -c '^run$' "$SIGLOG")" -ge 3 ] \
+   && [ -z "$SIGEXTRA" ] && clean "$GREPO"; then
+  ok "no test run saw INT/TERM ignored beyond the inherited baseline"
+else no "rc=$RC base=$(cat "$SIGBASE") extra=$SIGEXTRA siglog=$(cat "$SIGLOG") out=$OUT"; fi
+
+echo "[57] --parallel drops bash's benign 'child setpgid' job-control warning from the output, keeps other spawn-time stderr"
+# bash prints the warning when it loses its setpgid race under host load; it cannot be forced, so a
+# BASH_ENV stub makes the spawned worker's `export` write the warning plus one real error line to
+# the worker's inherited stderr, the same fd the warning lands on. Only the parent shell has par_tmp set.
+STUB="$TMP/setpgid-stub.sh"
+printf 'export() {\n  if [ -n "${par_tmp:-}" ]; then\n    echo "negctl.sh: child setpgid (1 to 1): Operation not permitted" >&2\n    echo "negctl.sh: real spawn error" >&2\n  fi\n  builtin export "$@"\n}\n' > "$STUB"
+SER="$(for m in "$M1" "$M2" "$M3"; do bash "$NC" "$PREPO" "bash test.sh" "$m" 2>&1; done)"
+OUT="$(BASH_ENV="$STUB" TMPDIR="$PTMP" bash "$NC" --parallel 3 --slot-env SLOT_PORT=100:10 "$PREPO" "bash test.sh" "$M1" "$M2" "$M3" 2>&1)"; RC=$?
+if [ "$RC" -eq 0 ] && ! grep -q 'setpgid' <<<"$OUT" && [ "$(grep -c '^negctl.sh: real spawn error$' <<<"$OUT")" -eq 3 ] \
+   && [ "$(grep -v '^negctl.sh: real spawn error$' <<<"$OUT")" = "$SER" ] && [ "$(copies_left)" -eq 0 ] && clean "$PREPO"; then
+  ok "setpgid warning filtered, the three real error lines kept, serial-equal blocks, no copies left"
+else no "rc=$RC out=$OUT"; fi
 
 if [ "$fail" -gt 0 ]; then echo "test-proof-negctl: $pass passed, $fail FAILED" >&2; exit 1; fi
 echo "test-proof-negctl: all $pass passed"

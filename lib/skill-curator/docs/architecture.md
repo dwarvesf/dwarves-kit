@@ -29,7 +29,7 @@ The only cross-tool tie is read-only: the SessionStart line counts cc-harvest's 
 
 ```
   ┌── UNTRUSTED: the model ───────────────┐        ┌── TRUSTED: bash wrappers ───────────────┐
-  │ claude -p --bare --no-session-        │  JSON  │ reviewer-run.sh / promote.sh / curate.sh │
+  │ claude -p --safe-mode --no-session-   │  JSON  │ reviewer-run.sh / promote.sh / curate.sh │
   │   persistence --allowedTools ""       │ ─────▶ │ have ALL the filesystem writes           │
   │   --model haiku --output-format json  │ stdout │                                          │
   │                                       │        │ write ONLY to fixed paths:               │
@@ -112,9 +112,9 @@ normal path in. The `auto_promote` knob is a deliberate, default-off, references
         ├── default        propose-only. Nothing in skills/ changes.
         └── --apply        for each archive item: git mv skills/<name> → skills/_archive/<name>
                            (non-git host: mv + _archive/manifest.tsv + WARN); record absorbed_into
-   cc-improve restore <name>  ─▶ git mv (or mv) _archive/<name> back
+   bin/skill-improve restore <name>  ─▶ git mv (or mv) _archive/<name> back
 
-   weekly launchd mini.cc-curator ─▶ runs `cc-improve curate` (NO --apply). Report only.
+   weekly scheduler (cron/launchd) ─▶ runs `bin/skill-improve curate` (NO --apply). Report only.
 ```
 
 **Reader takeaway:** the maximum destructive action is `git mv` to `_archive/`, reversible by
@@ -147,18 +147,18 @@ out in the RUNBOOK.
 | `hooks/skill-review.sh` | PreCompact/SessionEnd entry: reentrancy + enabled gate, payload to tempfile, detached spawn, return fast |
 | `hooks/sessionstart-surface.sh` | SessionStart entry: emit the one-line loop status as `additionalContext` |
 | `lib/common.sh` | Paths, `cfg()` (env > config.toml > default), logging, `ledger_append`, `safe_slug`, `contains_secret`, the mkdir lock, the reentrancy sentinel |
-| `lib/transcript.sh` | Parse transcript JSONL into last-K `[role] text` turns (jq; skips thinking/tool/summary) |
+| `lib/transcript.sh` | Bash entry to the last-K `[role] text` turns; the parse is `parse_transcript.py --tail-text` (skips thinking/tool/summary) |
 | `lib/reviewer-run.sh` | TRUSTED reviewer: transcript to `claude -p` (no write), two-layer parse, secret-drop, stage draft, ledger row |
 | `lib/reviewer-spawn.sh` | Thin detached wrapper: run reviewer-run, then `rm` the temp payload |
 | `lib/promote.sh` | TRUSTED promote core: list / promote / reject / auto; the only `skills/` writer; secret-refuse, force-backup |
 | `lib/surface.sh` | Build the SessionStart status line (read-only counts) |
 | `lib/curate.sh` | Curator: inventory to `claude -p` plan (no write), report; `--apply` git-mv archive; restore; pinned guard |
-| `bin/cc-improve` | CLI: `status` / `curate [--apply]` / `restore` (BTM-friendly entry point) |
+| `bin/skill-improve` | CLI: `status` / `curate [--apply]` / `restore` (canonical kit forwarder; legacy `lib/skill-curator/bin/cc-improve` deprecated) |
 | `bin/skill-review` | CLI: `list` / `promote` / `reject` / `auto` (the human gate) |
 | `prompts/review-skill.md` | No-write reviewer prompt (signals, preference order, naming, do-not-capture, secret ban, JSON contract) |
 | `prompts/curator.md` | No-write curator prompt (umbrella-building, never-delete, propose-only banner, JSON plan contract) |
 | `deploy/install.sh` / `uninstall.sh` | Idempotent jq read-merge-write of 3 hook entries into settings.json, backup-first, atomic |
-| `deploy/macos/mini.cc-curator.plist` | Weekly propose-only launchd (no `--apply`) |
+| `deploy/macos/README.md` | Kit weekly LaunchAgent pattern (user-configured schedule, propose-only without `--apply`) |
 
 ## 8. Runtime state (NOT in the repo; `.gitignore` enforces)
 

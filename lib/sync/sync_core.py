@@ -19,7 +19,27 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-ACTIVE_STATUSES = {"queued", "claimed", "speccing", "validated", "executing"}
+# The board row machine is declared once, in lib/board/states.tsv (state, class, next);
+# backlog.sh reads the same file. Every set below derives from it, so a new state is a
+# one-line edit there, never a hunt across copies.
+BOARD_MACHINE_FILE = Path(__file__).resolve().parent.parent / "board" / "states.tsv"
+
+
+def load_board_machine(path=BOARD_MACHINE_FILE):
+    """The declared rows as (state, class) pairs, in file order."""
+    rows = []
+    for line in Path(path).read_text().splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        state, cls = line.split("\t")[:2]
+        rows.append((state, cls))
+    return rows
+
+
+_BOARD_MACHINE = load_board_machine()
+ACTIVE_STATUSES = {s for s, c in _BOARD_MACHINE if c == "active"}
+# A closed row is a human decision. A spoke may carry it, never reopen it.
+TERMINAL_STATUSES = {s for s, c in _BOARD_MACHINE if c == "terminal"}
 # Status keywords an archive row may carry for its spoke card to be closed,
 # and the extraction that reads one. Both match the archive tooling
 # (`_meta/scripts/board-archive`), which moves a row on the LEADING ALPHA RUN of its
@@ -38,9 +58,8 @@ MAX_ARCHIVED_CLOSES = 20
 # rows on a spoke in one tick is refused; re-run with --allow-flips N once a
 # human has confirmed the bulk change is real.
 MAX_BOARD_STATUS_FLIPS = 10
-BOARD_STATES = ["queued", "claimed", "speccing", "validated", "executing",
-                "shipped", "parked", "dropped"]
-INBOX_HEADING = "### Reminders inbox"
+BOARD_STATES = [s for s, _ in _BOARD_MACHINE]
+INBOX_HEADING = "### Intake inbox"
 CLOSED_HEADING = "## Recently closed"
 TABLE_HEADER = "| ID | Item | Notes & source | Status |"
 TABLE_RULE = "|---|---|---|---|"
@@ -67,6 +86,7 @@ ID_TOKEN = r"[A-Z][A-Z0-9]*-\d+"
 TITLE_RE = re.compile(r"^(" + ID_TOKEN + r")\s*(?:[·:, -]\s*)?(.*)$")
 STRICT_ROW_RE = re.compile(r"^\| (ID-\d+) \|")
 GEN_ROW_RE = re.compile(r"^\| (" + ID_TOKEN + r") \|")
+_ID_HEADER_RE = re.compile(r"^\s*\|\s*ID\s*\|")
 
 # --- board parsing -----------------------------------------------------------
 
@@ -78,14 +98,22 @@ class Row:
     status_kw: str
     lineno: int
     notes: str = ""
+    ncols: int = 4
 
 
-def split_row(line: str):
-    """Split a table row on unescaped pipes; None if not a 4-cell row."""
+def header_columns(line: str) -> int:
+    """Cells in a `| ID | ... |` table header: unescaped pipes minus one."""
+    return len(CELL_SPLIT.findall(line.rstrip("\n"))) - 1
+
+
+def split_row(line: str, ncols: int = 4):
+    """Split a table row on unescaped pipes; None unless it has exactly `ncols` cells (the
+    table's own column count from its header; 4 for the Item / Notes / Status shape). Returns
+    every cell stripped: id first, status last, whatever sits between is the notes."""
     parts = CELL_SPLIT.split(line.rstrip("\n"))
-    if len(parts) != 6 or parts[0].strip() or parts[5].strip():
+    if ncols < 3 or len(parts) != ncols + 2 or parts[0].strip() or parts[-1].strip():
         return None
-    return [p.strip() for p in parts[1:5]]
+    return [p.strip() for p in parts[1:-1]]
 
 
 def detect_prefix(text: str) -> str:
@@ -112,19 +140,24 @@ def parse_board(text: str, strict_id: bool = True,
               if strict_id else GEN_ROW_RE)
     id_full = re.escape(prefix) + r"-\d+" if strict_id else ID_TOKEN
     rows: dict[str, Row] = {}
+    ncols = 4  # until a table header says otherwise
     for i, line in enumerate(text.splitlines()):
+        if _ID_HEADER_RE.match(line):
+            ncols = header_columns(line)
+            continue
         if not row_re.match(line):
             continue
-        cells = split_row(line)
+        cells = split_row(line, ncols)
         if not cells:
             continue
-        rid, item, notes, status = cells
+        rid, item, status = cells[0], cells[1], cells[-1]
+        notes = " | ".join(cells[2:-1])
         if not re.fullmatch(id_full, rid):
             continue
         kw = status.split()[0].lower() if status.split() else ""
         if rid in rows:
             continue  # first occurrence wins (dup rows are a board bug)
-        rows[rid] = Row(rid, unescape(item), kw, i, unescape(notes))
+        rows[rid] = Row(rid, unescape(item), kw, i, unescape(notes), ncols)
     return rows
 
 
@@ -215,7 +248,7 @@ def board_lock(path):
     """
     with open(board_lock_path(path), "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
-        yield
+        yield fh
 
 
 def next_id(text: str, prefix: str = "ID", path=None) -> int:
@@ -260,10 +293,12 @@ def parse_title(title: str):
 
 
 def titles_agree(spoke_title: str, board_title: str) -> bool:
-    """Same id, different item text (beyond whitespace/case) is a collision,
-    not a link: a bare/empty side has nothing to disagree about."""
-    a = " ".join(spoke_title.split()).casefold()
-    b = " ".join(board_title.split()).casefold()
+    """Same id, different item text (beyond whitespace/case/#tags) is a
+    collision, not a link: a bare/empty side has nothing to disagree about.
+    Tags are not title text: a row keeps `#u-hi` in its item cell while a
+    spoke such as a binary one hands the title back without it."""
+    a = " ".join(strip_tags(spoke_title).split()).casefold()
+    b = " ".join(strip_tags(board_title).split()).casefold()
     return not a or not b or a == b
 
 
@@ -275,6 +310,23 @@ def strip_tags(notes: str) -> str:
     """Remove #tag tokens (for spokes that carry tags in a real tag field)."""
     out = re.sub(r"(?:^|(?<=\s))#[a-z0-9][a-z0-9-]*", "", notes)
     return re.sub(r"[ \t]{2,}", " ", out).strip()
+
+
+def row_tags(row) -> list[str]:
+    """Every tag a board row carries: its item cell and its notes cell.
+    Rows written by hand keep tags in the item (`... #u-hi #f-lo`), rows
+    written by tools keep them in the notes; a filter must see both."""
+    return sorted(set(extract_tags(row.item)) | set(extract_tags(row.notes)))
+
+
+def keep_item_tags(new_title: str, old_item: str) -> str:
+    """A title adopted from a spoke keeps the tags the board item carried:
+    the spoke never held them (some spokes strip them), so taking its text
+    verbatim would silently erase the row's tags."""
+    if extract_tags(new_title):
+        return new_title
+    tags = re.findall(r"(?:^|(?<=\s))#[a-z0-9][a-z0-9-]*", old_item)
+    return " ".join([new_title.strip(), *tags]).strip()
 
 
 # --- plan (pure) -------------------------------------------------------------
@@ -310,7 +362,7 @@ def in_scope(row, filt: dict | None) -> bool:
     """Down-filter: may this row appear on this app at all?"""
     if not filt:
         return True
-    tags = set(extract_tags(row.notes))
+    tags = set(row_tags(row))
     only = filt.get("only_tags")
     if only and not (tags & only):
         return False
@@ -320,18 +372,21 @@ def in_scope(row, filt: dict | None) -> bool:
     return True
 
 
-def intake_ok(body: str, filt: dict | None) -> bool:
+def intake_ok(body: str, filt: dict | None, title: str = "") -> bool:
     """Up-filter: may this foreign app item become a board row?
 
-    `intake_skip_re` is a body regex (re.search, MULTILINE) that keeps an
-    item on the app whatever the intake mode says. It exists for items that
-    have their own lifecycle on the app: a member-facing support ticket
-    carries a `thread:` line, and adopting it means the next tick's
-    scope-exit archives the ticket, which the support desk then reads as
-    "ops closed it" and tells the member their ticket is solved."""
+    `intake_skip_re` is a regex (re.search, MULTILINE) over the title, a
+    newline, then the body; it keeps an item on the app whatever the intake
+    mode says. It exists for items that have their own lifecycle on the app:
+    a member-facing support ticket carries a `thread:` line, and adopting it
+    means the next tick's scope-exit archives the ticket, which the support
+    desk then reads as "ops closed it" and tells the member their ticket is
+    solved. A ticket addressed by title (`[to:chonky] ...`) matches on the
+    title line. A body line anchor (`^thread: `) still matches, since the
+    body starts on its own line."""
     filt = filt or {}
     skip = filt.get("intake_skip_re")
-    if skip and re.search(skip, body, re.MULTILINE):
+    if skip and re.search(skip, f"{title}\n{body}", re.MULTILINE):
         return False
     mode = filt.get("intake", "all")
     if mode == "all":
@@ -480,7 +535,7 @@ def plan_sync(rows: dict, items: list, state: dict,
             snap_kw = snap.get("status", board_kw)
             board_changed = board_kw != snap_kw
             if it.get("status") is None:
-                # Binary spoke (GitHub, Reminders): open/done is the whole
+                # Binary spoke (open or done only): open/done is the whole
                 # signal, so compare DONENESS, not the derived keyword.
                 # Comparing keywords oscillates: a dropped row's closed issue
                 # re-derives "shipped" != snapshot "dropped" on every sync and
@@ -496,8 +551,18 @@ def plan_sync(rows: dict, items: list, state: dict,
                                    f"spoke={src_kw})")
                 p.src_set_status.append((it["rid"], board_kw))
             elif src_changed and src_kw != board_kw:
-                p.board_set_status.append((bid, src_kw))
-                eff_kw = src_kw
+                if (board_kw in TERMINAL_STATUSES
+                        and src_kw in ACTIVE_STATUSES):
+                    # A closed row is a human decision. An open spoke item is
+                    # a stale copy, not a vote: close it, never reopen the
+                    # row (a dropped row was written back to queued).
+                    p.src_set_status.append((it["rid"], board_kw))
+                    p.notes.append(
+                        f"{bid}: board is {board_kw}, {app_name} shows it "
+                        f"open; closing it there (board wins)")
+                else:
+                    p.board_set_status.append((bid, src_kw))
+                    eff_kw = src_kw
             elif board_changed:
                 p.src_set_status.append((it["rid"], board_kw))
 
@@ -513,10 +578,14 @@ def plan_sync(rows: dict, items: list, state: dict,
         snapd = snap or {}
         snap_item = snapd.get("title", row.item)
         _, it_title = parse_title(it["title"])
-        board_t_changed = row.item != snap_item
-        src_t_changed = it_title != snap_item
+        # Titles compare without #tags: the item cell keeps them, a spoke
+        # such as a binary one hands the title back without. Treating that gap
+        # as a retitle would strip the tags off the board item.
+        board_t_changed = strip_tags(row.item) != strip_tags(snap_item)
+        src_t_changed = strip_tags(it_title) != strip_tags(snap_item)
         want_title = title_for(bid, row.item)
-        if board_t_changed and src_t_changed and row.item != it_title:
+        if (board_t_changed and src_t_changed
+                and strip_tags(row.item) != strip_tags(it_title)):
             p.conflicts.append(f"{bid}: both sides retitled; board wins "
                                f"(board={row.item!r} spoke={it_title!r})")
             p.src_set_title.append((it["rid"], want_title))
@@ -524,26 +593,28 @@ def plan_sync(rows: dict, items: list, state: dict,
             # rotation guard: a spoke "retitle" that lands exactly on ANOTHER
             # row's current item is the cross-row mispairing signature (the
             # 2026-09-01 scramble), never a real edit; board wins.
-            others = {r.item for b2, r in rows.items() if b2 != bid}
-            if it_title in others:
+            others = {strip_tags(r.item) for b2, r in rows.items()
+                      if b2 != bid}
+            if strip_tags(it_title) in others:
                 p.conflicts.append(
                     f"{bid}: spoke title duplicates another row's item; "
                     f"mispairing suspected, board wins (spoke={it_title!r})")
                 p.src_set_title.append((it["rid"], want_title))
             else:
-                p.board_edit_item.append((bid, it_title))
-        elif it["title"] != want_title:
+                p.board_edit_item.append(
+                    (bid, keep_item_tags(it_title, row.item)))
+        elif strip_tags(it["title"]) != strip_tags(want_title):
             p.src_set_title.append((it["rid"], want_title))
         if snapd.get("notes") != row.notes:
             p.src_set_body.append((it["rid"], row.notes))
 
     # Archived rows: the row left the board, so the loop above never visits it
-    # and its card stays open forever (measured live: orphan Reminders cards
+    # and its card stays open forever (measured live: orphan spoke cards
     # went 23 -> 69 in four days after one archive pass). Close the card, but
     # only against a row found in the archive carrying a closed status. An id
     # missing from both files stays open and keeps its orphan note. A done
     # card whose row sits in the archive closed is settled on both sides: no
-    # write and no note (it was ~500 notes per tick on one Notion spoke).
+    # write and no note (it was ~500 notes per tick on one spoke).
     closes = []
     for bid, it, entry in unrowed:
         arch = (archived or {}).get(bid)
@@ -574,17 +645,21 @@ def plan_sync(rows: dict, items: list, state: dict,
             p.notes.append(f"{bid}: archived {kw}; closing on {app_name}")
 
     # brand-new spoke items (no ID prefix, not done) -> new board rows
-    existing_items = {r.item for r in rows.values()}
+    # Dedupe against rows still in play only. A shipped or dropped row is
+    # closed history: a fresh item that happens to share its title (a new
+    # incident ticket) is new work, and skipping it forever hides the ticket.
+    existing_items = {strip_tags(r.item) for r in rows.values()
+                      if r.status_kw not in TERMINAL_STATUSES}
     for it in items:
         if it["rid"] in claimed_rids or it["done"]:
             continue
         bid, _ = parse_title(it["title"])
         if bid is not None or not it["title"].strip():
             continue
-        if not intake_ok(it.get("body") or "", filt):
+        if not intake_ok(it.get("body") or "", filt, it["title"]):
             p.notes.append(f"intake filtered: {it['title']!r} stays on the app")
             continue
-        if it["title"].strip() in existing_items:
+        if strip_tags(it["title"].strip()) in existing_items:
             # same title already on the board: likely a lost-state re-add
             p.notes.append(f"skipped add (title already on board): "
                            f"{it['title']!r}")
@@ -596,8 +671,8 @@ def plan_sync(rows: dict, items: list, state: dict,
     # Bulk-flip circuit breaker: a spoke reporting more than the cap's worth
     # of status writes in one tick is not evidence of real work, it is a spoke
     # side-effect (a bulk close script, a status-mapping bug) masquerading as
-    # 66-71 individually-earned closes (measured live: a bulk `hermes kanban
-    # complete` closed 71 sync-owned cards in one tick). Drop the whole batch,
+    # 66-71 individually-earned closes (measured live: a bulk close in a spoke's
+    # own tool closed 71 sync-owned cards in one tick). Drop the whole batch,
     # never a partial subset, so a mis-mapped run cannot half-apply either.
     flip_cap = max(MAX_BOARD_STATUS_FLIPS, allow_flips)
     if len(p.board_set_status) > flip_cap:
@@ -611,22 +686,8 @@ def plan_sync(rows: dict, items: list, state: dict,
     return p
 
 
-# The pull adapter's identity marker (sources/notion_taskboard_pull.py
-# MARKER_PREFIX), matched against a row's raw notes cell. A row carrying this
-# was written by the pull adapter (`_NEUTRALIZE` there defangs the same
-# pattern before untrusted text reaches the board), never by a Task Board
-# editor, so the push leg can trust it as proof the row already has a page.
-PULL_MARKER_RE = re.compile(r"notion-page:([0-9a-f]{32})")
-
-
-def bound_page_id(notes: str) -> str | None:
-    """The Notion page id a row's notes already carry, or None."""
-    m = PULL_MARKER_RE.search(notes)
-    return m.group(1) if m else None
-
-
 def plan_create_only(rows: dict, state: dict, skip_kw: set | None = None,
-                     filt: dict | None = None) -> Plan:
+                     filt: dict | None = None, bound_re=None) -> Plan:
     """One-way, insert-only plan for a write-only sink.
 
     Emits a `src_create` for every in-scope board row NOT already recorded in
@@ -635,10 +696,12 @@ def plan_create_only(rows: dict, state: dict, skip_kw: set | None = None,
     the map is the identity index and a row is pushed exactly once, so a team
     member's later edits on the sink are never overwritten.
 
-    A row whose notes already carry a pull-adapter marker (`notion-page:<id>`)
-    is bound, not created: it was born on this very Task Board, so a create
-    would mint a duplicate page. `src_adopt` records the binding as plan data
-    so `sync_create_only` can persist it without a network call.
+    A row whose notes already carry the sink's own identity marker is bound,
+    not created: it was born on this very sink, so a create would mint a
+    duplicate. `bound_re` is the sink's compiled marker regex (group 1 is the
+    remote id); with the default `None` no row is adopted. `src_adopt` records
+    the binding as plan data so `sync_create_only` can persist it without a
+    network call.
     """
     p = Plan()
     skip = skip_kw if skip_kw is not None else {"dropped"}
@@ -650,9 +713,9 @@ def plan_create_only(rows: dict, state: dict, skip_kw: set | None = None,
             continue
         if not in_scope(row, filt):
             continue
-        pid = bound_page_id(row.notes)
-        if pid is not None:
-            p.src_adopt.append((bid, pid))
+        m = bound_re.search(row.notes) if bound_re is not None else None
+        if m:
+            p.src_adopt.append((bid, m.group(1)))
             continue
         p.src_create.append((bid, title_for(bid, row.item), row.notes,
                              row.status_kw))
@@ -706,11 +769,13 @@ def plan_pull_only(text: str, items: list, cap: int = INTAKE_CAP) -> Plan:
 
 
 def apply_board(text: str, plan: Plan, prefix: str = "ID",
-                path=None) -> tuple[str, dict[str, str]]:
+                path=None, heading: str = INBOX_HEADING
+                ) -> tuple[str, dict[str, str]]:
     """Apply board-side actions. Returns (new_text, {rid: assigned_board_id}).
 
     `path` is the board file this text came from; it raises the mint floor to
     include ids only git history knows about (see `history_max_id`).
+    `heading` is the intake section new rows join, or open when absent.
     """
     lines = text.splitlines(keepends=True)
     rows = parse_board(text, prefix=prefix)
@@ -719,13 +784,13 @@ def apply_board(text: str, plan: Plan, prefix: str = "ID",
         row = rows[bid]
         line = lines[row.lineno]
         eol = "\n" if line.endswith("\n") else ""
-        cells = split_row(line)
+        cells = split_row(line, row.ncols)
         if item is not None:
             cells[1] = escape(item)
         if status_kw is not None:
-            rest = cells[3].split(maxsplit=1)
+            rest = cells[-1].split(maxsplit=1)
             trailing = f" {rest[1]}" if len(rest) > 1 else ""
-            cells[3] = f"{status_kw}{trailing}"
+            cells[-1] = f"{status_kw}{trailing}"
         lines[row.lineno] = "| " + " | ".join(cells) + " |" + eol
 
     for bid, kw in plan.board_set_status:
@@ -755,21 +820,22 @@ def apply_board(text: str, plan: Plan, prefix: str = "ID",
             notes = f"{UNTRUSTED_PREFIX} {notes}" if notes else UNTRUSTED_PREFIX
             new_rows.append(f"| {bid} | {escape(title)} | {escape(notes)} "
                             f"| {kw} |\n")
-        lines = insert_inbox_rows(lines, new_rows)
+        lines = insert_inbox_rows(lines, new_rows, heading)
     return "".join(lines), assigned
 
 
-def insert_inbox_rows(lines: list[str], new_rows: list[str]) -> list[str]:
+def insert_inbox_rows(lines: list[str], new_rows: list[str],
+                      heading: str = INBOX_HEADING) -> list[str]:
     stripped = [l.rstrip("\n") for l in lines]
-    if INBOX_HEADING in stripped:
-        i = stripped.index(INBOX_HEADING) + 1
+    if heading in stripped:
+        i = stripped.index(heading) + 1
         while i < len(lines) and (stripped[i].startswith("|") or not stripped[i].strip()):
             i += 1
         # backtrack over trailing blank lines so rows join the table
         while i > 0 and not stripped[i - 1].strip():
             i -= 1
         return lines[:i] + new_rows + lines[i:]
-    section = [f"{INBOX_HEADING}\n", "\n", TABLE_HEADER + "\n", TABLE_RULE + "\n",
+    section = [f"{heading}\n", "\n", TABLE_HEADER + "\n", TABLE_RULE + "\n",
                *new_rows, "\n"]
     if CLOSED_HEADING in stripped:
         i = stripped.index(CLOSED_HEADING)
@@ -848,7 +914,7 @@ def describe(plan: Plan, assigned: dict | None = None) -> str:
     for bid, t, _b, _kw in plan.src_create:
         out.append(f"  + spoke     {t}")
     for bid, _pid in plan.src_adopt:
-        out.append(f"  = spoke     {bid} bound to an existing Notion page "
+        out.append(f"  = spoke     {bid} bound to an existing remote item "
                    "(pull marker), not created")
     for rid, kw in plan.src_set_status:
         out.append(f"  ~ spoke     {rid} -> {kw}")

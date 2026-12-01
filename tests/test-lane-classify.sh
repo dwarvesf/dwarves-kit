@@ -109,7 +109,7 @@ echo "=== lane-classify edit-vs-mention (SPEC-105 / ID-088) ==="
 # escalate (the over-gate metric 9 / the lane-rule audit named): a doc/research task ABOUT the
 # machinery is not an edit.
 classify_files_is "" "explain mega-merge.sh in the architecture doc" normal "mention: --files '' about mega-merge -> not full"
-classify_files_is "docs/architecture.md" "document how gate-ledger.sh works" normal "mention: editing a doc that names gate-ledger -> not full"
+classify_files_is "docs/reference/architecture.md" "document how gate-ledger.sh works" normal "mention: editing a doc that names gate-ledger -> not full"
 # An EDIT to a machinery lib (a touched file under lib/ or hooks/) DOES escalate, even when the
 # description carries no machinery basename.
 suggest_files_is "lib/goal/mega-merge.sh" "add a guard clause" normal "edit: --files lib/goal/mega-merge.sh -> full"
@@ -131,6 +131,19 @@ classify_files_is "commands/wrap.md" "docs(wrap): scope the Left alone report se
 suggest_is "rotate the session token on login" normal "SPEC-296 session token -> full"
 suggest_is "fix session hijacking in the cookie store" normal "SPEC-296 session hijacking -> full"
 suggest_is "expire login sessions after an hour" normal "SPEC-296 login sessions -> full"
+
+echo ""
+echo "=== migration hard path: Liquibase changelogs match, content changelog files do not ==="
+# Liquibase layouts still hard-gate. The description is neutral so only the path decides.
+classify_files_is "db.changelog-master.xml" "add a new data file" full "changelog: db.changelog-master.xml -> full"
+classify_files_is "db/changelog/db.changelog-1.0.yaml" "add a new data file" full "changelog: db/changelog/db.changelog-1.0.yaml -> full"
+classify_files_is "src/main/resources/db/changelog/0001-init.xml" "add a new data file" full "changelog: src/main/resources/db/changelog/*.xml -> full"
+classify_files_is "changelog-master.xml" "add a new data file" full "changelog: changelog-master.xml -> full"
+classify_files_is "liquibase/changelog.xml" "add a new data file" full "changelog: liquibase/changelog.xml -> full"
+classify_files_is "liquibase/changelog/x.sql" "add a new data file" full "changelog: liquibase/changelog/x.sql -> full"
+# NEGATIVE CONTROL: dated or slugged content files named changelog-* are data, not migrations.
+classify_files_is "apps/memo/src/data/qa/changelog-2025-01-15-ten-years-strong.json" "add a new data file" normal "changelog [NC] memo data file changelog-<date>-<slug>.json -> not full"
+classify_files_is "docs/changelog-notes.json" "add a new data file" normal "changelog [NC] docs/changelog-notes.json -> not full"
 
 echo ""
 echo "=== $PASS/$TOTAL passed, $FAIL failed ==="

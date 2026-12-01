@@ -6,7 +6,7 @@
 # target is executable, so temp policy fixtures drive real invocations with hook
 # JSON on stdin, asserting exit codes and stderr. One assert per SPEC-212 Test
 # plan row (rows 1-22; row 23 is the one-time recorded live negative control,
-# see docs/verification/backfill-tool-policy-guard.md).
+# see history/2026-10-27:docs/verification/backfill-tool-policy-guard.md).
 #
 # Hygiene: every invocation sets KIT_TOOL_POLICY explicitly AND HOME to an empty
 # mktemp home, so neither the machine's real default-path policy nor an
@@ -24,7 +24,7 @@ PASS=0; FAIL=0; TOTAL=0
 RED='\033[0;31m'; GREEN='\033[0;32m'; NC='\033[0m'
 assert() { TOTAL=$((TOTAL+1)); if [ "$2" -eq 0 ]; then echo -e "  ${GREEN}PASS${NC} $1"; PASS=$((PASS+1)); else echo -e "  ${RED}FAIL${NC} $1 ${3:-}"; FAIL=$((FAIL+1)); fi; }
 
-F="$(mktemp -d -t tool-policy-guard-test.XXXXXX)"
+F="$(mktemp -d "${TMPDIR:-/tmp}/tool-policy-guard-test.XXXXXX")" || exit 1
 trap 'rm -rf "$F"' EXIT
 mkdir -p "$F/home"
 ERR="$F/stderr"
@@ -131,8 +131,12 @@ assert "row 19: hooks.json registers exactly one PreToolUse entry, matcher *" $?
 [ "$(jq -r '.hooks.PreToolUse[] | select(.hooks[].command | contains("tool-policy-guard")) | .matcher' "$KIT_DIR/settings.json")" = "*" ]
 assert "row 20: settings.json registers exactly one PreToolUse entry, matcher *" $?
 
-grep -E '^[[:space:]]*advisor\)' "$KIT_DIR/install.sh" | grep -qF 'tool-policy-guard.sh'
-assert "row 21: install.sh maps the hook into the advisor module (order-tolerant)" $?
+# Capture first, then match with case. A `... | tr | grep -q` under pipefail fails whenever tr is still
+# writing after grep found its line and exited (uutils tr, the ubuntu-26.04 default, writes eagerly and
+# takes SIGPIPE; GNU tr buffers to EOF, which hid it).
+advisor_hooks="$(bash -c "source '$KIT_DIR/lib/config/modules.sh'; kit_module_hooks advisor")"
+case " $advisor_hooks " in *" tool-policy-guard.sh "*) row21=0 ;; *) row21=1 ;; esac
+assert "row 21: the module table maps the hook into the advisor module (order-tolerant)" "$row21" "got: $advisor_hooks"
 
 echo ""
 echo "=== Row 22: in-suite NEGATIVE CONTROL (scratch copy, never the tracked file) ==="

@@ -6,7 +6,7 @@
 # spec or test coverage) AND their per-agent dispatch deltas in
 # commands/spec.md Step 2, from both sides. One assertion per SPEC-211 Test
 # plan row (rows 1-34; rows 35-36 are the one-time recorded live negative
-# controls, see docs/verification/backfill-research-pair.md). Shared
+# controls, see history/2026-10-27:docs/verification/backfill-research-pair.md). Shared
 # dispatcher rows (Step 2 heading, parallel-4 sentence, Mode A/B gate) are
 # SPEC-210's and deliberately NOT re-pinned here.
 # Exact-string pins are the point: the tested contract IS the prose, so a
@@ -158,7 +158,7 @@ echo "=== Rows 33-34: in-suite NEGATIVE CONTROLS (scratch copies, never a tracke
 # keeps the blast radius at exactly one pin. The ! cmp -s setup guard is the
 # assertion rows 35/36 predict RED under the live mutation (sed is a silent
 # no-op when the substring is already gone).
-NC_DIR="$(mktemp -d -t research-pair-contract-nc.XXXXXX)"
+NC_DIR="$(mktemp -d "${TMPDIR:-/tmp}/research-pair-contract-nc.XXXXXX")" || exit 1
 trap 'rm -rf "$NC_DIR"' EXIT
 
 sed 's/ Only report real risks, not style preferences\.//' "$P" > "$NC_DIR/mut-p.md"

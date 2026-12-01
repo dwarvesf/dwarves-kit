@@ -8,6 +8,8 @@
 #
 # Run: bash tests/test-mega-reconcile.sh   (exit 0 = all AC green)
 set -uo pipefail
+# Fence off the host operator kit.toml: a real operator file must not change what this suite asserts.
+export KIT_CONFIG_OPERATOR="${TMPDIR:-/tmp}/kit-no-operator.$$"
 KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MEGA_MD="$KIT_DIR/commands/mega.md"
 MM="$KIT_DIR/lib/goal/mega-merge.sh"
@@ -39,7 +41,7 @@ grep -qE '^description:' "$MEGA_MD"; assert "AC1: mega.md frontmatter has a desc
 grep -qiE 'decompose' "$MEGA_MD"; assert "AC1: mega.md carries the decompose beat" $?
 grep -qiE 'front-load|front-loaded' "$MEGA_MD"; assert "AC1: mega.md carries the front-load-checkpoint beat" $?
 grep -qiE 'merge config|merge_autonomy|MEGA_MERGE_POSTURE' "$MEGA_MD"; assert "AC1: mega.md carries the per-run-merge-config beat" $?
-grep -qiE 'plan-for-mega-goal' "$MEGA_MD"; assert "AC1: mega.md names the ops-toolkit plan-for-mega-goal skill as the mirror source" $?
+grep -qiE 'plan-for-mega-goal' "$MEGA_MD"; assert "AC1: mega.md names the plan-for-mega-goal skill as the mirror source" $?
 grep -qiE 'mirror|does NOT fork' "$MEGA_MD"; assert "AC1: mega.md states it mirrors, not forks, the skill" $?
 grep -qF 'lib/goal/mega-merge.sh' "$MEGA_MD"; assert "AC1: mega.md wires lib/goal/mega-merge.sh into the hand-off step" $?
 
@@ -51,12 +53,12 @@ echo "=== lib/goal/mega-merge.sh exists, is executable, dispatches gate + merge 
 grep -qE '^[[:space:]]*gate\)[[:space:]]*gate' "$MM"; assert "mega-merge.sh dispatches 'gate'" $?
 grep -qE '^[[:space:]]*merge\)[[:space:]]*merge' "$MM"; assert "mega-merge.sh dispatches 'merge'" $?
 
-LOGDIR="$(mktemp -d)"   # isolate the ledger + override-log stores from the real ones
+LOGDIR="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1   # isolate the ledger + override-log stores from the real ones
 export DWARVES_KIT_LOG_DIR="$LOGDIR"
 
 # Fake gh on PATH: leaves a marker file if actually invoked, so "did NOT call gh" is
 # a real assertion, not just "the script printed DRY-RUN".
-FAKEBIN="$(mktemp -d)"
+FAKEBIN="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 GH_CALLED_MARKER="$LOGDIR/gh-was-called"
 cat > "$FAKEBIN/gh" <<EOF
 #!/usr/bin/env bash
@@ -74,6 +76,27 @@ PRINFO_STUB="$FAKEBIN/prinfo-clear"
 printf '#!/usr/bin/env bash\nprintf '"'"'false\\037\\037clear test PR\\n'"'"'\n' > "$PRINFO_STUB"
 chmod +x "$PRINFO_STUB"
 export MEGA_MERGE_PR_INFO_CMD="$PRINFO_STUB"
+# The config guard reads the PR's changed files; inject a list with no .kit.toml (covered in test-mega-merge.sh).
+PRFILES_STUB="$FAKEBIN/prfiles-clear"
+printf '#!/usr/bin/env bash\necho src/app.ts\n' > "$PRFILES_STUB"
+chmod +x "$PRFILES_STUB"
+export MEGA_MERGE_PR_FILES_CMD="$PRFILES_STUB"
+# The merge pins the PR head it read and gates on it, so the head is a real commit in a throwaway repo
+# (MEGA_MERGE_ROOT), the base stub names a branch, and the fetch stub prints its parent as the base tip
+# (an empty diff; a head equal to its base is refused). The real fetch and diff rules are covered by tests/test-mega-gate-head.sh.
+FIX="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; git init -q "$FIX" 2>/dev/null
+git -C "$FIX" -c user.email=t@example.org -c user.name=t commit -q --allow-empty -m init
+FIX_TIP="$(git -C "$FIX" rev-parse HEAD)"
+git -C "$FIX" -c user.email=t@example.org -c user.name=t commit -q --allow-empty -m pr
+FIX_HEAD="$(git -C "$FIX" rev-parse HEAD)"
+export MEGA_MERGE_ROOT="$FIX"
+PRHEAD_STUB="$FAKEBIN/prhead-fixed"
+printf '#!/usr/bin/env bash\necho %s\n' "$FIX_HEAD" > "$PRHEAD_STUB"
+chmod +x "$PRHEAD_STUB"
+export MEGA_MERGE_PR_HEAD_CMD="$PRHEAD_STUB"
+printf '#!/usr/bin/env bash\necho main\n' > "$FAKEBIN/prbase-main"; chmod +x "$FAKEBIN/prbase-main"
+printf '#!/usr/bin/env bash\necho %s\n' "$FIX_TIP" > "$FAKEBIN/prfetch-fixed"; chmod +x "$FAKEBIN/prfetch-fixed"
+export MEGA_MERGE_PR_BASE_CMD="$FAKEBIN/prbase-main" MEGA_MERGE_PR_FETCH_CMD="$FAKEBIN/prfetch-fixed"
 
 LANE=full
 REQUIRED="$(bash "$GL" required "$LANE")"
@@ -156,7 +179,7 @@ mkrepo() {
   git -C "$d" commit -q --allow-empty -m init
 }
 
-D_DEPLOY="$(mktemp -d)"; mkrepo "$D_DEPLOY"
+D_DEPLOY="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkrepo "$D_DEPLOY"
 B_DEPLOY="$(git -C "$D_DEPLOY" rev-parse HEAD)"
 mkdir -p "$D_DEPLOY/deploy"
 echo 'echo rollout' > "$D_DEPLOY/deploy/rollout.sh"
@@ -165,7 +188,7 @@ DEPLOYABLE_OUT="$(bash "$PL" deployable "$D_DEPLOY" "$B_DEPLOY")"
 assert "AC5: a deployable diff -> lib/gate/proof-ledger.sh deployable prints 'yes' (terminus engages)" \
   $([ "$DEPLOYABLE_OUT" = "yes" ] && echo 0 || echo 1)
 
-D_INERT="$(mktemp -d)"; mkrepo "$D_INERT"
+D_INERT="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; mkrepo "$D_INERT"
 B_INERT="$(git -C "$D_INERT" rev-parse HEAD)"
 echo '# just docs' > "$D_INERT/NOTES.md"
 git -C "$D_INERT" add -A; git -C "$D_INERT" commit -qm "docs: add notes"

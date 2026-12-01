@@ -16,17 +16,17 @@ You are a project state detector. If `_meta/BACKLOG.md` exists, `bash lib/board/
 
 ## Process
 
-**Resolving the active spec (the dual-mode rule the hooks also use):** among `docs/specs/SPEC-*.md`, the active spec is the lone non-SHIPPED/PARKED one; if several are live, the one whose slug matches the current git branch; if zero or multiple match the branch, the state is *ambiguous*, report `spec:ambiguous(...)` and ask which spec, never guess. `docs/specs/SPEC-NNN-<slug>.md` is the sole active-spec location (root only; co-located specs are found by spec-next, validate-round and ship-gate via `lib/spec/spec-find.sh`). States 3-8 below operate on that resolved active spec.
+**Resolving the active spec (the one lookup the hooks use):** run `bash lib/spec/spec-active.sh --live --branch "$(git branch --show-current)" .`. It prints `<kind><TAB><path>`: a lone open spec, or the open spec whose slug matches the branch; several open specs with no match print `ambiguous` lines, so report `spec:ambiguous(...)` and ask which spec, never guess; no line means no spec. `docs/specs/SPEC-NNN-<slug>.md` is the sole active-spec location (root only; co-located specs are found by spec-next, validate-round and ship-gate via `lib/spec/spec-find.sh`). States 3-8 below operate on that resolved active spec.
 
 Check these signals in order and recommend the FIRST matching action:
 
 ### 1. No project structure
 
-If there is no `CLAUDE.md` and no `package.json` / `go.mod` / `Cargo.toml` / `pyproject.toml`:
+If there is no `CLAUDE.md` or `AGENTS.md` and no `package.json` / `go.mod` / `Cargo.toml` / `pyproject.toml`:
 
 ```
 This doesn't look like an initialized project.
-Suggested: Set up CLAUDE.md with project info, or describe what you want to build.
+Suggested: Set up CLAUDE.md (or AGENTS.md) with project info, or describe what you want to build.
 ```
 
 ### 2. No spec directory
@@ -36,7 +36,7 @@ If no `docs/specs/` directory exists:
 ```
 No spec found.
 Suggested: /kit:think to challenge the idea, then /kit:spec to generate a development spec.
-(If the described work is not code, run `bash lib/classify/task-type-classify.sh classify "<it>"` first: a non-spec-feature type follows its type loop, WORKFLOW.md `## Type loops`, instead of the spec cycle.)
+(If the described work is not code, run `bash lib/classify/task-type-classify.sh classify "<it>"` first: a non-spec-feature type follows its type loop, docs/WORKFLOW.md `## Type loops`, instead of the spec cycle.)
 ```
 
 ### 3. Spec is DRAFT
@@ -45,7 +45,7 @@ If `docs/specs/SPEC-NNN-<slug>.md` exists and its Status line says `DRAFT`:
 
 ```
 Spec exists but not yet approved.
-Suggested: /kit:spec-validate to run adversarial review (5 reviewers), then approve.
+Suggested: /kit:spec-validate to run adversarial review (7 reviewers), then approve.
 ```
 
 ### 4. Spec is APPROVED or VALIDATED, tasks remain
@@ -106,6 +106,7 @@ Append to every recommendation:
 - Active goal drafts in `.claude/goals/` (count, and `slug -> status`), if any
 - Open handoffs (count, oldest first, each with its Next excerpt): `bash lib/session/handoffs.sh list` scans `_meta/handoffs/` and `.claude/handoffs/` one level deep, no recursion: a file sitting directly in either directory is open, a file moved into any subdirectory (whatever it is named) counts as consumed, so a pile of unread handoffs surfaces at session start instead of needing a manual audit. If none, print "Open handoffs: none".
 - Running goals across sessions (the cross-session registry): the count from `bash lib/goal/goal-registry.sh list`, so an operator opening a new session sees what other sessions already have in flight before starting a colliding goal. This is the kit-level companion to the native agent view (which sees only the current session's subagents, not goals across sessions).
+- LLM egress failures (last 7 days): `bash lib/telemetry/egress-fail.sh summary` prints ONE line (for example `harvest failed 3 times in the last 7 days`) when a `claude -p` call from harvest, backlog-stage, skill-review, session-audit, or reflect propose failed or came back empty; it prints nothing when all is well, and then you print nothing. The hooks stay fail-open, so this line is the only place an outage shows. Skip it in `--brief` mode (its one-line contract wins).
 
 ## Output format
 
@@ -122,7 +123,7 @@ Branch: [branch] | Dirty: [N] files | Spec: [status or "none"]
 
 When `$ARGUMENTS` is `--full`, append these blocks after the standard output:
 
-1. **Backlog queue (what's left?)** -- render the `_meta/BACKLOG.md` Active queue (the Schema there defines the columns) as `ID | Title | Lane | Status`, skipping shipped/parked rows. Read-only. If the queue is malformed, render what parses, note unparseable rows, and never error out of session start.
+1. **Backlog queue (what's left?)** -- render the `_meta/BACKLOG.md` Active queue (the Schema there defines the columns) as `ID | Title | Lane | Status`, skipping shipped/parked rows. Read-only. If there is no `_meta/BACKLOG.md` (a clone of the public kit has none), skip this block. If the queue is malformed, render what parses, note unparseable rows, and never error out of session start.
 2. **Goal drafts** -- list `.claude/goals/*.md` as `slug -> target_spec (status)` (or run `bash lib/goal/goal-drafts.sh list`). If none, print "Goal drafts: none". Read-only; the filesystem is the source of truth (no derived cache). Archived drafts under `.claude/goals/done/` are skipped: the `*.md` glob is non-recursive, so a draft moved to `done/` on ship drops out automatically.
 2b. **Running goals (cross-session)** -- render `bash lib/goal/goal-registry.sh list`: every goal currently claimed across sessions, with its lane / status / branch / start time. If none, it prints "(no running goals)". This is the cross-session monitor: it shows goals other Claude sessions are running on this machine, which the native agent view cannot. A `running` entry with no live work is a stale claim from a crashed session; clear it with `bash lib/goal/goal-registry.sh release <slug>`.
 2c. **Pick up (what should this session do?)** -- synthesize the board, the open handoffs, and any mega-goals into one line per bucket, so a new session can start without a hand-written start prompt. **Every bucket is capped at 5 lines, extras collapsed to a `+N more` line**: this block enters the session's context on every start, so it is a menu, never a dump.

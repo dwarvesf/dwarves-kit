@@ -20,8 +20,8 @@ _scan_repo() {
   echo "-- checkout on: ${cur:-<detached>}"
 
   local ahead behind
-  ahead="$(git -C "$repo" rev-list --count "origin/${def}..HEAD" 2>/dev/null)"
-  behind="$(git -C "$repo" rev-list --count "HEAD..origin/${def}" 2>/dev/null)"
+  ahead="$(git -C "$repo" rev-list --count "origin/${def}..HEAD" 2>/dev/null)" # merged-ok: ahead and behind counts for the scan report, which deletes nothing
+  behind="$(git -C "$repo" rev-list --count "HEAD..origin/${def}" 2>/dev/null)" # merged-ok: ahead and behind counts for the scan report, which deletes nothing
   case "$ahead" in ''|*[!0-9]*) ahead='?' ;; esac
   case "$behind" in ''|*[!0-9]*) behind='?' ;; esac
   echo "-- vs origin/${def}: ahead=${ahead} behind=${behind}"
@@ -34,30 +34,18 @@ _scan_repo() {
   echo "-- worktrees:"
   git -C "$repo" worktree list 2>/dev/null | sed 's/^/     /'
 
-  echo "-- local branches (an ancestor of origin/${def} is SAFE-d; a squash merge needs the gh proof):"
-  local b tip json verdict
-  # Every proof below names full refs: a bare name resolves a same-named tag first, and a tag
-  # or local branch called origin/<def> beats the remote-tracking ref.
+  echo "-- local branches (a used branch ancestor of origin/${def} is SAFE-d; a fresh branch stays LEAVE):"
+  local b lcode lreason
+  # The proofs name full refs (see branch_merged). A squash merge needs the gh proof; any LEAVE
+  # reads the same here, apply is where tip, base and none part ways.
   for b in $(git -C "$repo" for-each-ref --format='%(refname:lstrip=2)' refs/heads/); do
     case "$b" in "$def"|main|master) continue ;; esac
-    if git -C "$repo" merge-base --is-ancestor "refs/heads/${b}" "refs/remotes/origin/${def}" 2>/dev/null; then
-      echo "     ${b}  [SAFE-d: ancestor of origin/${def}]"
-      continue
-    fi
-    if _absorbed "$repo" "$def" "refs/heads/${b}"; then
-      echo "     ${b}  [ABSORBED: content already on origin/${def}, safe to -D]"
-      continue
-    fi
-    if [ "$ghs" != "ok" ]; then
-      echo "     ${b}  [NOT merged / unknown: LEAVE]"
-      continue
-    fi
-    tip="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/${b}" 2>/dev/null)"
-    json="$(_squash_json "$(_origin_url "$repo")" "$b")"
-    verdict="$(_squash_verdict "$json" "$tip" "$def")"
-    case "$verdict" in
-      OK) echo "     ${b}  [SQUASH-MERGED per gh: safe to -D]" ;;
-      *)  echo "     ${b}  [NOT merged / unknown: LEAVE]" ;;
+    read -r lcode lreason _ <<< "$(branch_merged "$repo" "$def" "$ghs" "$b")"
+    case "${lcode} ${lreason}" in
+      "SAFE ancestor") echo "     ${b}  [SAFE-d: ancestor of origin/${def}]" ;;
+      "SAFE absorbed") echo "     ${b}  [ABSORBED: content already on origin/${def}, safe to -D]" ;;
+      "SAFE squash")   echo "     ${b}  [SQUASH-MERGED per gh: safe to -D]" ;;
+      *)               echo "     ${b}  [NOT merged / unknown: LEAVE]" ;;
     esac
   done
 
@@ -81,7 +69,7 @@ _scan_repo() {
 # both callers declare them local). A root with none prints one line and appends nothing.
 _add_under() {
   local found r
-  found="$(for r in "${1%/}"/*/; do [ -e "${r}.git" ] && printf '%s\n' "${r%/}"; done | LC_ALL=C sort)"
+  found="$(for r in "${1%/}"/*/; do [ -e "${r}.git" ] && printf '%s\n' "${r%/}"; done | env LC_ALL=C sort)"
   if [ -z "$found" ]; then echo "== ${1}: --under found no git repos"; return 0; fi
   while IFS= read -r r; do count=$(( count + 1 )); repos[count]="$r"; done <<< "$found"
 }

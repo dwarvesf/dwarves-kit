@@ -28,7 +28,7 @@ ok()  { PASS=$((PASS+1)); printf "  ok   %s\n" "$1"; }
 bad() { FAIL=$((FAIL+1)); printf "  FAIL %s\n" "$1"; }
 eq()  { [ "$2" = "$3" ] && ok "$1" || bad "$1 (got '$2', want '$3')"; }
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 trap 'command rm -rf "$WORK"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 NOW=1790000000
@@ -135,7 +135,7 @@ printf 'ERROR notion: 401 unauthorized\n' | rec crew 1 "$NOW"
 eq "failed sync keeps its error line" "$(jq -r '.sync.crew.errors[0]' "$HS")" 'ERROR notion: 401 unauthorized'
 printf 'mirror: plan 0 ops\n' | python3 "$HEALTH" record --leg mirror --rc 0 --now "$NOW" --health-state-file "$HS"
 eq "mirror leg recorded" "$(jq -c '[.mirror.rc, .mirror.skipped]' "$HS")" '[0,false]'
-eq "state file is 0600" "$(stat -f '%Lp' "$HS" 2>/dev/null || stat -c '%a' "$HS")" '600'
+eq "state file is 0600" "$(stat -c '%a' "$HS" 2>/dev/null || stat -f '%Lp' "$HS")" '600'
 printf 'x\n' | python3 "$HEALTH" record --rc 0 --health-state-file "$HS" 2>/dev/null
 eq "record without --repo is a usage error" "$?" '64'
 
@@ -151,12 +151,15 @@ eq "no hub is named, so no hub line and no per-repo dump" "$(jq -r '[.fields[] |
 p2="$(grep '"cluster":"beta"' "$WORK/dry.out" | tail -n 1)"
 eq "a hub with no origin falls back to the working copy" "$(jq -c '.data.hubs.solo | [.open, .stale]' <<<"$p2")" '[1,1]'
 
-echo "case hub line (active, parked, and the Hermes mirror against the hub):"
+mkdir -p "$WORK/none-adapters"
+echo "case hub line (active, parked, and the mirror against the hub):"
 KB=(--kanban "alpha=$WORK/kanban" --cluster alpha)
 run "$NOW" --dry-run "${KB[@]}" --hub "alpha=crew" > "$WORK/dry.out"
 p="$(tail -n 1 "$WORK/dry.out")"
 eq "the hub line matches the mirror" "$(jq -r '.fields[] | select(.name=="hub") | .value' <<<"$p")" '🗂️ crew: 3 active, 1 parked · Hermes mirror 4 open = hub ✅'
 eq "a matching hub is not a fault" "$(jq -r '.attention' <<<"$p")" 'false'
+KIT_ADAPTERS_DIR="$WORK/none-adapters" run "$NOW" --dry-run "${KB[@]}" --hub "alpha=crew" > "$WORK/dry.out"
+eq "with no adapter the hub line says 'mirror target'" "$(tail -n 1 "$WORK/dry.out" | jq -r '.fields[] | select(.name=="hub") | .value')" '🗂️ crew: 3 active, 1 parked · mirror target mirror 4 open = hub ✅'
 FAKE_MIRROR_N=6 run "$NOW" --dry-run "${KB[@]}" --hub "alpha=crew" > "$WORK/dry.out"
 p="$(tail -n 1 "$WORK/dry.out")"
 eq "a mirror that differs is a fault line" "$(jq -r '[.fields[] | select(.name=="fault") | .value] | first' <<<"$p")" '⚠️ crew: 3 active, 1 parked · Hermes mirror 6 open ≠ hub'
@@ -264,10 +267,29 @@ run "$NOW" --cluster alpha --kanban "alpha=$WORK/kanban"
 case "$(field attention)" in *"kanban unreadable for alpha: reader exploded"*) ok "an unreadable kanban is attention, not a crash";; *) bad "no kanban error: $(field attention)";; esac
 fresh
 printf 'synced reminders: 1 spoke items, 4 board rows\n' | rec crew 0 "$NOW"
+cat > "$WORK/kanban-cwd" <<EOF2
+#!/usr/bin/env bash
+[ "\$(pwd)" = "/" ] || { echo "shell-init: error retrieving current directory: getcwd: cannot access parent directories: Permission denied" >&2; exit 1; }
+exec "$WORK/kanban" "\$@"
+EOF2
+chmod +x "$WORK/kanban-cwd"
+mkdir -p "$WORK/unreadable/job"
+( cd "$WORK/unreadable/job" && run "$NOW" --cluster alpha --kanban "alpha=$WORK/kanban-cwd" )
+case "$(field attention)" in *"kanban unreadable"*) bad "reader ran from the job cwd: $(field attention)";; *) ok "the kanban reader runs from / , not the job cwd";; esac
+fresh
+printf 'synced reminders: 1 spoke items, 4 board rows\n' | rec crew 0 "$NOW"
 printf 'board-mirror: ERROR cannot complete t_8fbaac45\n' | python3 "$HEALTH" record --leg mirror --rc 0 --now "$NOW" --health-state-file "$HS"
 run "$NOW" --cluster alpha
 case "$(field attention)" in *"hermes mirror failed: board-mirror: ERROR cannot complete"*) ok "a mirror error line is attention even at rc 0";; *) bad "no mirror error: $(field attention)";; esac
 eq "sync line shows the mirror down" "$(field sync)" '🔄 sync: reminders ✅ · hermes mirror ❌ · last sweep 1 error'
+LD="$WORK/labels"; mkdir -p "$LD/none" "$LD/named/lab"
+printf 'const\tmirror-label\tFixture\n' > "$LD/named/lab/adapter.tsv"
+KIT_ADAPTERS_DIR="$LD/none" run "$NOW" --cluster alpha --force
+case "$(field attention)" in *"mirror target mirror failed: board-mirror: ERROR cannot complete"*) ok "with no adapter the mirror word falls back to 'mirror target'";; *) bad "fallback word: $(field attention)";; esac
+eq "and so does the sync line" "$(field sync)" '🔄 sync: reminders ✅ · mirror target mirror ❌ · last sweep 1 error'
+KIT_ADAPTERS_DIR="$LD/named" run "$NOW" --cluster alpha --force
+eq "an adapter's mirror-label constant names the mirror in the sync line (lower case)" "$(field sync)" '🔄 sync: reminders ✅ · fixture mirror ❌ · last sweep 1 error'
+case "$(field attention)" in *"fixture mirror failed:"*) ok "and in the attention line";; *) bad "attention word: $(field attention)";; esac
 fresh
 run "$NOW" --cluster beta
 case "$(field attention)" in *"no sweep record yet"*) ok "no record at all is said, not hidden";; *) bad "silent on no data: $(field attention)";; esac

@@ -1,0 +1,22 @@
+{
+  "artifactDirectoryPath": "{{HOME}}/artifacts",
+  "conversationId": "{{SESSION}}",
+  "cwd": "{{REPO}}",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "{{PROMPT}}",
+  "modelName": "model",
+  "stepIdx": 4,
+  "toolCall": {
+    "args": {
+      "CommandLine": "{{COMMAND}}",
+      "WaitMsBeforeAsync": 5000,
+      "toolSummary": "Run one command"
+    },
+    "id": "{{CALL_ID}}",
+    "name": "run_command"
+  },
+  "transcriptPath": "{{HOME}}/transcript.jsonl",
+  "workspacePaths": [
+    "{{REPO}}"
+  ]
+}

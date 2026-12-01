@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "tool_name": "read",
+  "tool_input": {
+    "file_path": "{{PATH}}"
+  },
+  "tool_use_id": "{{CALL_ID}}",
+  "session_id": "{{SESSION}}",
+  "prompt_id": "{{PROMPT_ID}}"
+}

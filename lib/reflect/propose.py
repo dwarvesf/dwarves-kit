@@ -17,7 +17,7 @@ CLAUDE.md. The three disciplines ARE the feature:
                        [rejected] rows, the cross-repo cockpit boards, and every megagoal
                        ROADMAP/TODO; a rejected proposal never reappears.
 
-Three stages (docs/research/2026-07-05-auto-improvement-loop-design.md):
+Three stages (history/2026-10-27:docs/research/2026-07-05-auto-improvement-loop-design.md):
 
   1. AGGREGATE (deterministic, no LLM): run the `stats` lenses over a window and build a
      signal table. Each signal = {id, lens, figure, rids, detail}. Each lens fails
@@ -46,7 +46,7 @@ Env / seams:
   BACKLOG_STAGE_STAGING / BACKLOG_STAGE_BACKLOG   staging + board defaults (shared with the
                                 hook + add-backlog, so propose writes where board promote reads).
   LEARN_PROPOSE_COCKPIT         cross-repo board registry read for dedup (default
-                                <repo>/_meta/boards.txt).
+                                $KIT_BOARDS_REGISTRY, else <repo>/_meta/boards.txt).
   LEARN_PROPOSE_MEGAGOALS       megagoal tree whose ROADMAP/TODO files join the dedup anchor
                                 (default <repo>/_meta/megagoals).
   REPO_ROOT                     consumer seam for the two defaults above.
@@ -132,6 +132,7 @@ def _dedup_sources(staging, backlog):
     root = _repo_root()
     sources = [("staging", staging), ("board", backlog)]
     sources.append(("cockpit", os.environ.get("LEARN_PROPOSE_COCKPIT")
+                    or os.environ.get("KIT_BOARDS_REGISTRY")
                     or os.path.join(root, "_meta", "boards.txt")))
     megagoals = os.environ.get("LEARN_PROPOSE_MEGAGOALS") or os.path.join(
         root, "_meta", "megagoals")
@@ -305,6 +306,17 @@ def build_aggregate(days, megas):
     }
 
 
+def _egress_fail(reason):
+    """Fail-open egress visibility: one line in the egress-failures ledger. Never raises."""
+    try:
+        subprocess.run(
+            ["bash", os.path.join(KIT_ROOT, "lib", "telemetry", "egress-fail.sh"),
+             "record", "reflect-propose", reason],
+            capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def _run_llm(cmd, prompt):
     """Run an LLM seam (interpreter/verifier). Returns (text, in_tokens, out_tokens).
     Dual-mode: if stdout parses as a `--output-format json` envelope (has "usage"), use its
@@ -314,7 +326,12 @@ def _run_llm(cmd, prompt):
         r = subprocess.run(shlex.split(cmd), input=prompt, capture_output=True, text=True, timeout=180)
         raw = r.stdout or ""
     except (subprocess.SubprocessError, OSError):
+        _egress_fail("command failed to run or timed out")
         return "", 0, 0
+    if r.returncode != 0:
+        _egress_fail(f"command exit {r.returncode}")
+    elif not raw.strip():
+        _egress_fail("empty output")
     try:
         env = json.loads(raw)
         if isinstance(env, dict) and "usage" in env:
@@ -536,14 +553,11 @@ def run_retro(retro_path, staging, backlog, dry_run):
     if blocks and not dry_run and not stage:
         sys.stdout.write("".join(blocks))
     if blocks and not dry_run and stage:
-        header = "" if os.path.isfile(staging) else (
+        sf.append_blocks(staging, blocks, header=(
             "# Backlog staging (auto, via reflect propose)\n\n"
             "Candidates auto-extracted from the ledger. Review + promote by hand "
             "(`board promote`).\nGitignored: may name unfiled work. NEVER the source of truth.\n\n"
-        )
-        os.makedirs(os.path.dirname(staging) or ".", exist_ok=True)
-        with open(staging, "a", encoding="utf-8") as fh:
-            fh.write(header + "".join(blocks))
+        ))
 
     if dry_run:
         sys.stdout.write("".join(blocks) or "reflect propose --retro: nothing new to stage\n")
@@ -609,14 +623,11 @@ def run(days, megas, staging, backlog, dry_run, aggregate_file):
     if staged_blocks and not dry_run and not stage:
         sys.stdout.write("".join(staged_blocks))
     if staged_blocks and not dry_run and stage:           # (3d) staged write
-        header = "" if os.path.isfile(staging) else (
+        sf.append_blocks(staging, staged_blocks, header=(
             "# Backlog staging (auto, via reflect propose)\n\n"
             "Candidates auto-extracted from the ledger. Review + promote by hand "
             "(`board promote`).\nGitignored: may name unfiled work. NEVER the source of truth.\n\n"
-        )
-        os.makedirs(os.path.dirname(staging) or ".", exist_ok=True)
-        with open(staging, "a", encoding="utf-8") as fh:
-            fh.write(header + "".join(staged_blocks))
+        ))
 
     print(f"reflect propose: {len(aggregate['signals'])} signals over "
           f"{aggregate['window']['n_rids']} rids -> {len(hypotheses)} hypotheses -> "

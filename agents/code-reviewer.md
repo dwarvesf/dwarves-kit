@@ -30,7 +30,7 @@ as its implementation; apply the deletion test to suspect modules (complexity va
 pass-through; complexity reappears across N callers = it earns its keep); name seams (one
 adapter = hypothetical seam, two = real); justify findings in terms of leverage (what
 callers gain) and locality (where change, bugs, and knowledge concentrate).
-- Does the change follow existing architecture patterns? (check this feature's dated research file, `docs/research/*-<slug>-architecture.md`, if it exists, else the legacy `docs/research/architecture.md`)
+- Does the change follow existing architecture patterns? (check this feature's dated research file, `docs/research/*-<slug>-architecture.md`, if it exists, else the legacy `docs/research/foundations/architecture.md`)
 - Are there new abstractions that aren't justified?
 - Does the change create tight coupling between modules that should be independent?
 - Is there dead code or unreachable branches introduced?
@@ -66,11 +66,11 @@ Focus exclusively on test quality:
 - Are edge cases from the spec tested? Cross-check against `~/.claude/dwarves-kit/docs/impl-playbook/test-case-design.md`: boundary values tested at the edges (not one interior value), and any case with 3+ interacting conditions covered by more than a single happy-path assertion.
 - Are error paths tested? (not just happy path)
 - Are integration tests present for API/DB changes?
-- Run the test suite and report: total, passed, failed, skipped.
+- Run the tests that cover the diff (in the kit repo `bin/test-affected`), never the whole suite, and report: total, passed, failed, skipped.
 
 ## Decision protocol
 
-When you find something ambiguous (could be a problem or could be intentional), follow the Collaborative Design Protocol in docs/architecture.md. Present the concern, the conditions under which it's fine, and recommend whether to flag it.
+When you find something ambiguous (could be a problem or could be intentional), follow the Collaborative Design Protocol in docs/reference/architecture.md. Present the concern, the conditions under which it's fine, and recommend whether to flag it.
 
 ## Output format
 

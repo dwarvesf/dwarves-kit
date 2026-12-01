@@ -23,7 +23,8 @@
 #                  one `claude -p` per sub-goal (also MEGA_BACKEND=orca; the flag wins; allowed:
 #                  claude|orca). lib/queue/orca-backend.sh is sourced ONLY then; the default path never
 #                  loads it and never calls $ORCA_CMD.
-#   orchestrate.sh status <dir>       derived per-sub-goal state under the Orca backend (TSV)
+#   orchestrate.sh status <dir>       derived per-sub-goal state under the Orca backend (TSV); with no Orca
+#                  run, a read-only claude-backend report (roadmap counts, running sub-goals, last events, driver)
 #   orchestrate.sh orca-reset <dir>   stop and release this run's Orca Dispatches, block its Tasks
 #   Env (robustness, advisory): WATCHDOG_STALL_SECS>0 backgrounds each session + flags it
 #   `stalled` after that many seconds with no output (WATCHDOG_POLL_SECS poll interval); never
@@ -42,6 +43,14 @@
 # orchestrator advances only then (no self-claim). When the local box is unchecked it reconciles
 # against `origin/<default>` first, so a box flipped inside a now-merged PR still counts (a remote
 # box counts only when its line also carries a real `PR #<n>`).
+# A session that exits 0 without flipping its box is retried in a FRESH session up to NOCLAIM_RETRIES
+# times per sub-goal per run (default 1; [mega].noclaim_retries; 0 = halt at once). The retry changes
+# nothing about completion: the driver never flips a box itself, so a retry advances only when a
+# session flips the box (or the merged PR carries it). Serial path only; a wave sub-goal still halts.
+#
+# Rolling waves (env WAVE_ROLLING=0 default; [mega].wave_rolling): a wave is a barrier by default. With
+# it on, a member that lands is converged at once and its slot is refilled from the recomputed ready set
+# (disjoint from every running member, up to WAVE_CAP). Design: the block above `_wave_run`.
 #
 # Gate sub-goals (env MEGA_GATE_DISPATCH=1 default): a `gate` / `gate!` sub-goal is DISPATCHED like
 # an `auto` one, its prompt carries the held-PR contract (open the PR as a DRAFT, `mega-merge.sh
@@ -127,6 +136,12 @@ ORCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_ROOT="$(cd "$ORCH_DIR/.." && pwd)"  # the lib/ dir; cross-subsystem siblings resolve as "$LIB_ROOT/<subsystem>/<file>"
 BACKLOG_LIB="${BACKLOG_LIB:-$LIB_ROOT/board/backlog.sh}"
 
+# The ROADMAP box and id grammar is declared once, in lib/mega/box.tsv. The driver walks open and done
+# boxes of SG-NN sub-goals only: a parked box is not done and is never auto-picked, so it is never listed.
+# shellcheck source=../mega/box.sh
+. "$LIB_ROOT/mega/box.sh" || exit 1
+_SG_BOX_RE="$(box_re open done)"
+
 # Multi-vendor dispatch adapter: vendor -> headless argv + prompt-delivery mode.
 # SOURCED, unlike dispatch-gate.sh which must be a subprocess because its `set -euo` would leak `-e`
 # into this driver's deliberate `set -uo` posture. harness.sh is `set -uo` too, so it composes
@@ -144,6 +159,10 @@ BACKLOG_LIB="${BACKLOG_LIB:-$LIB_ROOT/board/backlog.sh}"
 CONFIG_LIB="${CONFIG_LIB:-$LIB_ROOT/config/kit-config.sh}"
 # shellcheck source=lib/config/kit-config.sh
 [ -f "$CONFIG_LIB" ] && . "$CONFIG_LIB"
+# `_kit_mc_base_ref`: the remote-tracking ref of the default branch (best-effort fetch), used as
+# the converge guard's base. Idempotent if a caller already sourced it.
+# shellcheck source=lib/config/merge-command.sh
+. "$LIB_ROOT/config/merge-command.sh" || { echo "FATAL: lib/config/merge-command.sh missing or unreadable" >&2; exit 1; }
 
 # _kit_bool01 <val> <default01> -- normalize a TOML `true`/`false` (or already-0/1) config
 # value to the `0`/`1` shape orchestrate.sh's env-var knobs use; anything else (unset, typo)
@@ -180,6 +199,15 @@ WATCHDOG_POLL_SECS="${WATCHDOG_POLL_SECS:-30}"
 TURN_CAP="${TURN_CAP:-$(kit_config_get mega.turn_cap 300)}"
 TURN_CAP_SEGMENTS="${TURN_CAP_SEGMENTS:-$(kit_config_get mega.turn_cap_segments 10)}"
 
+# No-claim retry: a session that ends rc 0 with its box still unflipped (and no merged PR carrying it)
+# used to halt the loop until a human re-ran it; one measured run sat blocked 74 minutes that way.
+# Re-dispatch the SAME sub-goal in a fresh session, up to NOCLAIM_RETRIES times per sub-goal per run,
+# then halt exactly as before. Completion stays grounded on the box flip, never on the retry.
+# Precedence: the environment variable, then [mega].noclaim_retries (project .kit.toml > kit-root
+# kit.toml), then the 1 below. A non-numeric value falls back to 0 (halt), the fail-safe direction.
+NOCLAIM_RETRIES="${NOCLAIM_RETRIES:-$(kit_config_get mega.noclaim_retries 1)}"
+case "$NOCLAIM_RETRIES" in ''|*[!0-9]*) NOCLAIM_RETRIES=0 ;; esac
+
 # Flip-lock stale-reclaim threshold. The box-flip mutual-exclusion
 # primitive is a `mkdir` lock (atomic on POSIX; flock is absent on macOS and unused in this repo).
 # A lock whose recorded holder PID is DEAD (crashed) is reclaimed immediately; a lock with no
@@ -200,6 +228,16 @@ FLIP_LOCK_POLL_SECS="${FLIP_LOCK_POLL_SECS:-0.1}"
 # else the hardcoded 2 below (kit_config_get's own caller-default arg).
 WAVE_CAP="${WAVE_CAP:-$(kit_config_get mega.wave_cap 2)}"
 
+# Rolling wave admission (default 0/off). Off: a wave is a barrier, `_wave_run` blocks until its
+# slowest member ends before the next cycle admits anything, so a finished slot idles behind it. On:
+# when a member lands (box flipped, grounded as before) it is converged at once, the ready set is
+# recomputed, and newly ready sub-goals that prove disjoint from every member STILL RUNNING take the
+# free slot(s), up to WAVE_CAP. Design and the safety properties it keeps: the block above `_wave_run`.
+# Never consulted at WAVE_CAP=1 (cmd_run's wave block is unreachable there).
+# Precedence: env wins; else [mega].wave_rolling (project > kit-root, "true"/"false" normalized);
+# else off (0).
+WAVE_ROLLING="${WAVE_ROLLING:-$(_kit_bool01 "$(kit_config_get mega.wave_rolling)" 0)}"
+
 # Wave-convergence merge hook. After a wave lands its sub-goals on their worktree
 # branches, their merges back to the mega-goal base MUST happen ONE AT A TIME under the flip lock (see
 # `_wave_converge`); the actual merge goes through THIS mockable hook. Default is the real path
@@ -208,6 +246,10 @@ WAVE_CAP="${WAVE_CAP:-$(kit_config_get mega.wave_cap 2)}"
 # has a real recorded PR#; a placeholder `#__` is skipped, so a wave with no real PRs converges to a
 # clean no-op. Tests set WAVE_MERGE_CMD to a mock that records merge ordering. Word-split intentionally
 # (operator config, not user data), mirroring CLAUDE_FLAGS. Override the lane via WAVE_MERGE_LANE.
+# mega-merge's default is a DRY RUN that exits 0, so a hook exit code proves nothing: `_wave_converge`
+# records `merged` only when `gh pr view` reports the PR MERGED afterwards. Any other state records
+# `merge-dry-run`. To merge for real, point WAVE_MERGE_CMD at a wrapper that runs
+# `mega-merge.sh merge "$@" --execute` (mega-merge takes --execute after its three positionals).
 WAVE_MERGE_CMD="${WAVE_MERGE_CMD:-$LIB_ROOT/goal/mega-merge.sh merge}"
 
 # Multiplexer panes (executes section 4). Opt-in (default 0/off): when a wave
@@ -359,20 +401,19 @@ _unlock() {  # lockdir
 # under `set -o pipefail`.
 _subgoals() {
   local roadmap="$1"
-  grep -E '^- \[[ xX]\] SG-[0-9]+' "$roadmap" 2>/dev/null | while IFS= read -r line; do
+  grep -E "^${_SG_BOX_RE} ${BOX_SG_RE}" "$roadmap" 2>/dev/null | while IFS= read -r line; do
     local id policy checked=0
-    id=$(printf '%s' "$line" | grep -oE 'SG-[0-9]+' | head -1)
+    id=$(printf '%s' "$line" | grep -oE "$BOX_SG_RE" | head -1)
     [ -n "$id" ] || continue
     policy=$(printf '%s' "$line" | awk -F',' '{for(i=1;i<=NF;i++){f=$i; gsub(/^[ \t]+|[ \t]+$/,"",f); lf=tolower(f); if(lf=="auto"||lf=="gate"||lf=="gate!"){print lf; exit}}}')
-    case "$line" in
-      '- ['[xX]']'*) checked=1 ;;
-    esac
+    box_line_is done "$line" && checked=1
     printf '%s\t%s\t%s\n' "$id" "${policy:-gate}" "$checked"
   done || true
 }
 
 # Next unchecked sub-goal as "id<TAB>policy", or empty.
-_next() { _subgoals "$1" | awk -F'\t' '$3==0 {print $1"\t"$2; exit}'; }
+# Drain stdin instead of exiting early so _subgoals's printf does not hit EPIPE when SIGPIPE is ignored.
+_next() { _subgoals "$1" | awk -F'\t' '!found && $3==0 {print $1"\t"$2; found=1}'; }
 
 # Wavefront ready set: every sub-goal that is unchecked AND has no blocking
 # deps, in ROADMAP order, as "id<TAB>policy" (the _subgoals shape minus the checked column).
@@ -437,7 +478,7 @@ _roadmap_remote_view() {  # dir roadmap
     echo "[orchestrate] [reconcile] fast-forwarded $def to origin/$def before the box check." >&2
     printf '%s' "$roadmap"; return 0
   fi
-  tmp=$(mktemp) || return 0
+  tmp=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX") || return 0
   if git -C "$repo" show "origin/$def:$rel" > "$tmp" 2>/dev/null; then
     echo "[orchestrate] [reconcile] tree not fast-forwardable; reading ROADMAP.md from origin/$def for the box check only." >&2
     printf '%s' "$tmp"; return 0
@@ -482,18 +523,18 @@ _event_status() {  # dir id
 }
 
 # Raw ROADMAP line for a sub-goal id (or empty).
-_sg_line() { grep -E "^- \[[ xX]\] $2 " "$1" 2>/dev/null | head -1; }
+_sg_line() { grep -E "^${_SG_BOX_RE} $2 " "$1" 2>/dev/null | head -1; }
 
 # Human title from a ROADMAP line: text after "SG-NN " up to the first " , " policy separator.
 _sg_title() {  # raw-line id
-  printf '%s' "$1" | sed -E "s/^- \[[ xX]\] $2 //; s/ , .*$//" | cut -c1-60
+  printf '%s' "$1" | sed -E "s/^${_SG_BOX_RE} $2 //; s/ , .*$//" | cut -c1-60
 }
 
 # Blocking deps: SG-NN tokens in the line's `depends ...` tail that are NOT yet checked (space-
 # separated, empty if none). Non-SG deps (e.g. #81 = a prerequisite PR) are out of board scope.
 _sg_deps_blocked() {  # roadmap raw-line
   local roadmap="$1" line="$2" deps d blockers=""
-  deps=$(printf '%s' "$line" | grep -oE 'depends[^,]*' | grep -oE 'SG-[0-9]+' || true)
+  deps=$(printf '%s' "$line" | grep -oE 'depends[^,]*' | grep -oE "$BOX_SG_RE" || true)
   for d in $deps; do
     _subgoals "$roadmap" | awk -F'\t' -v i="$d" '$1==i && $3==1{f=1} END{exit !f}' || blockers="$blockers $d"
   done
@@ -510,7 +551,7 @@ _sg_dependents() {  # roadmap id
   while IFS=$'\t' read -r other _p _c; do
     [ "$other" = "$id" ] && continue
     line=$(_sg_line "$roadmap" "$other")
-    deps=$(printf '%s' "$line" | grep -oE 'depends[^,]*' | grep -oE 'SG-[0-9]+' || true)
+    deps=$(printf '%s' "$line" | grep -oE 'depends[^,]*' | grep -oE "$BOX_SG_RE" || true)
     for d in $deps; do
       [ "$d" = "$id" ] && return 0
     done
@@ -583,7 +624,7 @@ _goalfile() {
 }
 
 # Wavefront admission gate. PURE DECISION helper: it decides
-# which ready sub-goals may run concurrently; it spawns NOTHING and is not yet wired into cmd_run.
+# which ready sub-goals may run concurrently; it spawns NOTHING (cmd_run calls it, then `_wave_run` spawns).
 # Reads the ready set (`_ready_set`), then admits GREEDILY in ROADMAP order , a
 # candidate is admitted iff (a) its goal file declares its OWN `## Touches` section AND (b) it proves
 # disjoint (dispatch-gate.sh, the ONE disjointness authority) against EVERY already-
@@ -605,8 +646,15 @@ _goalfile() {
 # bash-3.2 safe: no assoc-arrays; the admitted set is a plain
 # array of goal-file paths, empty-guarded `${arr[@]+"${arr[@]}"}` (mega-merge.sh:224).
 # Process-sub (not a pipe) feeds the loop so the admitted state lives in THIS shell, not a subshell.
-_wave_gate() {  # megadir roadmap
+#
+# Optional trailing <running-id>... (rolling admission): those members are still in flight. They
+# pre-seed the admitted set (they hold slots under the cap, and every candidate must prove disjoint
+# from each of them) and are never candidates themselves (their boxes are unchecked, so they are in
+# the ready set). A running member with no goal file cannot be proven disjoint from anything, so it
+# fills the cap and nothing is admitted. With no running ids the output is unchanged.
+_wave_gate() {  # megadir roadmap [running-id...]
   local megadir="$1" roadmap="$2"
+  shift 2
   local cap="${WAVE_CAP:-1}"
   # Defensive numeric guard: a non-numeric/empty cap would make the `-lt` test emit a bash integer
   # error. The parse-time rejection of `<1`/non-numeric WAVE_CAP is the wiring boundary; this
@@ -615,9 +663,24 @@ _wave_gate() {  # megadir roadmap
   case "$cap" in ''|*[!0-9]*) cap=1 ;; esac
   local gate="$LIB_ROOT/gate/dispatch-gate.sh"
   local admitted_files=() admitted_n=0
-  local id policy gf a decision ok
+  local id policy gf a decision ok running=" " r rgf
+  for r in "$@"; do
+    running="$running$r "
+    rgf=$(_goalfile "$megadir" "$r")
+    if [ -n "$rgf" ]; then admitted_files+=("$rgf"); admitted_n=$((admitted_n + 1)); else admitted_n="$cap"; fi
+  done
   while IFS=$'\t' read -r id policy; do
     [ -n "$id" ] || continue
+    case "$running" in *" $id "*) continue ;; esac
+    # Rolling admission's dependency hold (`_WAVE_GATE_HOLD`, unset otherwise): a candidate whose
+    # `depends` names a wave member that has not converged is deferred before it takes a slot.
+    if [ -n "${_WAVE_GATE_HOLD:-}" ]; then
+      ok=1
+      for a in $(_sg_line "$roadmap" "$id" | grep -oE 'depends[^,]*' | grep -oE "$BOX_SG_RE" || true); do
+        case " $_WAVE_GATE_HOLD " in *" $a "*) ok=0 ;; esac
+      done
+      [ "$ok" = 1 ] || { printf '%s\t%s\n' defer "$id"; continue; }
+    fi
     decision=defer
     # A `gate` / `gate!` sub-goal is NEVER admitted to a wave. This is
     # what makes the wave-path chain-hold work: the gate sub-goal is not run, so anything that
@@ -877,7 +940,7 @@ _build_prompt() {
   # root that only wrote plain still feeds forward). A sub-goal with NO deps takes the ORIGINAL
   # plain path below UNCHANGED (byte-identical) -- do not fold the two together.
   local roadmap="$dir/ROADMAP.md" mydeps=""
-  [ -f "$roadmap" ] && mydeps=$(printf '%s' "$(_sg_line "$roadmap" "$id")" | grep -oE 'depends[^,]*' | grep -oE 'SG-[0-9]+' || true)
+  [ -f "$roadmap" ] && mydeps=$(printf '%s' "$(_sg_line "$roadmap" "$id")" | grep -oE 'depends[^,]*' | grep -oE "$BOX_SG_RE" || true)
   if [ -n "$mydeps" ]; then
     local mm hp lines
     printf '\nHOT HANDOFF from dep-parent(s) (verify before trusting):\n'
@@ -944,13 +1007,13 @@ cmd_flip() {  # megadir id
   # Re-read the line UNDER the lock: a sibling flip may have checked it since the pre-lock probe.
   local line rc=0
   line=$(_sg_line "$roadmap" "$id")
-  case "$line" in
-    '- ['[xX]']'*) _unlock "$lockdir"; return 0 ;;   # already checked -> idempotent no-op
-  esac
+  box_line_is done "$line" && { _unlock "$lockdir"; return 0; }   # already checked -> idempotent no-op
 
   local tmp
   tmp=$(mktemp "$megadir/.roadmap.flip.XXXXXX" 2>/dev/null) || { _unlock "$lockdir"; echo "flip: mktemp failed" >&2; return 1; }
-  if awk -v id="$id" '{ if ($0 ~ ("^- \\[ \\] " id " ")) sub(/\[ \]/, "[x]"); print }' "$roadmap" > "$tmp" && mv -f "$tmp" "$roadmap"; then
+  if awk -v id="$id" -v otok="$(box_token open)" -v dtok="$(box_token done)" \
+       '{ pre = "- " otok " "; if (index($0, pre id " ") == 1) $0 = "- " dtok " " substr($0, length(pre) + 1); print }' \
+       "$roadmap" > "$tmp" && mv -f "$tmp" "$roadmap"; then
     _emit_event "$megadir" "$id" flip "box checked"
   else
     rc=1
@@ -986,30 +1049,68 @@ _step_pause() {
 # redaction. Two independent, small mitigations, neither touching the stream FORMAT:
 STREAM_RETENTION_DAYS="${STREAM_RETENTION_DAYS:-14}"
 
-# Redact secret-shaped substrings from a captured stream/session-log file, IN PLACE, via a
-# write-temp-then-`mv` (never `sed -i`: GNU vs BSD `-i` take incompatible args, and an in-place
-# edit that dies mid-write must not truncate the original). Applied right after each write
-# completes (both `_run_one_session`'s stream-json/plain paths and `_run_session_watchdog`'s
-# capture path), so the window a secret sits UNREDACTED on disk is one session's write, not
-# indefinite. Best-effort: a missing/empty file or a `mktemp`/`sed` failure is a silent no-op
-# (redaction failing must never fail the sub-goal it is auxiliary to). Patterns cover the common
-# API-key/token shapes (OpenAI/Anthropic/GitHub/GitLab/Slack `PREFIX-`/`PREFIX_` tokens, AWS access
-# keys, bearer tokens) -- deliberately conservative (over-redact, never under-redact) since this is
-# a leak-prevention control, not a display filter.
-_redact_secrets_file() {  # file
-  local f="$1" tmp
+# Portable inode number (empty if the file is absent). Same GNU-first order and digit guard as
+# `_mtime` above, for the same reason.
+_inode() {
+  local i
+  i=$(stat -c %i "$1" 2>/dev/null || stat -f %i "$1" 2>/dev/null)
+  case "$i" in ''|*[!0-9]*) return 0 ;; *) printf '%s' "$i" ;; esac
+}
+
+# Record WHO owns a stream file the moment its session is spawned. Call right after the spawner
+# truncated it (`: > "$slog"`), before the child starts writing; prints the claim
+# "<inode>:<token>" for the caller to hand to `_redact_secrets_file`. The token is a fresh
+# per-spawn string written to the sidecar "$slog.owner"; the next spawn onto the same path
+# overwrites it, so a stale session can tell a newer one took over. An inode alone is not enough:
+# a re-truncate (`: > "$slog"`) keeps the inode, so only the token sees a restarted run.
+_stream_claim() {  # slog -> "<inode>:<token>"
+  local slog="$1" token
+  token="$$.${BASHPID:-$$}.${RANDOM}${RANDOM}.$(date +%s)"
+  printf '%s' "$token" > "$slog.owner" 2>/dev/null || true
+  printf '%s:%s' "$(_inode "$slog")" "$token"
+}
+
+# Redact secret-shaped substrings from a captured stream/session-log file, IN PLACE. Applied right
+# after each write completes (both `_run_one_session`'s stream-json/plain paths and
+# `_run_session_watchdog`'s capture path), so the window a secret sits UNREDACTED on disk is one
+# session's write, not indefinite. Best-effort: a missing/empty file or a `mktemp`/`sed` failure is
+# a silent no-op (redaction failing must never fail the sub-goal it is auxiliary to). Patterns
+# cover the common API-key/token shapes (OpenAI/Anthropic/GitHub/GitLab/Slack `PREFIX-`/`PREFIX_`
+# tokens, AWS access keys, bearer tokens) -- deliberately conservative (over-redact, never
+# under-redact) since this is a leak-prevention control, not a display filter.
+#
+# Two guards against clobbering a file that is not this session's any more:
+#  1. Ownership (optional 2nd arg = the claim `_stream_claim` printed at spawn). Skip with a stderr
+#     note when the path's inode differs from the claimed one, or the owner token in "$f.owner" is
+#     no longer ours (a newer run re-truncated the path: same inode, new token). Signal chosen:
+#     inode + per-spawn token, because a truncate preserves the inode and an orchestrator restart
+#     mid-wave leaves the OLD run's watchdog alive to redact the path the NEW run now owns. No claim
+#     -> no guard (callers that never spawned the file).
+#  2. Keep the inode. The rewrite is `cat "$tmp" > "$f"`, never `mv`: a rename swaps in a new inode
+#     and detaches any live writer (its fd keeps feeding the unlinked old file: lost transcript,
+#     lost token telemetry, and a mtime that never advances for the stall watchdog). The redacted
+#     copy is fully built in a temp file first, and the original is only written when the content
+#     actually changed, so a sed/mktemp failure never touches it (never `sed -i`: GNU vs BSD `-i`
+#     take incompatible args). Residual: the window between the check and the write is not atomic.
+_redact_secrets_file() {  # file [claim]
+  local f="$1" claim="${2:-}" tmp
   [ -n "$f" ] && [ -s "$f" ] || return 0
-  tmp=$(mktemp 2>/dev/null) || return 0
+  if [ -n "$claim" ]; then
+    if [ "$(_inode "$f")" != "${claim%%:*}" ] || [ "$(cat "$f.owner" 2>/dev/null)" != "${claim#*:}" ]; then
+      echo "[orchestrate] [redact] skipped $f: no longer owned by this session (replaced or re-truncated by a newer run)" >&2
+      return 0
+    fi
+  fi
+  tmp=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX" 2>/dev/null) || return 0
   if sed -E \
       -e 's/(sk|gho|ghp|ghu|ghs|ghr|glpat)[_-][A-Za-z0-9_-]{8,}/[REDACTED]/g' \
       -e 's/xox[baprs]-[A-Za-z0-9-]{8,}/[REDACTED]/g' \
       -e 's/AKIA[0-9A-Z]{16}/[REDACTED]/g' \
       -e 's/([Bb]earer)[[:space:]]+[A-Za-z0-9._-]{10,}/\1 [REDACTED]/g' \
       "$f" > "$tmp" 2>/dev/null; then
-    mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp"
-  else
-    rm -f "$tmp"
+    cmp -s "$tmp" "$f" || cat "$tmp" > "$f" 2>/dev/null || echo "[orchestrate] [redact] WARN: in-place rewrite of $f failed" >&2
   fi
+  rm -f "$tmp"
 }
 
 # Prune `.orchestrate/*.stream.jsonl` and `*.session.log` files older than $STREAM_RETENTION_DAYS
@@ -1081,6 +1182,8 @@ _run_session_watchdog() {  # dir id pfile route_flags capture
     slog="$logdir/${id}.session.log"
   fi
   : > "$slog"
+  local claim; claim=$(_stream_claim "$slog")   # who owns this path; see _redact_secrets_file
+  _WD_CLAIM="$claim"
   _say "[orchestrate] [watchdog] $id: output -> $slog (stall=${WATCHDOG_STALL_SECS}s, poll=${WATCHDOG_POLL_SECS}s; advisory, never kills)"
   if [ "$capture" = 1 ]; then
     # shellcheck disable=SC2086 # rflags + CLAUDE_FLAGS are operator/goal config; word-splitting is intended.
@@ -1101,7 +1204,7 @@ _run_session_watchdog() {  # dir id pfile route_flags capture
     fi
   done
   wait "$spid"; local rc=$?
-  _redact_secrets_file "$slog"   # redact before it's surfaced (cat) or returned to the caller
+  _redact_secrets_file "$slog" "$claim"   # redact before it's surfaced (cat) or returned to the caller
   cat "$slog"
   _WD_SLOG=""
   [ "$capture" = 1 ] && _WD_SLOG="$slog"
@@ -1188,7 +1291,7 @@ _run_one_session() {  # dir id pfile route_flags stream
   # --stream (opt-in observability): emit stream-json and tee it to a per-sub-goal capture so
   # the operator sees a live tail AND the run is recorded. Off -> the default invocation is
   # byte-identical (no pipe, no tee). pipefail (set at top) keeps the `if ! ... | tee` honest.
-  local rc=0 slog="" wd_capture=0
+  local rc=0 slog="" claim="" wd_capture=0
 
   # Multi-vendor branch. The harness is re-read from the goal file here rather than threaded
   # in as a 6th positional, because `route_flags` reaches this function through FOUR call sites
@@ -1213,7 +1316,7 @@ _run_one_session() {  # dir id pfile route_flags stream
   # TURN_CAP=0 -> the loop runs exactly once, byte-identical to before.
   local seg=1 cur_pfile="$pfile" seg_pfile=""
   while :; do
-    rc=0; slog=""
+    rc=0; slog=""; claim=""
     if [ "$WATCHDOG_STALL_SECS" -gt 0 ]; then
       # Watchdog path (opt-in). Token accounting: mirror the same capture gate the
       # non-watchdog elif below uses, so a stall no longer silently drops the sub-goal's tokens (the
@@ -1224,7 +1327,7 @@ _run_one_session() {  # dir id pfile route_flags stream
       # The watchdog stays the LEASE (alerts, never kills); it runs per segment under the cap.
       [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] || [ "$TURN_CAP" -gt 0 ] && wd_capture=1
       _run_session_watchdog "$dir" "$id" "$cur_pfile" "$route_flags$cap_flags" "$wd_capture" || rc=$?
-      slog="$_WD_SLOG"
+      slog="$_WD_SLOG"; claim="$_WD_CLAIM"
     elif [ "$stream" = 1 ] || [ "$DETERMINISTIC_HANDOFF" = 1 ] || [ "$CAPTURE_TOKENS" = 1 ] || [ "$TURN_CAP" -gt 0 ]; then
       # Capture stream-json when the operator wants a live tail (--stream) OR the deterministic
       # handoff needs the transcript (DETERMINISTIC_HANDOFF=1) OR lean token capture is on
@@ -1234,6 +1337,7 @@ _run_one_session() {  # dir id pfile route_flags stream
       # transcript lands in the FILE only and never reaches the conductor's stdout (s3).
       local logdir="$dir/.orchestrate"; mkdir -p "$logdir"
       slog="$logdir/${id}.stream.jsonl"
+      : > "$slog"; claim=$(_stream_claim "$slog")   # truncate first so the claimed inode is the one claude writes
       # shellcheck disable=SC2086 # CLAUDE_FLAGS + route_flags + cap_flags are operator/goal config; word-splitting is intended.
       if [ "$stream" = 1 ]; then
         _say "[orchestrate] streaming $id -> $slog (live tail + captured)"
@@ -1254,7 +1358,7 @@ _run_one_session() {  # dir id pfile route_flags stream
     # live `--stream` terminal tee above already happened by this point -- redacting the FILE closes
     # the at-rest exposure, the primary risk this fix targets; a live-tee filter would need a
     # process-substitution rewrite of the stream FORMAT plumbing, out of scope for this sweep).
-    [ -n "$slog" ] && _redact_secrets_file "$slog"
+    [ -n "$slog" ] && _redact_secrets_file "$slog" "$claim"
     _ROS_SLOG="$slog"
 
     # ---- segment gate (TURN_CAP>0) ----
@@ -1289,7 +1393,7 @@ _run_one_session() {  # dir id pfile route_flags stream
     # Continuation prompt: the caller's original prompt + a segment block that points the
     # successor at the fresh per-id handoff and the warm ledger, by absolute path (a wave
     # session's cwd is its own worktree). Rebuilt into the SAME temp file each segment.
-    seg_pfile="${seg_pfile:-$(mktemp)}"
+    seg_pfile="${seg_pfile:-$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")}"
     cat "$pfile" > "$seg_pfile"
     {
       printf '\n\n---\nTURN-CEILING CONTINUATION (segment %s of %s)\n' "$((seg + 1))" "$TURN_CAP_SEGMENTS"
@@ -1322,6 +1426,17 @@ _sg_branch() {  # goalfile id
   [ -n "$gf" ] && [ -f "$gf" ] && branch=$(grep -iE '^\*\*Branch:\*\*' "$gf" | head -1 | sed -E 's/^\*\*[Bb]ranch:\*\*[[:space:]]*//; s/[[:space:]].*$//')
   [ -n "$branch" ] || branch="wave/$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')"
   printf '%s\n' "$branch"
+}
+
+# Pre-flight for a held `gate` / `gate!` sub-goal: its hold looks the PR up by the goal file's
+# `**Branch:**` header (`_sg_pr_url`). Without one `_sg_branch` falls back to `wave/<id>`, which never
+# matches the worker's real branch, so the hold would report "no PR" while one exists. Refuse before
+# dispatch instead. `auto` sub-goals keep the fallback: they never look a PR up by branch.
+_gate_branch_preflight() {  # dir id
+  local gf; gf=$(_goalfile "$1" "$2")
+  [ -n "$gf" ] && grep -qiE '^\*\*Branch:\*\*[[:space:]]*[^[:space:]]' "$gf" && return 0
+  echo "orchestrate: gate sub-goal $2 has no **Branch:** in ${gf:-<no goal file>}; the gate hold cannot find its PR; rejecting pre-flight, not dispatching" >&2
+  return 64
 }
 
 # Atomically reserve ONE SPEC number for a wave sub-goal at dispatch, so a
@@ -1782,6 +1897,9 @@ cmd_pane_tail() {  # jsonl formatter
 # `${arr[@]+...}` keeps `set -u` happy when the trap fires before any PID is recorded.
 _wave_abort() {
   local p ok=1
+  # Set first: the reap loop resumes after this handler returns, and a member that exited 0 just
+  # before the signal must not be converged or open a slot that rolling admission refills.
+  _WAVE_ABORTED=1
   for p in ${_WAVE_PIDS[@]+"${_WAVE_PIDS[@]}"}; do
     [ -n "$p" ] || continue   # a muxed entry has no reapable pid; handled below instead
     kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null || ok=0
@@ -1811,6 +1929,163 @@ _wave_abort() {
   return 130
 }
 
+# _wave_spawn <megadir> <roadmap> <repo> <mega_abs> <id>: stand up ONE admitted wave member and start
+# its session in the background, recording it in the global reap map (`_WAVE_PIDS` / `_WAVE_IDS` /
+# `_WAVE_DONEFILES` / `_WAVE_PFILES`, index-aligned). Shared by the initial wave and rolling
+# admission, so a member admitted into a freed slot goes through the exact same worktree, routing,
+# prompt, SPEC reservation, event, detach-run and mux path as one admitted at wave start.
+# Returns 0 spawned, 1 refused pre-flight (its blocked event already emitted; the caller marks the
+# wave failed), 2 box already checked (idempotent skip). Must run in the caller's shell, never in a
+# command substitution: the reap map and the `$!` job live there.
+_wave_spawn() {  # megadir roadmap repo mega_abs id
+  local megadir="$1" roadmap="$2" repo="$3" mega_abs="$4" id="$5"
+  local gf branch wt route_flags rmodel reffort pfile pid donefile checked route_out route_rc
+  # Idempotent resume: a box already checked is skipped, never re-run.
+  checked=$(_subgoals "$roadmap" | awk -F'\t' -v i="$id" '$1==i {print $3}')
+  [ "$checked" = 1 ] && { _say "[orchestrate] [wave] $id already checked; skipping (idempotent)."; return 2; }
+
+  gf=$(_goalfile "$megadir" "$id")
+  branch=$(_sg_branch "$gf" "$id")
+  if ! wt=$(_wave_worktree "$repo" "$id" "$branch"); then
+    echo "[orchestrate] [wave] $id: worktree setup failed; marking wave failed." >&2
+    # Review-fix FIX 6: every other _wave_run failure path emits an event (the replay source of
+    # truth); this one previously only echoed to stderr.
+    _emit_event "$megadir" "$id" blocked "wave: worktree setup failed"
+    return 1
+  fi
+
+  # Per-sub-goal model/effort routing (matches cmd_run); absent hint -> no flag -> inherit.
+  # `route_out=$(_route "$gf")` assigns `$?` from `_route` itself (a simple command-
+  # substitution assignment, unlike `< <(...)` process substitution above it, which reflects
+  # `read`'s exit status instead) -- an off-allowlist `Model:` tier is rejected HERE, before this
+  # sub-goal's session ever spawns, same as a worktree-setup failure just above.
+  route_flags=""
+  route_out=$(_route "$gf"); route_rc=$?
+  IFS=$'\t' read -r rmodel reffort <<<"$route_out"
+  if [ "$route_rc" != 0 ]; then
+    # Generic like the serial path -- _route rejects both an off-allowlist model tier and
+    # an unknown/not-enabled harness, each already reasoned to stderr.
+    _emit_event "$megadir" "$id" blocked "wave: rejected pre-flight by routing (model tier or harness gate)"
+    return 1
+  fi
+  [ -n "$rmodel" ] && route_flags="$route_flags --model $rmodel"
+  [ -n "$reffort" ] && route_flags="$route_flags --effort $reffort"
+
+  pfile=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")
+  _build_prompt "$megadir" "$id" > "$pfile"
+  # Flip-contract injection (WAVE sessions only, activation). A wave session runs in its
+  # own worktree , a separate checkout , so editing ROADMAP.md there flips only the worktree's
+  # copy, invisible to the driver, which reads the SHARED mega-goal-dir ROADMAP. Tell the session
+  # to flip via the lock-guarded CLI against the shared ABSOLUTE path instead. Appended AFTER
+  # `_build_prompt` so the SERIAL path's prompt is untouched (serial stays byte-identical).
+  {
+    printf '\n\n---\nWAVE SESSION , SHARED-ROADMAP FLIP CONTRACT (read carefully)\n'
+    printf 'You run in an ISOLATED git worktree for sub-goal %s. Do the work here, then mark\n' "$id"
+    printf 'completion by running EXACTLY this command (do NOT hand-edit ROADMAP.md , your worktree\n'
+    printf 'copy is invisible to the orchestrator):\n\n    %s flip %s %s\n\n' "$ORCH_DIR/orchestrate.sh" "$mega_abs" "$id"
+    printf 'It flips your box in the SHARED ROADMAP under a lock. The orchestrator advances only\n'
+    printf 'once your box is flipped there (grounded completion; no self-claim).\n'
+  } >> "$pfile"
+
+  # Reserved SPEC number injection. Claim a number atomically at DISPATCH , before
+  # this worker (and its siblings) can race `spec-next next` at spec-time , and tell the worker
+  # to use exactly it. Best-effort: a reserve failure leaves no block, and the worker falls back
+  # to computing its own number (the reservation ledger it would then scan already folds in any
+  # sibling claims, so even the fallback is collision-safe). Appended AFTER the flip-contract so
+  # the serial path's prompt stays byte-identical (this whole block is WAVE-only).
+  local reserved_spec
+  if reserved_spec="$(_wave_reserve_spec)"; then
+    {
+      printf '\n\n---\nRESERVED SPEC NUMBER\n'
+      printf 'This wave dispatch reserved SPEC-%s for your sub-goal. When you run /kit:spec (or\n' "$reserved_spec"
+      printf 'call lib/spec/spec-next.sh), USE SPEC-%s , it is already claimed for you under a lock, so\n' "$reserved_spec"
+      printf 'no sibling wave worker can take it. Do NOT re-derive a different number.\n'
+    } >> "$pfile"
+    _say "[orchestrate] [wave] $id reserved SPEC-$reserved_spec"
+  else
+    _say "[orchestrate] [wave] $id: SPEC reservation unavailable; worker will self-compute (degraded, still scan-safe)."
+  fi
+  _emit_event "$megadir" "$id" executing "wave (worktree $wt)"
+  # Mirror the serial path's START/rid emission (cmd_run calls `_emit_start` right after
+  # its own `executing` event, see line ~1811). Before this fix, `_wave_run`'s spawn loop emitted
+  # ONLY `executing` and never `_emit_start`, so every wave dispatch was invisible to
+  # lane-telemetry (zero START/rid records, even though the serial path tracked every run). Same
+  # advisory behavior as serial: `_emit_start` itself WARNs-and-skips (does not abort the spawn)
+  # when the goal file has no `**Branch:**` header to derive a rid from -- pinned to stay
+  # advisory (a `?`-rid run is degraded-but-runnable, not corrupt), so no change needed here
+  # beyond adding the call. NC_SKIP_WAVE_START=1 is a TEST-ONLY escape hatch (negative
+  # control, same pattern as NC_SKIP_WAVE_TOKENS above): it disables just this call so a test can
+  # prove the causal effect (same wave scenario, but the pre-fix-equivalent code path records
+  # ZERO START lines). Unset/0 in every real invocation; never documented as an operator flag.
+  [ "${NC_SKIP_WAVE_START:-0}" = 1 ] || _emit_start "$megadir" "$id"
+
+  if [ "$MULTIPLEXER" = 1 ]; then
+    # Host the REAL session inside a tmux pane instead of a plain background job (the
+    # off-by-default path below is untouched). `tmux new-window` returns as soon as the window is
+    # created, before the pane's command exits, so there is no pid to `wait` on here -- the pane
+    # writes its own exit code to $donefile instead (the reap loop polls it, see below).
+    donefile=$(mktemp -u "${TMPDIR:-/tmp}/kit.XXXXXX")
+    # The abort trap runs between commands, so it may have fired during the setup above.
+    [ "${_WAVE_ABORTED:-0}" = 1 ] && { rm -f "$pfile"; return 1; }
+    if ! _pane_spawn "$megadir" "$id" "$wt" "$pfile" "$route_flags" "$donefile"; then
+      echo "[orchestrate] [wave] [mux] $id: tmux pane spawn failed; marking wave failed." >&2
+      _emit_event "$megadir" "$id" blocked "wave: tmux pane spawn failed"
+      rm -f "$pfile"
+      return 1
+    fi
+    pid=""
+    _say "[orchestrate] [wave] [mux] spawned $id in tmux pane $(_mux_session_name "$megadir"):$id (worktree $wt)"
+    # Push: open ONE viewer surface attached to this wave's tmux session. Reuse-guarded
+    # inside (one surface per session per run) and best-effort (always rc 0) -- a viewer failure
+    # never marks the wave failed. Scoped INSIDE the MULTIPLEXER=1 branch: with the multiplexer
+    # off there is no tmux session to attach, so the default path stays byte-identical.
+    _viewer_open "$megadir"
+  else
+    # Background the session INSIDE its worktree (genuine isolation). `_run_one_session` picks the
+    # run-path (plain in the default/test posture); its `_ROS_SLOG` global is unused on the wave
+    # path (deterministic-handoff regen is), so losing it in the subshell is fine. The
+    # session's exit code comes back via `wait` in the reap loop, NOT via the subshell here.
+    #
+    # Job control ON only around the spawn itself (review-fix FIX 1): under `set -m` a `&` job
+    # becomes its OWN PROCESS GROUP (pgid == the job's pid), so `_wave_abort` can signal the WHOLE
+    # group -- the backgrounded subshell wrapper AND its `claude -p` grandchild -- via a negative-pid
+    # `kill`. Without this, `kill "$p"` reaches only the wrapper; the grandchild reparents to init and
+    # survives an abort (confirmed live: the prior "no orphaned children" claim was false). Scoped
+    # tightly (set +m right after `$!`) so monitor mode's job-control side effects never leak into the
+    # rest of the spawn loop or the reap loop below. bash 3.2 macOS has no `setsid`; job control is
+    # the only portable no-setsid way to get a fresh process group.
+    #
+    # That group still sits on the operator's controlling terminal, and a background group that
+    # touches it is stopped by SIGTTOU: claude's first Bash use sources the user's zshrc, which runs
+    # `stty`, and the whole session froze (state T) for an hour. So the `claude` command inside the
+    # subshell is swapped for lib/queue/detach-run, which runs the real one (KIT_DETACH_CMD) in its own
+    # session with no controlling terminal and forwards TERM/INT/HUP to it, keeping `_wave_abort`'s
+    # group kill whole. The serial path calls `$CLAUDE_CMD` directly and is untouched. No perl: run as-is.
+    local detach_cmd="$CLAUDE_CMD"
+    # NC_SKIP_WAVE_DETACH=1 is a TEST-ONLY negative control (same pattern as NC_SKIP_WAVE_TOKENS): it
+    # restores the pre-fix spawn so a test can prove the stop; never an operator flag.
+    [ "${NC_SKIP_WAVE_DETACH:-0}" = 1 ] || { command -v perl >/dev/null 2>&1 && [ -x "$ORCH_DIR/detach-run" ] && detach_cmd="$ORCH_DIR/detach-run"; }
+    [ "${_WAVE_ABORTED:-0}" = 1 ] && { rm -f "$pfile"; return 1; }
+    set -m
+    ( cd "$wt" 2>/dev/null && KIT_DETACH_CMD="$CLAUDE_CMD" CLAUDE_CMD="$detach_cmd" \
+        _run_one_session "$megadir" "$id" "$pfile" "$route_flags" 0 ) &
+    pid=$!
+    set +m
+    donefile=""
+    _say "[orchestrate] [wave] spawned $id (pid $pid) in $wt"
+  fi
+  _WAVE_PIDS+=("$pid")
+  _WAVE_IDS+=("$id")
+  _WAVE_DONEFILES+=("$donefile")
+  _WAVE_PFILES+=("$pfile")
+  # An abort that fired after the spawn but before the pid was recorded never saw this member.
+  if [ "${_WAVE_ABORTED:-0}" = 1 ]; then
+    if [ -n "$pid" ]; then kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    else "$TMUX_CMD" kill-window -t "$(_mux_session_name "$megadir"):$id" 2>/dev/null || true; fi
+  fi
+  return 0
+}
+
 # _wave_run <megadir> <roadmap>: spawn the admitted wave, reap on completion, drain on sibling fail.
 # Computes the admitted set via `_wave_gate` (its `run<TAB>id` lines). For each admitted sub-goal:
 #   * skip an already-checked box (idempotent resume, invariant 1),
@@ -1832,6 +2107,36 @@ _wave_abort() {
 #
 # Returns 0 iff every admitted sub-goal completed with a flipped box; nonzero otherwise (incl. a
 # worktree-setup failure). An empty admitted set (all deferred / all already checked) is a no-op 0.
+#
+# Rolling admission (WAVE_ROLLING=1). Design:
+#   * Admission. After a member lands (rc 0 AND its box flipped in the shared ROADMAP, the same
+#     grounded check), the driver re-reads ROADMAP and calls `_wave_gate` with the still-running ids:
+#     they hold their slots, and a candidate is admitted only when dispatch-gate proves it disjoint
+#     from EVERY running member, up to WAVE_CAP. Admitted members go through `_wave_spawn`, the same
+#     path as the initial wave (worktree, routing, prompt, SPEC reservation, detach-run, mux).
+#     Admission happens only while at least one member is still running: once the wave drains, control
+#     returns to cmd_run, whose next cycle recomputes from scratch (wave if >=2 admit, else the serial
+#     body with its no-claim retry), so the serial semantics are untouched.
+#   * Convergence runs PER LANDED MEMBER, before its freed slot is refilled, so a dependent admitted
+#     into that slot is dispatched after its dependency's merge step, the same order the barrier gave.
+#     Merges therefore land in completion order (one at a time under the flip lock, as before), not
+#     ROADMAP order. The same-file guard keeps its meaning: the landed member is compared against
+#     every member whose run OVERLAPPED its own (tracked as spawn/reap ticks), i.e. the ones admission
+#     claimed were disjoint. A dependent that ran strictly after its parent may edit the parent's files.
+#     Caveat: the guard diffs against the LOCAL base, so it goes vacuous for a peer once that peer's
+#     merge is pulled into the local base (its three-dot diff empties); it is a belt over dispatch-gate.
+#   * Dependency hold. A box flip is not completion proof (a session flips before it exits and may
+#     still exit nonzero), so a candidate whose `depends` names a wave member that has not CONVERGED
+#     is deferred (`_WAVE_GATE_HOLD`). A dep outside this wave was complete before the wave started.
+#   * Fail-closed. A member that exits nonzero or lands unflipped, a refused spawn, a convergence
+#     failure, or an abort all stop admission for the rest of this call; running siblings drain (never
+#     killed, except by the abort handler) and `_wave_run` returns nonzero, so cmd_run halts as today.
+#     A member that lands after the failure is not converged, same as a failed barrier wave. A ready
+#     `gate!` also stops admission (the wave quiesces; cmd_run's next cycle dispatches it).
+#   * Kept as is: no self-claim (the driver never flips a box), the flip lock, per-member worktrees,
+#     the abort/group-kill handler (every admitted pid is in `_WAVE_PIDS`; a reaped pid is blanked so
+#     an abort hours later never signals a recycled pid's group), detach-run, the serial-only
+#     no-claim retry. WAVE_CAP=1 never reaches this function from cmd_run.
 _wave_run() {  # megadir roadmap
   local megadir="$1" roadmap="$2"
   local repo; repo=$(git -C "$megadir" rev-parse --show-toplevel 2>/dev/null)
@@ -1861,147 +2166,32 @@ _wave_run() {  # megadir roadmap
   _WAVE_MUX_MEGADIR="$megadir"
   local wave_done=()
   local wave_failed=0 spawned=0
+  # Rolling bookkeeping (read only when WAVE_ROLLING=1): one tick per spawn and per reap; member i ran
+  # over [wave_t0[i], wave_t1[i]] (t1 = 0 while running). `_WAVE_ABORTED` (set by `_wave_abort`) and
+  # `_WAVE_CONVERGE_FAILED` (read by cmd_run for its halt message) are globals.
+  local tick=0 wave_t0=() wave_t1=() roll_stop=0 wave_conv=" " hold=""
+  _WAVE_ABORTED=0
+  _WAVE_CONVERGE_FAILED=0
 
   # Reap/kill the wave PID set on an abort so no `claude -p` (mock) child is orphaned. Cleared
   # before the normal return paths below.
   trap '_wave_abort' INT TERM
 
-  local decision id gf branch wt route_flags rmodel reffort pfile pid donefile checked route_out route_rc
+  local decision id
   while IFS=$'\t' read -r decision id; do
     [ "$decision" = run ] || continue
-    # Idempotent resume: a box already checked is skipped, never re-run.
-    checked=$(_subgoals "$roadmap" | awk -F'\t' -v i="$id" '$1==i {print $3}')
-    [ "$checked" = 1 ] && { _say "[orchestrate] [wave] $id already checked; skipping (idempotent)."; continue; }
-
-    gf=$(_goalfile "$megadir" "$id")
-    branch=$(_sg_branch "$gf" "$id")
-    if ! wt=$(_wave_worktree "$repo" "$id" "$branch"); then
-      echo "[orchestrate] [wave] $id: worktree setup failed; marking wave failed." >&2
-      # Review-fix FIX 6: every other _wave_run failure path emits an event (the replay source of
-      # truth); this one previously only echoed to stderr.
-      _emit_event "$megadir" "$id" blocked "wave: worktree setup failed"
-      wave_failed=1
-      continue
-    fi
-
-    # Per-sub-goal model/effort routing (matches cmd_run); absent hint -> no flag -> inherit.
-    # `route_out=$(_route "$gf")` assigns `$?` from `_route` itself (a simple command-
-    # substitution assignment, unlike `< <(...)` process substitution above it, which reflects
-    # `read`'s exit status instead) -- an off-allowlist `Model:` tier is rejected HERE, before this
-    # sub-goal's session ever spawns, same as a worktree-setup failure just above.
-    route_flags=""
-    route_out=$(_route "$gf"); route_rc=$?
-    IFS=$'\t' read -r rmodel reffort <<<"$route_out"
-    if [ "$route_rc" != 0 ]; then
-      # Generic like the serial path -- _route rejects both an off-allowlist model tier and
-      # an unknown/not-enabled harness, each already reasoned to stderr.
-      _emit_event "$megadir" "$id" blocked "wave: rejected pre-flight by routing (model tier or harness gate)"
-      wave_failed=1
-      continue
-    fi
-    [ -n "$rmodel" ] && route_flags="$route_flags --model $rmodel"
-    [ -n "$reffort" ] && route_flags="$route_flags --effort $reffort"
-
-    pfile=$(mktemp)
-    _build_prompt "$megadir" "$id" > "$pfile"
-    # Flip-contract injection (WAVE sessions only, activation). A wave session runs in its
-    # own worktree , a separate checkout , so editing ROADMAP.md there flips only the worktree's
-    # copy, invisible to the driver, which reads the SHARED mega-goal-dir ROADMAP. Tell the session
-    # to flip via the lock-guarded CLI against the shared ABSOLUTE path instead. Appended AFTER
-    # `_build_prompt` so the SERIAL path's prompt is untouched (serial stays byte-identical).
-    {
-      printf '\n\n---\nWAVE SESSION , SHARED-ROADMAP FLIP CONTRACT (read carefully)\n'
-      printf 'You run in an ISOLATED git worktree for sub-goal %s. Do the work here, then mark\n' "$id"
-      printf 'completion by running EXACTLY this command (do NOT hand-edit ROADMAP.md , your worktree\n'
-      printf 'copy is invisible to the orchestrator):\n\n    %s flip %s %s\n\n' "$ORCH_DIR/orchestrate.sh" "$mega_abs" "$id"
-      printf 'It flips your box in the SHARED ROADMAP under a lock. The orchestrator advances only\n'
-      printf 'once your box is flipped there (grounded completion; no self-claim).\n'
-    } >> "$pfile"
-
-    # Reserved SPEC number injection. Claim a number atomically at DISPATCH , before
-    # this worker (and its siblings) can race `spec-next next` at spec-time , and tell the worker
-    # to use exactly it. Best-effort: a reserve failure leaves no block, and the worker falls back
-    # to computing its own number (the reservation ledger it would then scan already folds in any
-    # sibling claims, so even the fallback is collision-safe). Appended AFTER the flip-contract so
-    # the serial path's prompt stays byte-identical (this whole block is WAVE-only).
-    local reserved_spec
-    if reserved_spec="$(_wave_reserve_spec)"; then
-      {
-        printf '\n\n---\nRESERVED SPEC NUMBER\n'
-        printf 'This wave dispatch reserved SPEC-%s for your sub-goal. When you run /kit:spec (or\n' "$reserved_spec"
-        printf 'call lib/spec/spec-next.sh), USE SPEC-%s , it is already claimed for you under a lock, so\n' "$reserved_spec"
-        printf 'no sibling wave worker can take it. Do NOT re-derive a different number.\n'
-      } >> "$pfile"
-      _say "[orchestrate] [wave] $id reserved SPEC-$reserved_spec"
-    else
-      _say "[orchestrate] [wave] $id: SPEC reservation unavailable; worker will self-compute (degraded, still scan-safe)."
-    fi
-    _emit_event "$megadir" "$id" executing "wave (worktree $wt)"
-    # Mirror the serial path's START/rid emission (cmd_run calls `_emit_start` right after
-    # its own `executing` event, see line ~1811). Before this fix, `_wave_run`'s spawn loop emitted
-    # ONLY `executing` and never `_emit_start`, so every wave dispatch was invisible to
-    # lane-telemetry (zero START/rid records, even though the serial path tracked every run). Same
-    # advisory behavior as serial: `_emit_start` itself WARNs-and-skips (does not abort the spawn)
-    # when the goal file has no `**Branch:**` header to derive a rid from -- pinned to stay
-    # advisory (a `?`-rid run is degraded-but-runnable, not corrupt), so no change needed here
-    # beyond adding the call. NC_SKIP_WAVE_START=1 is a TEST-ONLY escape hatch (negative
-    # control, same pattern as NC_SKIP_WAVE_TOKENS above): it disables just this call so a test can
-    # prove the causal effect (same wave scenario, but the pre-fix-equivalent code path records
-    # ZERO START lines). Unset/0 in every real invocation; never documented as an operator flag.
-    [ "${NC_SKIP_WAVE_START:-0}" = 1 ] || _emit_start "$megadir" "$id"
-
-    if [ "$MULTIPLEXER" = 1 ]; then
-      # Host the REAL session inside a tmux pane instead of a plain background job (the
-      # off-by-default path below is untouched). `tmux new-window` returns as soon as the window is
-      # created, before the pane's command exits, so there is no pid to `wait` on here -- the pane
-      # writes its own exit code to $donefile instead (the reap loop polls it, see below).
-      donefile=$(mktemp -u)
-      if ! _pane_spawn "$megadir" "$id" "$wt" "$pfile" "$route_flags" "$donefile"; then
-        echo "[orchestrate] [wave] [mux] $id: tmux pane spawn failed; marking wave failed." >&2
-        _emit_event "$megadir" "$id" blocked "wave: tmux pane spawn failed"
-        wave_failed=1
-        rm -f "$pfile"
-        continue
-      fi
-      pid=""
-      _say "[orchestrate] [wave] [mux] spawned $id in tmux pane $(_mux_session_name "$megadir"):$id (worktree $wt)"
-      # Push: open ONE viewer surface attached to this wave's tmux session. Reuse-guarded
-      # inside (one surface per session per run) and best-effort (always rc 0) -- a viewer failure
-      # never marks the wave failed. Scoped INSIDE the MULTIPLEXER=1 branch: with the multiplexer
-      # off there is no tmux session to attach, so the default path stays byte-identical.
-      _viewer_open "$megadir"
-    else
-      # Background the session INSIDE its worktree (genuine isolation). `_run_one_session` picks the
-      # run-path (plain in the default/test posture); its `_ROS_SLOG` global is unused on the wave
-      # path (deterministic-handoff regen is), so losing it in the subshell is fine. The
-      # session's exit code comes back via `wait` in the reap loop, NOT via the subshell here.
-      #
-      # Job control ON only around the spawn itself (review-fix FIX 1): under `set -m` a `&` job
-      # becomes its OWN PROCESS GROUP (pgid == the job's pid), so `_wave_abort` can signal the WHOLE
-      # group -- the backgrounded subshell wrapper AND its `claude -p` grandchild -- via a negative-pid
-      # `kill`. Without this, `kill "$p"` reaches only the wrapper; the grandchild reparents to init and
-      # survives an abort (confirmed live: the prior "no orphaned children" claim was false). Scoped
-      # tightly (set +m right after `$!`) so monitor mode's job-control side effects never leak into the
-      # rest of the spawn loop or the reap loop below. bash 3.2 macOS has no `setsid`; job control is
-      # the only portable no-setsid way to get a fresh process group.
-      set -m
-      ( cd "$wt" 2>/dev/null && _run_one_session "$megadir" "$id" "$pfile" "$route_flags" 0 ) &
-      pid=$!
-      set +m
-      donefile=""
-      _say "[orchestrate] [wave] spawned $id (pid $pid) in $wt"
-    fi
-    _WAVE_PIDS+=("$pid")
-    _WAVE_IDS+=("$id")
-    _WAVE_DONEFILES+=("$donefile")
-    _WAVE_PFILES+=("$pfile")
-    wave_done+=(0)
-    spawned=$((spawned + 1))
+    [ "$_WAVE_ABORTED" = 0 ] || break
+    _wave_spawn "$megadir" "$roadmap" "$repo" "$mega_abs" "$id"
+    case $? in
+      0) wave_done+=(0); tick=$((tick + 1)); wave_t0+=("$tick"); wave_t1+=(0); spawned=$((spawned + 1)) ;;
+      1) wave_failed=1 ;;
+    esac
   done < <(_wave_gate "$megadir" "$roadmap")
 
   # Empty wave (nothing admitted, or every admitted box already checked): not a failure unless a
   # worktree setup already failed above.
   if [ "$spawned" = 0 ]; then
+    [ "$_WAVE_ABORTED" = 1 ] && wave_failed=1
     trap - INT TERM
     return "$wave_failed"
   fi
@@ -2012,7 +2202,7 @@ _wave_run() {  # megadir roadmap
   # failed but does NOT break the loop: in-flight siblings DRAIN to completion (never killed).
   # A muxed index (`_WAVE_DONEFILES[i]` non-empty) has no reapable pid -- `tmux
   # new-window` already returned -- so that index polls for its donefile instead of `kill -0`.
-  local remaining="$spawned" i rc box donefile mux
+  local remaining="$spawned" i rc box donefile mux pid j cand peers=() running=()
   while [ "$remaining" -gt 0 ]; do
     for i in $(seq 0 $((spawned - 1))); do
       [ "${wave_done[$i]}" = 1 ] && continue
@@ -2026,6 +2216,8 @@ _wave_run() {  # megadir roadmap
         rc=0; wait "$pid" 2>/dev/null || rc=$?    # exited -> reap the cached status
       fi
       wave_done[i]=1
+      _WAVE_PIDS[i]=""   # reaped: an abort must not signal this (possibly recycled) pid's group
+      tick=$((tick + 1)); wave_t1[i]=$tick
       remaining=$((remaining - 1))
       rm -f "${_WAVE_PFILES[$i]}" 2>/dev/null
       box=$(_subgoals "$roadmap" | awk -F'\t' -v x="$id" '$1==x {print $3}')
@@ -2072,10 +2264,59 @@ _wave_run() {  # megadir roadmap
         fi
         _say "[orchestrate] [wave] $id complete (box checked)."
       fi
+
+      # Rolling admission (design above). Off: nothing below runs and the wave stays a barrier.
+      [ "${WAVE_ROLLING:-0}" = 1 ] || continue
+      # 1. Converge THIS member before its slot is refilled. Peers for the same-file guard: landed
+      #    members whose run overlapped this one (this member spawned before they were reaped).
+      if [ "$rc" = 0 ] && [ "$box" = 1 ] && [ "$wave_failed" = 0 ] && [ "$_WAVE_ABORTED" = 0 ]; then
+        peers=()
+        for j in $(seq 0 $((spawned - 1))); do
+          [ "$j" = "$i" ] && continue
+          [ "${wave_t1[$j]}" != 0 ] || continue   # still running: it compares against this one when it lands
+          case " ${_WAVE_LANDED[*]+${_WAVE_LANDED[*]}} " in *" ${_WAVE_IDS[$j]} "*) ;; *) continue ;; esac
+          [ "${wave_t0[$i]}" -lt "${wave_t1[$j]}" ] && peers+=("${_WAVE_IDS[$j]}")
+        done
+        if _wave_converge "$megadir" "$id" --peers ${peers[@]+"${peers[@]}"}; then
+          wave_conv="$wave_conv$id "
+        else
+          wave_failed=1; _WAVE_CONVERGE_FAILED=1
+          echo "[orchestrate] [wave] [rolling] convergence failed for $id; admitting nothing more, draining siblings, then failing." >&2
+        fi
+      fi
+      # 2. Refill free slots while the wave is healthy and something is still running.
+      [ "$wave_failed" = 0 ] && [ "$_WAVE_ABORTED" = 0 ] && [ "$roll_stop" = 0 ] && [ "$remaining" -gt 0 ] || continue
+      if [ -n "$(_ready_set "$roadmap" | awk -F'\t' '$2=="gate!"{print $1; exit}')" ]; then
+        roll_stop=1
+        _say "[orchestrate] [wave] [rolling] a gate! sub-goal is ready; admitting nothing more (the wave drains, then it runs alone)."
+        continue
+      fi
+      # A ROADMAP box is not proof a member finished: a session flips before it exits, and may still
+      # exit nonzero. So every wave member that has not CONVERGED (running, flipped-but-running, or
+      # landed-unconverged) holds its dependents back. A dep outside this wave was complete before it.
+      running=(); hold=""
+      for j in $(seq 0 $((spawned - 1))); do
+        [ "${wave_done[$j]}" = 0 ] && running+=("${_WAVE_IDS[$j]}")
+        case "$wave_conv" in *" ${_WAVE_IDS[$j]} "*) ;; *) hold="$hold${_WAVE_IDS[$j]} " ;; esac
+      done
+      while IFS=$'\t' read -r decision cand; do
+        [ "$decision" = run ] || continue
+        [ "$_WAVE_ABORTED" = 0 ] || break
+        _wave_spawn "$megadir" "$roadmap" "$repo" "$mega_abs" "$cand"
+        case $? in
+          0) wave_done+=(0); tick=$((tick + 1)); wave_t0+=("$tick"); wave_t1+=(0)
+             spawned=$((spawned + 1)); remaining=$((remaining + 1))
+             _say "[orchestrate] [wave] [rolling] $cand admitted into a freed slot (still running: ${running[*]+${running[*]}})" ;;
+          1) wave_failed=1; break ;;
+        esac
+      done < <(_WAVE_GATE_HOLD="$hold" _wave_gate "$megadir" "$roadmap" ${running[@]+"${running[@]}"})
     done
     [ "$remaining" -gt 0 ] && sleep "${WAVE_POLL_SECS:-0.2}"
   done
 
+  # An abort can land after the last member was reaped (during its per-member converge, say); the
+  # members all looked fine, but the run must still stop.
+  [ "$_WAVE_ABORTED" = 1 ] && wave_failed=1
   trap - INT TERM
   return "$wave_failed"
 }
@@ -2086,9 +2327,10 @@ _wave_run() {  # megadir roadmap
 # MUST happen ONE AT A TIME (never concurrently), in ROADMAP order, each under the flip lock , so two
 # same-base merges never race. This is a THIN SEQUENCER: it does NOT reimplement merging. Each merge
 # goes through the MOCKABLE `$WAVE_MERGE_CMD` hook (default `lib/goal/mega-merge.sh merge`, whose merge
-# SEMANTICS stay untouched per scope , we only sequence calls to it). Real gh-backed merge is DEFERRED
-# for now (waves are off at the default WAVE_CAP=1, so this is never reached and the serial
-# path stays byte-identical; a real merge also needs `gh` + real PRs).
+# SEMANTICS stay untouched per scope , we only sequence calls to it). The default hook is a dry run
+# (a real merge needs a WAVE_MERGE_CMD wrapper that passes --execute), and a sub-goal counts as merged only when `gh pr view` reports the PR MERGED
+# (otherwise the event is `merge-dry-run`). This runs on the default wave path (WAVE_CAP defaults to 2),
+# after `_wave_run` drains an admitted wave; a serial cycle never reaches it.
 
 # Files a wave branch changed vs the base: three-dot diff = changes on <branch> since its merge-base
 # with <base>. Empty when the branch has no commits (e.g. a session that only flipped its box) or is
@@ -2104,36 +2346,332 @@ _sg_pr() {  # roadmap id
   _sg_line "$1" "$2" | sed -nE 's/.*PR #([0-9]+).*/\1/p' | head -1
 }
 
+# ---- Tiered verification join ([mega] verify = "tiered"; docs/WORKFLOW.md "Tiered verification") ----
+# Every node verifies on the affected selection only. The join runs once per wave, here, on the MERGED tree:
+# `[test] join_cmd` is the affected selection of the union of the heads, with KIT_JOIN_BASE set to the base
+# commit to diff against (in this repo `bin/test-affected --base "$KIT_JOIN_BASE"`). A red run is judged
+# against the lead's committed known-failures list. Config is read from the base ref (`kit_config_get_at`),
+# never from a node's branch or the working tree.
+
+# The ref a wave merges into: origin's default branch, else the run worktree's branch.
+_verify_base() {  # repo
+  local b; b=$(_kit_mc_base_ref "$1" 2>/dev/null) || b=""
+  [ -n "$b" ] || b=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null); [ -n "$b" ] || b=HEAD
+  printf '%s' "$b"
+}
+
+# 0 when [mega] verify is "tiered" at <base>.
+_verify_tiered() {  # repo base
+  [ "$(kit_config_get_at "$1" "$2" mega.verify off)" = tiered ]
+}
+
+# _wave_join <megadir> <repo> <base> <id>... : the join. Pins each PR head (gh), merges the pinned heads
+# into the base in a throwaway worktree and runs the join command (`[test] join_cmd` at the base) there.
+# Returns 0 when the merged run is green or fails only on what the known-failures list at the base names;
+# 1 otherwise (nothing may merge). On 0 the
+# pinned heads are in _JOIN_HEADS, one per id in order.
+_JOIN_HEADS=()
+_JOIN_REFS=()
+_wave_join() {
+  local megadir="$1" repo="$2" base="$3"; shift 3
+  local roadmap="$megadir/ROADMAP.md" gh="${MEGA_MERGE_GH:-gh}" kf="$LIB_ROOT/gate/known-failures.sh"
+  local id pr sha cmd bsha tmp rc=0
+  _JOIN_HEADS=(); _JOIN_REFS=()
+  cmd=$(kit_config_get_at "$repo" "$base" test.join_cmd "")
+  if [ -z "$cmd" ]; then
+    _emit_event "$megadir" wave blocked "converge: join has no [test] join_cmd at the base"
+    echo "[orchestrate] [join] [mega] verify is tiered but [test] join_cmd is not set at $base; nothing merges." >&2
+    return 1
+  fi
+  for id in "$@"; do
+    pr=$(_sg_pr "$roadmap" "$id")
+    sha=$(cd "$repo" && "$gh" pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null) || sha=""
+    if [ "${#sha}" -ne 40 ]; then
+      _emit_event "$megadir" "$id" blocked "converge: join cannot read the head of PR #$pr"
+      echo "[orchestrate] [join] cannot read the head commit of PR #$pr ($id); nothing merges." >&2
+      return 1
+    fi
+    case "$sha" in *[!0123456789abcdef]*) echo "[orchestrate] [join] PR #$pr head is not a commit id; nothing merges." >&2; return 1 ;; esac
+    if ! git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null; then
+      git -C "$repo" fetch -q origin "+refs/pull/$pr/head:refs/kit/join-pr-$pr" >/dev/null 2>&1 || :
+      _JOIN_REFS+=("refs/kit/join-pr-$pr")
+      git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || {
+        _emit_event "$megadir" "$id" blocked "converge: join cannot fetch the head of PR #$pr"
+        echo "[orchestrate] [join] head $sha of PR #$pr ($id) is not in the repo and could not be fetched; nothing merges." >&2
+        _wave_join_drop_refs "$repo"; return 1
+      }
+    fi
+    _JOIN_HEADS+=("$sha")
+  done
+  bsha=$(git -C "$repo" rev-parse --verify -q "$base^{commit}") || { echo "[orchestrate] [join] cannot resolve the base '$base'; nothing merges." >&2; _wave_join_drop_refs "$repo"; return 1; }
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/kit-join.XXXXXX") || { _wave_join_drop_refs "$repo"; return 1; }
+  # An interrupt mid-join stops the suite, removes the throwaway worktrees, marks the wave failed and
+  # leaves the run with a signal exit code; nothing merges. The prior INT/TERM traps come back after.
+  _JOIN_TMP="$tmp"; _JOIN_REPO="$repo"; _JOIN_MEGADIR="$megadir"
+  local old_int old_term
+  old_int=$(trap -p INT); old_term=$(trap -p TERM)
+  trap '_wave_join_interrupted 130' INT
+  trap '_wave_join_interrupted 143' TERM
+  _wave_join_run "$megadir" "$repo" "$base" "$bsha" "$tmp" "$cmd" "$kf" || rc=$?
+  trap - INT TERM
+  [ -z "$old_int" ] || eval "$old_int"; [ -z "$old_term" ] || eval "$old_term"
+  _wave_join_cleanup "$repo" "$tmp"
+  [ "$rc" = 0 ] || _JOIN_HEADS=()
+  return "$rc"
+}
+
+_wave_join_cleanup() {  # repo tmp
+  git -C "$1" worktree remove --force "$2/base" >/dev/null 2>&1 || :
+  git -C "$1" worktree remove --force "$2/merged" >/dev/null 2>&1 || :
+  git -C "$1" worktree prune >/dev/null 2>&1 || :
+  rm -rf "$2"
+  _wave_join_drop_refs "$1"
+}
+
+# The refs the join fetched for PR heads that were not local; the merge hook fetches its own.
+_wave_join_drop_refs() {  # repo
+  local r
+  for r in ${_JOIN_REFS[@]+"${_JOIN_REFS[@]}"}; do git -C "$1" update-ref -d "$r" >/dev/null 2>&1 || :; done
+  _JOIN_REFS=()
+}
+
+_JOIN_PID=""
+_JOIN_LEVEL=""
+_wave_join_interrupted() {  # exit-code
+  [ -z "$_JOIN_PID" ] || { pkill -TERM -P "$_JOIN_PID" 2>/dev/null; kill -TERM "$_JOIN_PID" 2>/dev/null; } || :
+  _wave_join_cleanup "$_JOIN_REPO" "$_JOIN_TMP"
+  if [ -n "$_JOIN_LEVEL" ]; then
+    _emit_event "$_JOIN_MEGADIR" - blocked "level $_JOIN_LEVEL join interrupted"
+    echo "[orchestrate] [join] interrupted; the throwaway worktree is removed and the next level does not start." >&2
+  else
+    _emit_event "$_JOIN_MEGADIR" wave blocked "converge: join interrupted; nothing merged"
+    echo "[orchestrate] [join] interrupted; the throwaway worktrees are removed and nothing merged." >&2
+  fi
+  exit "$1"
+}
+
+# _join_run <dir> <cmd> <log> <base-sha>: the join command in <dir> with the config and ledger overrides of
+# this shell scrubbed (a PR head's test code must not see which config or ledger the conductor reads) and
+# KIT_JOIN_BASE set to <base-sha>, the commit the affected selection diffs against. It runs in the
+# background and is waited on, so a signal reaches the trap at once.
+_join_run() {
+  local dir="$1" cmd="$2" log="$3" jbase="$4" v unset_args=() rc=0
+  for v in $(env | sed -n 's/^\(KIT_CONFIG_[A-Za-z0-9_]*\)=.*/\1/p') KIT_PROJECT_ROOT KIT_LEDGER_DIR DWARVES_KIT_LOG_DIR DWARVES_KIT; do
+    unset_args+=(-u "$v")
+  done
+  ( cd "$dir" && exec env "${unset_args[@]}" KIT_JOIN_BASE="$jbase" bash -c "$cmd" ) >| "$log" 2>&1 &
+  _JOIN_PID=$!
+  wait "$_JOIN_PID" || rc=$?
+  _JOIN_PID=""
+  return "$rc"
+}
+
+_wave_join_run() {  # megadir repo base bsha tmp cmd kf   (heads are in _JOIN_HEADS)
+  local megadir="$1" repo="$2" base="$3" bsha="$4" tmp="$5" cmd="$6" kf="$7" sha mrc cls
+  git -C "$repo" worktree add --detach -q "$tmp/merged" "$bsha" >/dev/null 2>&1 \
+    || { echo "[orchestrate] [join] cannot create the join worktree; nothing merges." >&2; return 1; }
+  for sha in "${_JOIN_HEADS[@]}"; do
+    if ! git -C "$tmp/merged" -c user.name=kit-join -c user.email=kit-join@localhost merge --no-ff --no-edit -q "$sha" >/dev/null 2>&1; then
+      _emit_event "$megadir" wave blocked "converge: join cannot merge head ${sha:0:12} into the base"
+      echo "[orchestrate] [join] head ${sha:0:12} does not merge cleanly into $base with the rest of the wave; nothing merges." >&2
+      return 1
+    fi
+  done
+  _say "[orchestrate] [join] affected tests on the merged tree (${#_JOIN_HEADS[@]} head(s), base ${bsha:0:12}) ..."
+  mrc=0; _join_run "$tmp/merged" "$cmd" "$tmp/merged.log" "$bsha" || mrc=$?
+  if [ "$mrc" = 0 ]; then
+    _say "[orchestrate] [join] green."
+    return 0
+  fi
+  cls=$(bash "$kf" classify "$tmp/merged.log" "$repo" "$base" --exit "$mrc" 2>"$tmp/cls.err")
+  if [ "$cls" = known ]; then
+    _say "[orchestrate] [join] merged tree fails only what the known-failures list names; green."
+    return 0
+  fi
+  _emit_event "$megadir" wave blocked "converge: join red on the merged tree (exit $mrc)"
+  {
+    echo "[orchestrate] [join] RED: the merged wave fails on the affected tests (exit $mrc); nothing merges. The lead routes it."
+    sed 's/^/    /' "$tmp/cls.err"
+    bash "$kf" names "$tmp/merged.log" "$repo" "$base" 2>/dev/null | grep -vxFf <(bash "$kf" read "$repo" "$base" 2>/dev/null) | sed 's/^/    new failure: /'
+  } >&2
+  return 1
+}
+
+# ---- Tiered verification, serial path (docs/specs, tiered-verification rule 4) ----
+# The serial loop never merges: each worker merges its own PR, so there is no pre-merge head to pin and
+# no base run to diff against. A tiered serial run joins once per DAG level instead, at the top of every
+# cycle, before the next sub-goal dispatches: a level is joined when every sub-goal at that level or a
+# lower one is checked and it has no green record. The join runs `[test] join_cmd` on the base tree as it
+# is now (the level's merges are in it), in a throwaway worktree, with KIT_JOIN_BASE set to the base sha
+# pinned before the first dispatch (so it runs the affected selection of every merged head), judged against the lead's committed
+# known-failures list through the same `known-failures.sh classify` the wave join uses. Every config key
+# is read at the base sha pinned before the first dispatch, so no worker's merge can change the bar.
+# A green join leaves `.orchestrate/join-level-<n>.ok` (holding its executed count); a red one halts the
+# loop, and a re-run joins the level again before it dispatches anything.
+
+# _sg_levels <roadmap>: "<id>\t<level>" per sub-goal. Level 0 has no `depends`; otherwise 1 + the deepest
+# dependency. A fixpoint over the whole table, so a cycle or a dense DAG ends in at most n+1 passes.
+_sg_levels() {
+  local roadmap="$1" id _p _c deps
+  while IFS=$'\t' read -r id _p _c; do
+    deps=$(printf '%s' "$(_sg_line "$roadmap" "$id")" | grep -oE 'depends[^,]*' | grep -oE "$BOX_SG_RE" | tr '\n' ' ' || true)
+    printf '%s %s\n' "$id" "$deps"
+  done < <(_subgoals "$roadmap") | awk '
+    { id = $1; ids[++n] = id; lvl[id] = 0; nd[id] = NF - 1; for (i = 2; i <= NF; i++) dep[id, i - 1] = $i }
+    END {
+      for (pass = 0; pass <= n; pass++) {
+        ch = 0
+        for (k = 1; k <= n; k++) {
+          id = ids[k]; m = 0
+          for (j = 1; j <= nd[id]; j++) { d = dep[id, j]; if ((d in lvl) && lvl[d] + 1 > m) m = lvl[d] + 1 }
+          if (m > lvl[id]) { lvl[id] = m; ch = 1 }
+        }
+        if (!ch) break
+      }
+      for (k = 1; k <= n; k++) printf "%s\t%s\n", ids[k], lvl[ids[k]]
+    }'
+}
+
+_SERIAL_TIERED=""
+_SERIAL_CFG_BASE=""
+# _serial_level_join <megadir> <roadmap>: join every level that is due. 0 = go on (not a tiered run, nothing
+# due, or every due join green); 1 = stop the loop.
+_serial_level_join() {
+  [ "$_SERIAL_TIERED" != 0 ] || return 0
+  local megadir="$1" roadmap="$2" repo base table lvl o c l _p minpending=999999 ev="$1/.orchestrate"
+  repo=$(git -C "$megadir" rev-parse --show-toplevel 2>/dev/null) || { _SERIAL_TIERED=0; return 0; }
+  if [ -z "$_SERIAL_TIERED" ]; then
+    _SERIAL_TIERED=0
+    base=$(_verify_base "$repo")
+    if _verify_tiered "$repo" "$base"; then
+      _SERIAL_TIERED=1
+      _SERIAL_CFG_BASE=$(git -C "$repo" rev-parse --verify -q "$base^{commit}") || _SERIAL_CFG_BASE="$base"
+    fi
+  fi
+  [ "$_SERIAL_TIERED" = 1 ] || return 0
+  table=$(_sg_levels "$roadmap")
+  while IFS=$'\t' read -r o _p c; do
+    [ "$c" = 0 ] || continue
+    l=$(printf '%s\n' "$table" | awk -F'\t' -v i="$o" '$1 == i {print $2}')
+    [ "$l" -ge "$minpending" ] || minpending=$l
+  done < <(_subgoals "$roadmap")
+  for lvl in $(printf '%s\n' "$table" | cut -f2 | sort -nu); do
+    [ "$lvl" -lt "$minpending" ] || break
+    [ ! -f "$ev/join-level-$lvl.ok" ] || continue
+    _serial_join "$megadir" "$repo" "$_SERIAL_CFG_BASE" "$lvl" || return 1
+  done
+  return 0
+}
+
+_serial_join() {  # megadir repo cfgbase level
+  local megadir="$1" repo="$2" cfg="$3" lvl="$4" kf="$LIB_ROOT/gate/known-failures.sh" cmd cur bsha remote tmp rc=0
+  cmd=$(kit_config_get_at "$repo" "$cfg" test.join_cmd "")
+  if [ -z "$cmd" ]; then
+    _emit_event "$megadir" - blocked "level $lvl join has no [test] join_cmd at the base"
+    echo "[orchestrate] [join] [mega] verify is tiered but [test] join_cmd is not set at ${cfg:0:12}; the next level does not start." >&2
+    return 1
+  fi
+  cur=$(_verify_base "$repo")
+  bsha=$(git -C "$repo" rev-parse --verify -q "$cur^{commit}") || { echo "[orchestrate] [join] cannot resolve the base '$cur'; the next level does not start." >&2; return 1; }
+  case "$cur" in
+    refs/remotes/origin/*)
+      # A failed fetch leaves a stale ref and a green on it proves nothing: the join needs origin's tip.
+      remote=$(git -C "$repo" ls-remote origin "refs/heads/${cur#refs/remotes/origin/}" 2>/dev/null | cut -f1)
+      if [ "$remote" != "$bsha" ]; then
+        _emit_event "$megadir" - blocked "level $lvl join: base is not origin's tip"
+        echo "[orchestrate] [join] the base ${bsha:0:12} is not origin's current tip (fetch failed or origin unreachable); the next level does not start." >&2
+        return 1
+      fi ;;
+  esac
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/kit-join.XXXXXX") || return 1
+  _JOIN_TMP="$tmp"; _JOIN_REPO="$repo"; _JOIN_MEGADIR="$megadir"; _JOIN_LEVEL="$lvl"; _JOIN_REFS=()
+  local old_int old_term
+  old_int=$(trap -p INT); old_term=$(trap -p TERM)
+  trap '_wave_join_interrupted 130' INT
+  trap '_wave_join_interrupted 143' TERM
+  _serial_join_run "$megadir" "$repo" "$cfg" "$lvl" "$bsha" "$tmp" "$cmd" "$kf" || rc=$?
+  _wave_join_cleanup "$repo" "$tmp"
+  trap - INT TERM
+  [ -z "$old_int" ] || eval "$old_int"; [ -z "$old_term" ] || eval "$old_term"
+  _JOIN_LEVEL=""
+  return "$rc"
+}
+
+_serial_join_run() {  # megadir repo cfg level bsha tmp cmd kf
+  local megadir="$1" repo="$2" cfg="$3" lvl="$4" bsha="$5" tmp="$6" cmd="$7" kf="$8" rc=0 cls cnt prev
+  git -C "$repo" worktree add --detach -q "$tmp/base" "$bsha" >/dev/null 2>&1 \
+    || { echo "[orchestrate] [join] cannot create the join worktree; the next level does not start." >&2; return 1; }
+  _say "[orchestrate] [join] level $lvl complete; affected tests on the base tree (${bsha:0:12}, since ${cfg:0:12}) ..."
+  _join_run "$tmp/base" "$cmd" "$tmp/level.log" "$cfg" || rc=$?
+  cnt=$(bash "$kf" count "$tmp/level.log" "$repo" "$cfg" 2>/dev/null)
+  if [ "$rc" = 0 ]; then
+    _serial_join_green "$megadir" "$lvl" "$cnt"
+    _say "[orchestrate] [join] level $lvl green."
+    return 0
+  fi
+  # The executed count may not drop below the last green level's, so a node cannot pass by deleting tests.
+  prev=$(cat "$megadir"/.orchestrate/join-level-*.ok 2>/dev/null | grep -E '^[0-9]+$' | sort -n | tail -1)
+  cls=$(bash "$kf" classify "$tmp/level.log" "$repo" "$cfg" --exit "$rc" ${prev:+--prev-count "$prev"} 2>"$tmp/cls.err")
+  if [ "$cls" = known ]; then
+    _serial_join_green "$megadir" "$lvl" "$cnt"
+    _say "[orchestrate] [join] level $lvl fails only what the known-failures list names; green."
+    return 0
+  fi
+  _emit_event "$megadir" - blocked "level $lvl join red on the base tree (exit $rc)"
+  {
+    echo "[orchestrate] [join] RED: the affected tests fail after level $lvl (exit $rc); the next level does not start. The lead routes it."
+    sed 's/^/    /' "$tmp/cls.err"
+    bash "$kf" names "$tmp/level.log" "$repo" "$cfg" 2>/dev/null | grep -vxFf <(bash "$kf" read "$repo" "$cfg" 2>/dev/null) | sed 's/^/    new failure: /'
+  } >&2
+  return 1
+}
+
+_serial_join_green() {  # megadir level count
+  mkdir -p "$1/.orchestrate" 2>/dev/null
+  printf '%s\n' "${3:--}" > "$1/.orchestrate/join-level-$2.ok"
+}
+# -----------------------------------------------------------------------------------------------
+
 # _wave_converge <megadir> [<id>...]: sequence the merges of a landed wave. With explicit ids it merges
 # exactly those; with none, it reads the just-landed set from the global `_WAVE_LANDED` (populated by
 # `_wave_run`). Steps:
 #   1. Order the target ids by ROADMAP position (NOT argv order) , merges land in ROADMAP order.
 #   2. SAME-FILE cross-wave guard (belt-and-suspenders over dispatch-gate's PRE-admission
-#      disjointness): diff each landed branch vs the base; if two branches changed the SAME
-#      file, FLAG (event + message + nonzero) and REFUSE to merge , never silently land a clean-but-
+#      disjointness): diff each landed branch vs the base, the branch the sub-goal PRs merge into
+#      (origin's default branch, refreshed by a quiet best-effort fetch), NOT the run worktree's
+#      HEAD: that branch never advances while PRs squash-merge into main, so against it every
+#      branch would show all of main's intervening changes as its own. With no remote ref (no
+#      origin, e.g. a unit-test repo) the base falls back to the run worktree's HEAD. If two
+#      branches changed the SAME file, FLAG (event + message + nonzero) and REFUSE to merge , never silently land a clean-but-
 #      wrong merge. A file appearing from >=2 branches (union `sort | uniq -d`) is the overlap.
 #   3. Merge each in ROADMAP order, ONE AT A TIME under the flip lock, through `$WAVE_MERGE_CMD`. A
 #      sub-goal with no real PR (placeholder `#__`) is SKIPPED (merge wiring deferred), not failed.
 # bash-3.2: no assoc arrays (membership via a space-padded string match); arrays empty-guarded
 # `${arr[@]+"${arr[@]}"}` (mega-merge.sh:224). Returns 0 iff every mergeable sub-goal's hook
 # succeeded and no same-file overlap was found; nonzero on an overlap flag or a merge-hook failure.
-_wave_converge() {  # megadir [id...]
+# `--peers <id>...` (rolling admission): extra branches that join the step-2 same-file guard but are
+# NOT merged here (they already converged when they landed). Without it, unchanged.
+_wave_converge() {  # megadir [id...] [--peers id...]
   local megadir="$1"; shift 2>/dev/null || true
   local roadmap="$megadir/ROADMAP.md"
   [ -f "$roadmap" ] || { echo "[orchestrate] [converge] no ROADMAP.md in '$megadir'" >&2; return 64; }
 
   # Target set: explicit args, else the just-landed set from `_wave_run`.
-  local targets=()
-  if [ "$#" -gt 0 ]; then
-    targets=("$@")
-  else
+  local targets=() peers=() _arg _in_peers=0
+  for _arg in "$@"; do
+    if [ "$_arg" = --peers ]; then _in_peers=1
+    elif [ "$_in_peers" = 1 ]; then peers+=("$_arg")
+    else targets+=("$_arg"); fi
+  done
+  if [ "${#targets[@]}" -eq 0 ]; then
     targets=( ${_WAVE_LANDED[@]+"${_WAVE_LANDED[@]}"} )
   fi
   [ "${#targets[@]}" -gt 0 ] || { _say "[orchestrate] [converge] no landed wave sub-goals to converge (no-op)."; return 0; }
 
   local repo; repo=$(git -C "$megadir" rev-parse --show-toplevel 2>/dev/null)
   [ -n "$repo" ] || { echo "[orchestrate] [converge] '$megadir' is not inside a git repo; cannot converge." >&2; return 64; }
-  local base; base=$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null); [ -n "$base" ] || base=HEAD
+  local base; base=$(_kit_mc_base_ref "$repo" 2>/dev/null) || base=""
+  [ -n "$base" ] || base=$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null); [ -n "$base" ] || base=HEAD
 
   # 1. Order the targets by ROADMAP position. Walk `_subgoals` (ROADMAP order) and keep those in the
   #    target set; membership via a space-padded string match (bash-3.2 has no assoc arrays).
@@ -2154,6 +2692,14 @@ _wave_converge() {  # megadir [id...]
       _wave_branch_files "$repo" "$base" "$branch" | sort -u
     done | sort | uniq -d
   )
+  # Peers are compared against the targets only, never against each other: two peers may have run one
+  # after the other (a parent and its dependent) and legitimately share a file.
+  if [ "${#peers[@]}" -gt 0 ]; then
+    local tfiles pfiles
+    tfiles=$(for id in "${ordered[@]}"; do _wave_branch_files "$repo" "$base" "$(_sg_branch "$(_goalfile "$megadir" "$id")" "$id")"; done | sort -u)
+    pfiles=$(for id in "${peers[@]}"; do _wave_branch_files "$repo" "$base" "$(_sg_branch "$(_goalfile "$megadir" "$id")" "$id")"; done | sort -u)
+    overlap=$(printf '%s\n%s\n' "$overlap" "$(comm -12 <(printf '%s\n' "$tfiles") <(printf '%s\n' "$pfiles"))" | grep -v '^$' | sort -u)
+  fi
   if [ -n "$overlap" ]; then
     _emit_event "$megadir" "wave" blocked "converge: same-file cross-wave edit"
     {
@@ -2168,27 +2714,87 @@ _wave_converge() {  # megadir [id...]
   #    (the arity was `<pr> <id>` before). rid = the sub-goal's run id (its branch slug, from the goal
   #    file's `**Branch:**`); lane = the mega-goal's lane (`WAVE_MERGE_LANE`, default full , mega-goals
   #    run the full lane). Tests override `WAVE_MERGE_CMD` with a recorder, so the extra arg is inert.
+  #    [mega] verify = "tiered": the join runs first (affected tests on the merged tree), and the hook
+  #    gets each joined head as `--expect-head <sha>`. A head that moved since (hook exit 75) reruns
+  #    the join for the sub-goals not yet merged, once; a second refusal stops the wave.
   local lockdir="$megadir/.orchestrate/flip.lock"
-  local pr rc branch rid lane="${WAVE_MERGE_LANE:-full}"
-  for id in "${ordered[@]}"; do
-    pr=$(_sg_pr "$roadmap" "$id")
-    if [ -z "$pr" ]; then
-      _say "[orchestrate] [converge] $id has no real PR yet (placeholder); skipping its merge (real PR/merge wiring is deferred)."
-      continue
+  local pr rc branch rid state lane="${WAVE_MERGE_LANE:-full}"
+  local tiered=0 joins=0 todo=( "${ordered[@]}" ) mergeable pins=() extra i k moved landed
+  if ! git -C "$repo" rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1; then
+    # No readable base commit: [mega] verify cannot be read, and the default is not an answer. Only an
+    # operator file that sets it off explicitly lets the wave go on as an unjoined one.
+    if [ "$(_kit_toml_get "$(kit_config_operator)" mega verify)" != off ]; then
+      _emit_event "$megadir" wave blocked "converge: base '$base' is unreadable, so [mega] verify cannot be read; nothing merged"
+      echo "[orchestrate] [converge] the base '$base' cannot be read, so [mega] verify cannot be read; stopping, nothing merged. Fix the base ref (git fetch), or set [mega] verify = \"off\" in the operator config." >&2
+      return 1
     fi
-    branch=$(_sg_branch "$(_goalfile "$megadir" "$id")" "$id"); rid="${branch#*/}"; [ -n "$rid" ] || rid="$id"
-    _lock "$lockdir" || { echo "[orchestrate] [converge] could not acquire the flip lock to merge $id" >&2; return 1; }
-    rc=0
-    # shellcheck disable=SC2086 # WAVE_MERGE_CMD is operator config; word-splitting is intended (mirrors CLAUDE_FLAGS).
-    $WAVE_MERGE_CMD "$pr" "$rid" "$lane" || rc=$?
-    _unlock "$lockdir"
-    if [ "$rc" != 0 ]; then
-      _emit_event "$megadir" "$id" blocked "converge: merge hook failed (PR #$pr, rc $rc)"
-      echo "[orchestrate] [converge] $id merge hook failed (PR #$pr, rc $rc); stopping convergence (no self-claim)." >&2
-      return "$rc"
+  elif _verify_tiered "$repo" "$base"; then
+    tiered=1
+  fi
+  while :; do
+    pins=(); mergeable=()
+    if [ "$tiered" = 1 ]; then
+      for id in "${todo[@]}"; do [ -n "$(_sg_pr "$roadmap" "$id")" ] && mergeable+=("$id"); done
+      if [ "${#mergeable[@]}" -gt 0 ]; then
+        # A rerun joins against the base as it is now: the heads merged so far moved it.
+        [ "$joins" -gt 0 ] && base=$(_verify_base "$repo")
+        joins=$((joins + 1))
+        _wave_join "$megadir" "$repo" "$base" "${mergeable[@]}" || return 1
+        pins=( "${_JOIN_HEADS[@]}" )
+      fi
     fi
-    _emit_event "$megadir" "$id" merged "converge: PR #$pr merged (one-at-a-time under the flip lock)"
-    _say "[orchestrate] [converge] $id merged (PR #$pr)."
+    moved=0; k=0
+    for ((i = 0; i < ${#todo[@]}; i++)); do
+      id="${todo[$i]}"
+      pr=$(_sg_pr "$roadmap" "$id")
+      if [ -z "$pr" ]; then
+        _say "[orchestrate] [converge] $id has no real PR yet (placeholder); skipping its merge (real PR/merge wiring is deferred)."
+        continue
+      fi
+      extra=()
+      if [ "$tiered" = 1 ]; then extra=(--expect-head "${pins[$k]}"); k=$((k + 1)); fi
+      branch=$(_sg_branch "$(_goalfile "$megadir" "$id")" "$id"); rid="${branch#*/}"; [ -n "$rid" ] || rid="$id"
+      _lock "$lockdir" || { echo "[orchestrate] [converge] could not acquire the flip lock to merge $id" >&2; return 1; }
+      rc=0
+      # shellcheck disable=SC2086 # WAVE_MERGE_CMD is operator config; word-splitting is intended (mirrors CLAUDE_FLAGS).
+      $WAVE_MERGE_CMD "$pr" "$rid" "$lane" ${extra[@]+"${extra[@]}"} || rc=$?
+      _unlock "$lockdir"
+      if [ "$rc" = 75 ] && [ "$tiered" = 1 ]; then
+        _emit_event "$megadir" "$id" blocked "converge: PR #$pr head moved since the join"
+        if [ "$joins" -ge 2 ]; then
+          echo "[orchestrate] [converge] $id PR #$pr head moved again after the rerun; stopping convergence (no self-claim). Nothing unjoined was merged." >&2
+          return 1
+        fi
+        _say "[orchestrate] [converge] $id PR #$pr head moved since the join; rerunning the join for ${#todo[@]} sub-goal(s) from $id."
+        todo=( "${todo[@]:$i}" ); moved=1
+        break
+      fi
+      if [ "$rc" != 0 ]; then
+        _emit_event "$megadir" "$id" blocked "converge: merge hook failed (PR #$pr, rc $rc)"
+        echo "[orchestrate] [converge] $id merge hook failed (PR #$pr, rc $rc); stopping convergence (no self-claim)." >&2
+        return "$rc"
+      fi
+      # A hook that ignores --expect-head would merge whatever head it finds. Read the head back: it must
+      # still be the joined one, or the wave stops here (the hook is not trusted to have honored the pin).
+      if [ "$tiered" = 1 ]; then
+        landed=$(cd "$repo" && "${MEGA_MERGE_GH:-gh}" pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null) || landed=""
+        if [ "$landed" != "${pins[$((k - 1))]}" ]; then
+          _emit_event "$megadir" "$id" blocked "converge: PR #$pr head is ${landed:0:12}, not the joined ${pins[$((k - 1))]:0:12}; stopping"
+          echo "[orchestrate] [converge] $id PR #$pr: the head after the merge command is not the joined head; stopping convergence (no self-claim). Check what landed." >&2
+          return 1
+        fi
+      fi
+      # The hook exiting 0 is not a merge (the default hook is a dry run). Ask GitHub.
+      state=$(cd "$repo" && "${MEGA_MERGE_GH:-gh}" pr view "$pr" --json state -q .state 2>/dev/null) || state="" # merged-ok: confirms the state of the PR number this script just merged, not a branch tip
+      if [ "$state" = MERGED ]; then
+        _emit_event "$megadir" "$id" merged "converge: PR #$pr merged (one-at-a-time under the flip lock)"
+        _say "[orchestrate] [converge] $id merged (PR #$pr)."
+        continue
+      fi
+      _emit_event "$megadir" "$id" merge-dry-run "converge: PR #$pr NOT merged (hook exit 0, PR state '${state:-unreadable}'); not recorded as merged"
+      _say "[orchestrate] [converge] $id PR #$pr is not merged (state '${state:-unreadable}'): a dry run or an unconfirmed merge; NOT recorded as merged. A real merge needs a WAVE_MERGE_CMD that passes --execute to mega-merge."
+    done
+    [ "$moved" = 1 ] || break
   done
   return 0
 }
@@ -2321,7 +2927,7 @@ _dispatch_tier4_verifiers() {  # dir roadmap
   local outs=()
   local tmps=()
   for n in 1 2 3; do
-    pfile=$(mktemp); ofile=$(mktemp)
+    pfile=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX"); ofile=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")
     tmps+=("$pfile" "$ofile")
     _build_verifier_prompt "$dir" "$roadmap" "$n" > "$pfile"
     _emit_event "$dir" close verifying "dispatching verifier $n/3"
@@ -2418,6 +3024,8 @@ _orca_load() {
 
 cmd_run() {
   local dir="" dry=0 step=0 stream=0 board_arg="" forced_pick="" backend="${MEGA_BACKEND:-claude}"
+  local noclaim_log=""   # one line per no-claim retry spent this run (bash 3.2: no assoc arrays)
+  local bare_remote=0    # set per cycle: origin carries this sub-goal's box checked with no PR #
   while [ $# -gt 0 ]; do
     case "$1" in
       --backend)  backend="${2:-}"; [ $# -gt 0 ] && shift ;;   # the flag wins over MEGA_BACKEND
@@ -2451,8 +3059,8 @@ cmd_run() {
   local board_mode; board_mode=$(_resolve_board_mode "$board_arg")
   case "$board_mode" in roadmap|kanban|both) ;; *) echo "unknown --board mode: '$board_mode' (want roadmap|kanban|both)" >&2; return 64 ;; esac
 
-  # WAVE_CAP parse-time validation (Edge case 4). Default 1 (waves
-  # off). A non-numeric or <1 value is REJECTED with a clear error + nonzero exit here, NOT silently
+  # WAVE_CAP parse-time validation (Edge case 4). Default 2 (waves
+  # on; WAVE_CAP=1 forces serial). A non-numeric or <1 value is REJECTED with a clear error + nonzero exit here, NOT silently
   # coerced to 1 elsewhere, so a typo (`WAVE_CAP=0`, `WAVE_CAP=two`) fails loudly instead of quietly
   # running serial. The digit-class check rejects empty / non-numeric / negative (the sign char is a
   # non-digit); the `-lt 1` check then rejects 0.
@@ -2483,6 +3091,20 @@ cmd_run() {
     auto|cmux|kitty|wezterm|ghostty|iterm|terminal|none) ;;
     *) echo "orchestrate: PANE_VIEWER must be one of: ${PANE_VIEWER_ALLOWED// /|} (got: '$PANE_VIEWER')" >&2; return 64 ;;
   esac
+
+  # A tiered run joins at a wave barrier; a rolling wave has none, so the combination is refused up
+  # front, before any dispatch. Only a rolling run pays for the config read.
+  if [ "${WAVE_ROLLING:-0}" = 1 ]; then
+    local _vrepo _vbase
+    _vrepo=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || _vrepo=""
+    if [ -n "$_vrepo" ]; then
+      _vbase=$(_verify_base "$_vrepo")
+      if _verify_tiered "$_vrepo" "$_vbase"; then
+        echo "orchestrate: [mega] verify = \"tiered\" does not support rolling waves (WAVE_ROLLING=1); unset WAVE_ROLLING or set verify = \"off\"" >&2
+        return 64
+      fi
+    fi
+  fi
 
   # Orca backend: the ONLY place orca-backend.sh is sourced on the run path. Everything below this
   # branch is the untouched default path.
@@ -2528,10 +3150,18 @@ cmd_run() {
     return 0
   fi
 
+  _SERIAL_TIERED=""
   while :; do
+    # A tiered run joins every due DAG level before anything dispatches (tiered verification, rule 4); a no-op unless
+    # `[mega] verify = "tiered"`. A red join halts the loop, and a re-run joins the level again first.
+    if ! _serial_level_join "$dir" "$roadmap"; then
+      [ "$board_mode" != roadmap ] && _render_board "$dir" "$roadmap" "$board_mode" >/dev/null
+      echo "[orchestrate] [join] a level join failed; halting (no self-claim, the next level does not start)." >&2
+      return 1
+    fi
     # Size-dispatch: serial-vs-wave decided per cycle on the
     # ADMITTED count (post-`_wave_gate`), NOT the raw ready size (a no-deps mega-goal has ready size
-    # N, so raw size can't gate the serial path). WAVE_CAP defaults to 1 (waves OFF) => this guard is
+    # N, so raw size can't gate the serial path). WAVE_CAP defaults to 2 (waves ON); at WAVE_CAP=1 this guard is
     # FALSE => the loop falls straight through to the byte-identical serial body below, exactly as the
     # pre-wavefront loop ran (the sacred invariant). Only WAVE_CAP>=2 even consults `_wave_gate`; only
     # `admitted>=2` (dep-free, Touches-declaring, provably-disjoint sub-goals) routes to `_wave_run`.
@@ -2575,15 +3205,20 @@ cmd_run() {
         if _wave_run "$dir" "$roadmap"; then
           # Converge the landed wave: merge its sub-goals ONE AT A TIME under the flip
           # lock, in ROADMAP order, via the mockable hook. A same-file cross-wave edit or a merge-hook
-          # failure halts the loop (no self-claim). At the default WAVE_CAP=1 this block is unreachable,
-          # so the serial path stays byte-identical.
-          if ! _wave_converge "$dir" ${_WAVE_LANDED[@]+"${_WAVE_LANDED[@]}"}; then
+          # failure halts the loop (no self-claim). At WAVE_CAP=1 this block is unreachable,
+          # so the serial path stays byte-identical. Rolling admission converged each member as it
+          # landed, inside `_wave_run`, so there is nothing left to converge here.
+          if [ "${WAVE_ROLLING:-0}" != 1 ] && ! _wave_converge "$dir" ${_WAVE_LANDED[@]+"${_WAVE_LANDED[@]}"}; then
             echo "[orchestrate] [wave] convergence flagged a same-file cross-wave conflict or a merge failure; halting (no self-claim)." >&2
             return 1
           fi
           continue
         fi
-        echo "[orchestrate] [wave] a wave sub-goal did not complete (nonzero exit or unflipped box); halting (no self-claim)." >&2
+        if [ "${_WAVE_CONVERGE_FAILED:-0}" = 1 ]; then
+          echo "[orchestrate] [wave] convergence flagged a same-file cross-wave conflict or a merge failure; halting (no self-claim)." >&2
+        else
+          echo "[orchestrate] [wave] a wave sub-goal did not complete (nonzero exit or unflipped box); halting (no self-claim)." >&2
+        fi
         return 1
       fi
       # Wait-vs-complete termination guard (Edge case 1). Reached only when
@@ -2594,7 +3229,7 @@ cmd_run() {
       # a false "done"). Halt for a human instead: a clear blocked message + NONZERO exit, never a
       # false-complete, never a spin. Guarded by `unchecked>0` so the legit all-checked completion
       # still falls through to `_next`'s empty -> "done" return-0 path. Only reachable on the wave
-      # path (WAVE_CAP>=2); the serial default never enters this block, so serial stays byte-identical.
+      # path (WAVE_CAP>=2); WAVE_CAP=1 never enters this block, so serial stays byte-identical.
       local unchecked_n ready_n
       unchecked_n=$(_subgoals "$roadmap" | awk -F'\t' '$3==0 {n++} END{print n+0}')
       if [ "$unchecked_n" -gt 0 ]; then
@@ -2674,6 +3309,13 @@ cmd_run() {
       fi
     fi
 
+    if [ -n "$gate_hold" ] && ! _gate_branch_preflight "$dir" "$id"; then
+      _emit_event "$dir" "$id" blocked "rejected pre-flight: gate sub-goal has no **Branch:** header"
+      [ "$board_mode" != roadmap ] && _render_board "$dir" "$roadmap" "$board_mode" >/dev/null
+      _say "[orchestrate] STOP: $id rejected pre-flight (gate sub-goal without a **Branch:** header); see the 'orchestrate:' reason above. Fix the goal file, then re-run."
+      return 0
+    fi
+
     # Per-sub-goal model/effort routing: read the goal file's hints and pass them as
     # flags, so this sub-goal runs on its own tier instead of inheriting Opus-for-everything.
     # Absent hint -> no flag -> inherit.
@@ -2715,13 +3357,23 @@ cmd_run() {
     # borrow). Removes the backtick/${}/secret-guard bug class when the handoff body carries shell
     # metachars, and dodges ARG_MAX on a large injected handoff. `claude -p` reads the prompt from
     # stdin when no positional prompt is given.
-    local pfile; pfile=$(mktemp)
+    local pfile; pfile=$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")
     # Review-fix FIX 8: a Ctrl-C while this session is in flight otherwise leaves the prompt temp
     # file (it holds the injected HANDOFF content) sitting in ${TMPDIR:-/tmp}. The explicit `rm -f`
     # below covers the happy path; this trap covers an interrupt. Cheap to reset every cycle (only
     # EXIT trap this script sets on the serial path).
     trap 'rm -f "$pfile"' EXIT
     _build_prompt "$dir" "$id" "$gate_hold" > "$pfile"
+    local retry_n; retry_n=$(printf '%s' "$noclaim_log" | grep -cxF "$id")
+    if [ "$retry_n" -gt 0 ]; then
+      {
+        printf '\n\n---\nRETRY %s of %s (previous session of THIS sub-goal ended without flipping its ROADMAP box)\n' "$retry_n" "$NOCLAIM_RETRIES"
+        printf 'Check the branch, the worktree and any open PR for work the earlier session already did, finish what remains, and flip the box only when the Done = check passes.\n'
+        printf 'Every earlier instruction still applies.'
+        [ "$retry_n" -ge "$NOCLAIM_RETRIES" ] && printf ' This is the last automatic attempt: a session that ends unflipped again halts the loop for a human.'
+        printf '\n'
+      } >> "$pfile"
+    fi
     # Run the session via the extracted helper: it picks the correct run-path
     # (watchdog / --stream|det-handoff stream-json / plain) and returns the session exit code.
     # slog (the stream-log path, "" when no capture happened) comes back via _ROS_SLOG for the
@@ -2770,26 +3422,39 @@ cmd_run() {
       # UNCHANGED: a remote box counts only when its line also carries a real `PR #<n>`, so a bare
       # checked box never advances the loop, on either side.
       local rview rline
+      bare_remote=0
       rview=$(_roadmap_remote_view "$dir" "$roadmap")
       if [ -n "$rview" ]; then
         rline=$(_sg_line "$rview" "$id")
-        case "$rline" in
-          '- ['[xX]']'*)
-            if printf '%s' "$rline" | grep -qE 'PR #[0-9]+'; then
-              checked=1
-              _say "[orchestrate] [reconcile] $id box is checked on origin with $(printf '%s' "$rline" | grep -oE 'PR #[0-9]+' | head -1); accepting the merged-PR flip."
-              # Mirror the merged flip into the LOCAL ROADMAP when the fast-forward could not run
-              # (dirty tree). Without it `_next` re-picks this same sub-goal every cycle and the loop
-              # spins forever. This writes the ONE box line the remote already carries, through the
-              # same locked idempotent flip the loop uses -- it is a reconcile, never a claim, and it
-              # never force-pulls anything else out of the operator's working tree.
-              [ "$rview" = "$roadmap" ] || cmd_flip "$dir" "$id" >/dev/null 2>&1 || true
-            fi ;;
-        esac
+        # A box checked on origin with NO `PR #<n>` is a claim, not a completion: it is never retried
+        # either (the fast-forward above may already show it checked locally, and a retry would read
+        # that as a flip), so the loop halts for a human exactly as before.
+        box_line_is done "$rline" && ! printf '%s' "$rline" | grep -qE 'PR #[0-9]+' && bare_remote=1
+        if box_line_is done "$rline" && printf '%s' "$rline" | grep -qE 'PR #[0-9]+'; then
+          checked=1
+          _say "[orchestrate] [reconcile] $id box is checked on origin with $(printf '%s' "$rline" | grep -oE 'PR #[0-9]+' | head -1); accepting the merged-PR flip."
+          # Mirror the merged flip into the LOCAL ROADMAP when the fast-forward could not run
+          # (dirty tree). Without it `_next` re-picks this same sub-goal every cycle and the loop
+          # spins forever. This writes the ONE box line the remote already carries, through the
+          # same locked idempotent flip the loop uses -- it is a reconcile, never a claim, and it
+          # never force-pulls anything else out of the operator's working tree.
+          [ "$rview" = "$roadmap" ] || cmd_flip "$dir" "$id" >/dev/null 2>&1 || true
+        fi
         [ "$rview" = "$roadmap" ] || rm -f "$rview"
       fi
     fi
     if [ "$checked" != 1 ]; then
+      local spent; spent=$(printf '%s' "$noclaim_log" | grep -cxF "$id")
+      if [ "$spent" -lt "$NOCLAIM_RETRIES" ] && [ "$bare_remote" = 0 ]; then
+        noclaim_log="$noclaim_log$id"$'\n'
+        # The failed session's tokens are real spend; keep its transcript before the retry reuses the path.
+        _record_tokens "$dir" "$id" "$slog"
+        [ -n "$slog" ] && mv -f "$slog" "$dir/.orchestrate/${id}.noclaim$((spent + 1)).stream.jsonl" 2>/dev/null
+        _emit_event "$dir" "$id" executing "retry $((spent + 1))/$NOCLAIM_RETRIES: previous session left the box unflipped"
+        echo "[orchestrate] [guardrail] $id did not check its ROADMAP box; retrying in a fresh session ($((spent + 1))/$NOCLAIM_RETRIES). The box must still be flipped by the session (no self-claim)." >&2
+        forced_pick="$id"
+        continue
+      fi
       _emit_event "$dir" "$id" blocked "box not flipped (no self-claim)"
       [ "$board_mode" != roadmap ] && _render_board "$dir" "$roadmap" "$board_mode" >/dev/null
       echo "[orchestrate] [guardrail] $id did not check its ROADMAP box; halting (no self-claim, no advance on a dead/incomplete session)." >&2
@@ -2863,13 +3528,122 @@ cmd_pane_exec() {  # megadir id pfile route_flags donefile
   return "$rc"
 }
 
+# ---- claude-backend status ------------------------------------------------------------------
+# `status` on a dir with no Orca run (the default claude backend): a compact, READ-ONLY report in
+# place of the "no Orca run" line. No writes, no locks. Four parts: roadmap counts, the sub-goals
+# whose latest event is still executing (stream file size + age, live session state), the last 5
+# events, and whether a driver for this dir is alive. Every process probe degrades to "skip" when
+# the tool is missing (lsof, ps eww, /proc).
+
+# The session holding <stream> open, as "pid<TAB>stat", or empty. Source: `lsof -t <stream>` (the
+# session's stdout redirect or its tee holds the file open), the one signal that maps a stream to a
+# process without a pid ledger. A `claude` command wins over a tee/shell holder; else the first holder.
+_status_session() {  # stream-file
+  local pids pid cmd first="" pick=""
+  command -v lsof >/dev/null 2>&1 || return 0
+  pids=$(lsof -t "$1" 2>/dev/null || true)
+  for pid in $pids; do
+    [ -n "$first" ] || first="$pid"
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null || true)
+    case "$cmd" in *claude*) pick="$pid"; break ;; esac
+  done
+  [ -n "$pick" ] || pick="$first"
+  [ -n "$pick" ] || return 0
+  printf '%s\t%s\n' "$pick" "$(ps -o stat= -p "$pick" 2>/dev/null | tr -d ' ')"
+}
+
+# Pid of a live `orchestrate.sh run <dir>` driver for this dir (abs or as-given spelling), or empty.
+_status_driver() {  # dir
+  local abs line pid cmd
+  abs=$(cd "$1" 2>/dev/null && pwd) || abs="$1"
+  while IFS= read -r line; do
+    pid=${line%% *}; cmd=${line#* }
+    [ "$pid" = "$$" ] && continue
+    case "$cmd" in
+      *orchestrate.sh\ run\ *) ;;
+      *) continue ;;
+    esac
+    case "$cmd" in
+      *"$abs"*|*"$1"*) printf '%s' "$pid"; return 0 ;;
+    esac
+  done < <(ps -axo pid=,command= 2>/dev/null | sed -E 's/^ +//')
+  return 0
+}
+
+# WAVE_CAP / WAVE_ROLLING of a live process, from /proc or `ps eww` ("K=V K=V"); empty if unreadable.
+_status_driver_env() {  # pid
+  local blob
+  if [ -r "/proc/$1/environ" ]; then
+    blob=$(tr '\0' '\n' < "/proc/$1/environ" 2>/dev/null || true)
+  else
+    blob=$(ps eww -o command= -p "$1" 2>/dev/null | tr ' ' '\n' || true)
+  fi
+  printf '%s\n' "$blob" | grep -E '^WAVE_(CAP|ROLLING)=' | sort | tr '\n' ' ' | sed 's/ $//' || true
+}
+
+cmd_status_claude() {  # dir
+  local dir="$1" roadmap="$1/ROADMAP.md" ef total done_n open now
+  local live_rows="" id since slog size age mt sess pid stat flags
+  ef=$(_events_file "$dir"); now=$(date +%s)
+  total=$(_subgoals "$roadmap" | wc -l | tr -d ' ')
+  done_n=$(_subgoals "$roadmap" | awk -F'\t' '$3==1{n++} END{print n+0}')
+  open=$(_subgoals "$roadmap" | awk -F'\t' '$3==0{printf "%s%s", (n++?" ":""), $1}')
+  _say "claude backend status: $dir"
+  _say "roadmap: done $done_n / $total; open: ${open:-none}"
+  if [ -f "$ef" ]; then
+    # Last event per id; running = executing or stalled with nothing later (flip/shipped/blocked/merged end it).
+    live_rows=$(awk -F'\t' '$2!="" && $2!="-" {s[$2]=$3; if($3=="executing") t[$2]=$1; if(!($2 in o)) {o[$2]=++n; k[n]=$2}}
+      END{for(i=1;i<=n;i++){id=k[i]; if(s[id]=="executing"||s[id]=="stalled") printf "%s\t%s\n", id, t[id]}}' "$ef")
+  fi
+  if [ -z "$live_rows" ]; then
+    _say "running: none"
+  else
+    _say "running:"
+    while IFS=$'\t' read -r id since; do
+      [ -n "$id" ] || continue
+      slog="$dir/.orchestrate/${id}.stream.jsonl"; flags=""
+      if [ ! -f "$slog" ]; then
+        _say "  $id  since ${since:-?}  stream none"
+        continue
+      fi
+      size=$(wc -c < "$slog" | tr -d ' '); mt=$(_mtime "$slog"); [ -n "$mt" ] || mt=$now; age=$((now - mt))
+      if [ "$WATCHDOG_STALL_SECS" -gt 0 ] && [ "$age" -ge "$WATCHDOG_STALL_SECS" ]; then flags=" STALE"; fi
+      sess=$(_status_session "$slog")
+      if [ -z "$sess" ]; then
+        _say "  $id  since ${since:-?}  stream ${size}B age ${age}s$flags"
+        continue
+      fi
+      pid=${sess%%$'\t'*}; stat=${sess#*$'\t'}
+      case "$stat" in T*) flags="$flags STOPPED" ;; esac
+      _say "  $id  since ${since:-?}  stream ${size}B age ${age}s  pid $pid state ${stat:-?}$flags"
+    done < <(printf '%s\n' "$live_rows")
+  fi
+  _say "last events:"
+  if [ -s "$ef" ]; then
+    tail -n 5 "$ef" | awk -F'\t' '{printf "  %s  %s  %s  %s\n", $1, $2, $3, $4}'
+  else
+    _say "  none"
+  fi
+  pid=$(_status_driver "$dir")
+  if [ -z "$pid" ]; then
+    _say "driver: no driver"
+  else
+    flags=$(_status_driver_env "$pid")
+    _say "driver: pid $pid alive${flags:+ ($flags)}"
+  fi
+  return 0
+}
+
 main() {
   local cmd="${1:-}"; shift 2>/dev/null || true
   case "$cmd" in
     next) cmd_next "$@" ;;
     run)  cmd_run "$@" ;;
     flip) cmd_flip "$@" ;;
-    status) _orca_load && cmd_status "$@" ;;
+    status) _orca_load && {
+      # No Orca run for an existing roadmap: the claude backend's own status (Orca path untouched).
+      if [ -f "${1:-}/ROADMAP.md" ] && [ ! -f "$(_orca_dir "$1")/run" ]; then cmd_status_claude "$1"; else cmd_status "$@"; fi
+    } ;;
     orca-reset) _orca_load && { [ -f "${1:-}/ROADMAP.md" ] || { echo "usage: orchestrate.sh orca-reset <megagoal-dir>" >&2; exit 64; }; orca_reset "$1"; } ;;
     _pane-exec) cmd_pane_exec "$@" ;;
     # Subagent panes: read-only tmux tail windows over background-subagent transcripts.

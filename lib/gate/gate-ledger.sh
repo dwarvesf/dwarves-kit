@@ -10,15 +10,24 @@
 # Subcommands:
 #   required <lane>                     print the lane's required gate keys
 #   start    <rid> <chosen-lane> <classified-lane> <chosen-type> [classified-type] [repo]   record routing facts
-#   start --amend <same args>           sanctioned correction; readers take the last AMEND
-#   record   <rid> <phase> <ran|skipped> [reason]   append a gate decision (a `grill`+`skipped`
+#   start --amend <same args>           sanctioned correction; readers take the last AMEND. May raise the lane
+#                                       (tiny < normal = bug = backfill < full); lowering is refused
+#                                       unless `start --amend --lower --reason "<text>" <rid> ...`, which
+#                                       also logs a `GATE | lane-lower | override` line
+#   review-verdict <rid>                print the last verdict recorded by a review (SHIP | FIX THEN SHIP | DO NOT SHIP)
+#   record   <rid> <phase> <ran|skipped|rejected> [reason]   append a gate decision (a `grill`+`skipped`
 #                                       reason MUST start with reason=<home-turf|density-low|
-#                                       operator-wave>; every other phase/state is free text)
+#                                       operator-wave>; every other phase/state is free text).
+#                                       `rejected` is the validate-round NEEDS-REVISION verdict: a fail
+#                                       state like `skipped`, never satisfying check()
 #   action   <rid> <text>              append an action-log line
-#   debt     <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|wave|not-significant> [reason=...]
+#   actions  <rid> <prefix> [--count]  read back this run's ACTION texts that equal <prefix> or start
+#                                       with "<prefix> " (a loop resumes from its own lines); --count
+#                                       prints the number. No ledger: nothing / 0.
+#   debt     <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|log|not-significant> [reason=...]
 #                                       append an understanding-debt verdict;
 #                                       additive marker, ignored by check()/override()/descent()
-#   debt-response <rid> <engage|defer|wave> [reason]  append the HUMAN's ★-tap choice;
+#   debt-response <rid> <engage|defer|accept> [reason]  append the HUMAN's ★-tap choice;
 #                                       additive `| DEBT |` marker, same ignore rules as debt
 #   outcome  <rid> <phase> <start|end> [caught=<true|false>] [policy=<close|escalate|continue>]
 #                                       record a gate's OUTCOME as an ADDITIVE marker:
@@ -37,13 +46,23 @@
 #                                       dispose EVERY phase of the lane's plan in one call
 #                                       (`ship` may be omitted: the push records it); refuses
 #                                       and writes NOTHING on any invalid disposition
+#   record-batch <rid> <lane> [--evidence-default "<text>"] <phase>=<ran|skipped|override>:<evidence> ...
+#                                       record the named phases in one call, each with its own
+#                                       evidence: start (no ledger) or start --amend (ledger exists),
+#                                       record/override each phase, then check <lane> <rid> and exit
+#                                       with its status; refuses and writes NOTHING on an unknown
+#                                       phase, a bad state, or empty evidence
 #   inherit  <rid> full --from <parent-rid>
 #                                       write one override line per spec-level gate (think..test-plan)
 #                                       whose LAST state in the parent ledger is ran; refuses and
 #                                       writes nothing otherwise; never build/review/docs/ship/reflect
-#   check    <lane> <rid> [--kit-lanes]  exit 0 if every required gate has a ran|override entry; else 1
+#   check    <lane> <rid> [--kit-lanes]  exit 0 if every required gate's latest row is ran|override; else 1
 #                                       (--kit-lanes reads the kit root lane data only)
 #   show     <rid>                     print the run's ledger
+#   lane     <rid> [--spec <path>] [--default]
+#                                       the run's effective lane: last START-AMEND, else first START, else the
+#                                       spec Lane: header, else (--default) the classifier default;
+#                                       prints "<ledger lane>\t<source>\t<spec header or ->\t<check lane>", exit 1 when none answers
 #   plan     <lane>                    the lane's ordered phase checklist
 #   progress <rid> <lane>              plan x ledger -> "step k/n" + checklist
 #   rid                                the canonical run id for the cwd: branch slug
@@ -83,8 +102,8 @@ source "$LIB_ROOT/ledger/ledger.sh" || { echo "FATAL: lib/ledger/ledger.sh missi
 # shellcheck source=lib/spec/spec-find.sh
 # A stale install without spec-find.sh keeps the root-only lookup (mirrors hooks/ship-gate.sh).
 if ! source "$LIB_ROOT/spec/spec-find.sh" 2>/dev/null; then
-  spec_files() { ls "$1"/docs/specs/SPEC-*.md 2>/dev/null; return 0; }
-  spec_for_slug() { [ -n "$2" ] || return 0; ls "$1"/docs/specs/SPEC-*-"$2".md 2>/dev/null | head -1 || true; return 0; }
+  spec_files() { ls "$1"/docs/specs/SPEC-*.md 2>/dev/null; return 0; } # spec-active-ok: stale-install fallback, the shared lookup is missing from an old install
+  spec_for_slug() { [ -n "$2" ] || return 0; ls "$1"/docs/specs/SPEC-*-"$2".md 2>/dev/null | head -1 || true; return 0; } # spec-active-ok: stale-install fallback, the shared lookup is missing from an old install
 fi
 # The ledger-verdict cache keys (_lane_fp, _file_id), shared with lane-telemetry's cache.
 # shellcheck source=lib/gate/ledger-key.sh
@@ -171,17 +190,64 @@ required() {
   return 0
 }
 
+# The lane a run currently owes, from the ledger alone: lane_effective (lane-data.sh) with no spec, so the
+# last START-AMEND, else the first START. Prints nothing when the ledger holds no usable START line.
+_effective_lane() {
+  local f; f="$(ledger_file "$1")" || return 0
+  { lane_effective "$f" 2>/dev/null || true; } | cut -f1
+}
+
+# lane <rid> [--spec <path>] [--default]: print "<ledger lane>\t<source>\t<spec header or ->\t<check lane>" for the run (see
+# lane_effective); exit 1 with no output when no source answers. ship-gate reads the lane through this verb.
+lane_of_run() {
+  local rid="${1:-}" spec="" opt=""
+  [ -n "$rid" ] || { echo "usage: lane <rid> [--spec <path>] [--default]" >&2; return 64; }
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --spec)    [ $# -ge 2 ] || { echo "lane: --spec needs a path" >&2; return 64; }; spec="$2"; shift 2 ;;
+      --default) opt="--default"; shift ;;
+      *) echo "usage: lane <rid> [--spec <path>] [--default]" >&2; return 64 ;;
+    esac
+  done
+  lane_effective ${opt:+"$opt"} "$(ledger_file "$rid")" "$spec"
+}
+
+# Strictness rank of a lane, for the amend guard (the table is lane_rank_of in lane-data.sh): tiny 1, normal 2,
+# full 3. The special lanes bug and backfill sit at normal's rank, so moving between them stays free (their old rule) while a drop from
+# full to either still needs --lower. A lane outside this set has no rank; an amend to one is refused,
+# and an amend FROM one (a hand-written first START) is not compared.
+_lane_rank() {
+  lane_rank_of "$1" || true
+}
+
 # START records the run's routing facts for lane telemetry: the lane the
 # operator chose, the classifier's suggestion, the work type, and the repo. One line per
 # run, written at assign/start time; lib/telemetry/lane-telemetry.sh aggregates these read-side.
 start() {
   # --amend: a sanctioned correction. Writes START-AMEND; every
   # reader takes the LAST START-AMEND, else the FIRST plain START. Append-only stands.
-  local marker=START uprefix=start
-  if [ "${1:-}" = "--amend" ]; then marker=START-AMEND; uprefix="start --amend"; shift; fi
+  # An amend may raise the lane freely; lowering it needs `--lower --reason "<text>"` (see _lane_rank).
+  local marker=START uprefix=start lower=0 reason=""
+  if [ "${1:-}" = "--amend" ]; then
+    marker=START-AMEND; uprefix="start --amend"; shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --lower)  lower=1; shift ;;
+        --reason) [ $# -ge 2 ] || { echo "start --amend: --reason needs a value" >&2; return 64; }
+                  reason="$(oneline "$2")"; shift 2 ;;
+        *) break ;;
+      esac
+    done
+  elif [ "${1:-}" = "--lower" ] || [ "${1:-}" = "--reason" ]; then
+    echo "start: --lower and --reason belong to 'start --amend'" >&2; return 64
+  fi
   local rid="${1:-}" lane="${2:-}" classified="${3:-}" type="${4:-}" ctype="${5:-}" repo="${6:-}"
   if [ -z "$rid" ] || [ -z "$lane" ] || [ -z "$classified" ] || [ -z "$type" ]; then
     echo "usage: $uprefix <rid> <chosen-lane> <classified-lane> <chosen-type> [classified-type] [repo]" >&2; return 64
+  fi
+  if [ "$lower" = 1 ] && [ -z "${reason//[[:space:]]/}" ]; then
+    echo "start --amend --lower needs --reason \"<text>\"" >&2; return 64
   fi
   [ -n "$repo" ] || repo="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
   # the KV blob is space-split read-side; a space in any value corrupts the parse
@@ -190,7 +256,34 @@ start() {
   ctype="$(printf '%s' "$ctype" | tr ' ' '-')"
   lane="$(printf '%s' "$lane" | tr ' ' '-')"
   classified="$(printf '%s' "$classified" | tr ' ' '-')"
+  # An unknown lane is refused on a plain START too: readers resolve the lane against the declared lanes
+  # (lane_effective), so a stray name (fix, light, standard) would only read as absent. A lanes.d overlay lane
+  # (a vertical kit's `study`) is declared, so a plain START may use it. The amend arm takes the five kit lanes
+  # only: ship-gate reads the lane back with [a-z-]+, so a look-alike name (tiny2, tiny_x) would read as
+  # tiny and dodge the lowering guard below. Old ledgers stay readable, none is rewritten.
+  if [ "$marker" = START-AMEND ]; then
+    lane_known "$lane" || { echo "$uprefix: '$lane' is not a lane (known: $LANE_NAMES)." >&2; return 64; }
+  elif ! lane_declared "$lane"; then
+    echo "$uprefix: '$lane' is not a lane (known: $(lane_declared_names))." >&2
+    return 64
+  fi
   mkdir -p "$RUNS_DIR"
+  # Lowering guard: ship-gate reads the LAST START-AMEND, so an unguarded amend could re-lane a run
+  # to a lighter lane and shed its gates. The refusal writes nothing; an accepted lowering leaves an
+  # override-style line that lane-telemetry counts.
+  if [ "$marker" = START-AMEND ]; then
+    local prev prank nrank
+    prev="$(_effective_lane "$rid")"
+    prank="$(_lane_rank "$prev")"; nrank="$(_lane_rank "$lane")"
+    if [ -n "$prank" ] && [ -n "$nrank" ] && [ "$nrank" -lt "$prank" ]; then
+      if [ "$lower" != 1 ]; then
+        echo "start --amend: refused. '$rid' is lane $prev; $lane is lighter (order: tiny < normal = bug = backfill < full)." >&2
+        echo "To lower the lane on purpose: start --amend --lower --reason \"<why>\" $rid $lane ... (flags before the rid; record-batch has none, so run start --amend --lower first). Recorded as a lane-lower override for audit." >&2
+        return 65
+      fi
+      append_run_line "$rid" "$(printf '%s | GATE | lane-lower | override | %s -> %s: %s | via=lane-lower' "$(now)" "$prev" "$lane" "$reason")"
+    fi
+  fi
   local line
   line="$(printf '%s | %s | lane=%s classified=%s type=%s' "$(now)" "$marker" "$lane" "$classified" "$type")"
   [ -n "$ctype" ] && line="$line ctype=$ctype"
@@ -205,8 +298,8 @@ start() {
 }
 
 record() {
-  local rid="${1:-}" raw="${2:-}" state="${3:-}"; shift 3 2>/dev/null || { echo "usage: record <rid> <phase> <ran|skipped> [reason]" >&2; return 64; }
-  case "$state" in ran|skipped) ;; *) echo "state must be ran|skipped" >&2; return 64;; esac
+  local rid="${1:-}" raw="${2:-}" state="${3:-}"; shift 3 2>/dev/null || { echo "usage: record <rid> <phase> <ran|skipped|rejected> [reason]" >&2; return 64; }
+  case "$state" in ran|skipped|rejected) ;; *) echo "state must be ran|skipped|rejected" >&2; return 64;; esac
   local phase; phase="$(normalize_phase "$raw")"
   local reason; reason="$(oneline "$@")"
   # Grill unknown-density conditioning: a grill SKIP must carry a reason= token from
@@ -240,6 +333,24 @@ action() {
   local rid="${1:-}"; shift 2>/dev/null || { echo "usage: action <rid> <text>" >&2; return 64; }
   mkdir -p "$RUNS_DIR"
   append_run_line "$rid" "$(printf '%s | ACTION | %s' "$(now)" "$(oneline "$@")")"
+}
+
+# actions <rid> <prefix> [--count]: the read side of `action`. Matches the ACTION text on a
+# whole-word prefix, so `sha=abc` never matches `sha=abc123`.
+actions() {
+  local rid="${1:-}" prefix="${2:-}" count="${3:-}"
+  { [ -n "$rid" ] && [ -n "$prefix" ] && { [ -z "$count" ] || [ "$count" = "--count" ]; }; } \
+    || { echo "usage: actions <rid> <prefix> [--count]" >&2; return 64; }
+  local f; f="$(ledger_file "$rid")" || return 64
+  local out=""
+  [ -f "$f" ] && out="$(awk -F' [|] ' -v p="$prefix" '
+    $2=="ACTION" { t=$3; for (i=4; i<=NF; i++) t=t " | " $i
+                   if (t==p || index(t, p " ")==1) print t }' "$f")"
+  if [ "$count" = "--count" ]; then
+    if [ -n "$out" ]; then printf '%s\n' "$out" | wc -l | tr -d ' '; else echo 0; fi
+  elif [ -n "$out" ]; then
+    printf '%s\n' "$out"
+  fi
 }
 
 # tokens: record a run's token usage as an ADDITIVE marker. Emits a `| TOKENS |` line
@@ -281,18 +392,21 @@ tokens() {
 # override()/descent()/_rows() all ignore (they key on $2=="GATE"|START|ACTION), so a debt
 # line can never fake a gate or be mistaken for one. Written by `lib/classify/significance-classify.sh
 # record` (the worker side: "the worker session writes the significance/
-# worthiness marker"); the human-facing ★-tap nudge (engage/defer/wave) is a LATER, SEPARATE
+# worthiness marker"); the human-facing ★-tap nudge (engage/defer/accept) is a LATER, SEPARATE
 # `| DEBT |` line appended by the conductor-side nudge -- this command only ever
 # writes the classifier's verdict, never a human response.
 #
-# response=<engage|defer|wave> (understanding-gate): an OPTIONAL additive key,
+# response=<engage|defer|accept> (understanding-gate): an OPTIONAL additive key,
 # the three-way human disposition the Refinement point 3 names. First written by
 # `lib/reflect/weekend-batch.sh mark-paid` (response=engage, closing the loop so a paid item is never
 # re-collected); the future ★-tap nudge is a second, later caller of the SAME field --
 # there is exactly one place a human response is recorded, never two.
-# Usage: debt <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|wave|not-significant> [response=<engage|defer|wave>] [reason=...]
+# Legacy words: verdict `wave` is the old name of `log`, response `wave` the old name of `accept`.
+# Both are still ACCEPTED here and written as the new word; rows already stored are never rewritten
+# (readers accept both words).
+# Usage: debt <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|log|not-significant> [response=<engage|defer|accept>] [reason=...]
 debt() {
-  local rid="${1:-}"; shift 2>/dev/null || { echo "usage: debt <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|wave|not-significant> [response=<engage|defer|wave>] [reason=...]" >&2; return 64; }
+  local rid="${1:-}"; shift 2>/dev/null || { echo "usage: debt <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|log|not-significant> [response=<engage|defer|accept>] [reason=...]" >&2; return 64; }
   [ -n "$rid" ] || { echo "debt requires a rid" >&2; return 64; }
   local sig="" wor="" verdict="" response="" reason="" kv k v
   for kv in "$@"; do
@@ -313,9 +427,11 @@ debt() {
   done
   case "$sig" in low|high) ;; *) echo "debt: significance must be low|high (got '$sig')" >&2; return 64;; esac
   case "$wor" in low|high) ;; *) echo "debt: worthiness must be low|high (got '$wor')" >&2; return 64;; esac
-  case "$verdict" in tap|wave|not-significant) ;; *) echo "debt: verdict must be tap|wave|not-significant (got '$verdict')" >&2; return 64;; esac
+  if [ "$verdict" = wave ]; then verdict=log; fi
+  case "$verdict" in tap|log|not-significant) ;; *) echo "debt: verdict must be tap|log|not-significant (got '$verdict')" >&2; return 64;; esac
   if [ -n "$response" ]; then
-    case "$response" in engage|defer|wave) ;; *) echo "debt: response must be engage|defer|wave (got '$response')" >&2; return 64;; esac
+    if [ "$response" = wave ]; then response=accept; fi
+    case "$response" in engage|defer|accept) ;; *) echo "debt: response must be engage|defer|accept (got '$response')" >&2; return 64;; esac
   fi
   mkdir -p "$RUNS_DIR"
   local line; line="$(printf 'significance=%s worthiness=%s verdict=%s' "$sig" "$wor" "$verdict")"
@@ -327,8 +443,8 @@ debt() {
 # debt-response: record the HUMAN's ★-tap choice as the SEPARATE `| DEBT |` line the debt() header
 # anticipates. Where debt() writes the CLASSIFIER's verdict (worker side), this
 # writes the conductor-side human response to a `tap`: engage (pull the quiz) / defer (weekend batch)
-# / wave (accept the debt knowingly). All three are logged , the only real failure is UNTRACKED
-# debt, so waving is a first-class RECORDED choice, never a hard block. Same additive shape: check()/
+# / accept (take the debt knowingly). All three are logged , the only real failure is UNTRACKED
+# debt, so accepting is a first-class RECORDED choice, never a hard block. Same additive shape: check()/
 # override()/descent()/_rows() ignore `| DEBT |`, so a response line can never fake or mask a gate.
 #
 # FORWARD-CARRY (TIER-4 close finding): the classifier (`debt()`) writes a FAT line
@@ -344,11 +460,13 @@ debt() {
 # verdict=) and, if found, re-emit its sig/wor/verdict alongside response= -- making the response
 # line self-describing without inventing data. If no fat line exists (a non-gate ship, or a rid
 # from before that wiring), write the thin line as before; blank stays blank.
-# Usage: debt-response <rid> <engage|defer|wave> [reason]
+# `wave` is the legacy name of `accept`: still accepted, written as `accept`.
+# Usage: debt-response <rid> <engage|defer|accept> [reason]
 debt_response() {
-  local rid="${1:-}" response="${2:-}"; shift 2 2>/dev/null || { echo "usage: debt-response <rid> <engage|defer|wave> [reason]" >&2; return 64; }
+  local rid="${1:-}" response="${2:-}"; shift 2 2>/dev/null || { echo "usage: debt-response <rid> <engage|defer|accept> [reason]" >&2; return 64; }
   [ -n "$rid" ] || { echo "debt-response requires a rid" >&2; return 64; }
-  case "$response" in engage|defer|wave) ;; *) echo "debt-response: response must be engage|defer|wave (got '$response')" >&2; return 64;; esac
+  if [ "$response" = wave ]; then response=accept; fi
+  case "$response" in engage|defer|accept) ;; *) echo "debt-response: response must be engage|defer|accept (got '$response')" >&2; return 64;; esac
   # Security LOW (TIER-4 close), same guard as debt(): neuter a "=" in reason so it can never
   # smuggle a control token past a naive downstream KV-parse.
   local reason; reason="$(oneline "$@" | tr '=' ':')"
@@ -361,6 +479,7 @@ debt_response() {
       sig="$(printf '%s' "$last_fat" | grep -oE 'significance=[^ ]+' | head -n1 | cut -d= -f2-)" || true
       wor="$(printf '%s' "$last_fat" | grep -oE 'worthiness=[^ ]+' | head -n1 | cut -d= -f2-)" || true
       verdict="$(printf '%s' "$last_fat" | grep -oE 'verdict=[^ ]+' | head -n1 | cut -d= -f2-)" || true
+      if [ "$verdict" = wave ]; then verdict=log; fi
     fi
   fi
   local line
@@ -413,7 +532,8 @@ outcome() {
   case "$policy" in ""|close|escalate|continue) ;; *) echo "outcome: policy must be close|escalate|continue (got '$policy')" >&2; return 64;; esac
   local start_epoch="" dur=0
   if [ -f "$f" ]; then
-    start_epoch="$(awk -F' [|] ' -v p="$phase" '
+    start_epoch="$(KIT_AWK_P="$phase" awk -F' [|] ' '
+      BEGIN { p = ENVIRON["KIT_AWK_P"] }   # ENVIRON, not -v: -v expands backslash escapes
       $2=="OUTCOME" && $3==p && $4=="start" {
         n=split($5,a," "); for(i=1;i<=n;i++){split(a[i],kv2,"="); if(kv2[1]=="at") v=kv2[2]}
       } END{print v}' "$f")"
@@ -440,7 +560,8 @@ outcome_read() {
   [ -f "$f" ] || { echo "(no ledger for '$rid')" >&2; return 1; }
   local filter=""
   [ -n "$want" ] && filter="$(normalize_phase "$want")"
-  awk -F' [|] ' -v want="$filter" '
+  KIT_AWK_WANT="$filter" awk -F' [|] ' '
+    BEGIN { want = ENVIRON["KIT_AWK_WANT"] }   # ENVIRON, not -v: -v expands backslash escapes
     $2=="OUTCOME" && $4=="start" { started[$3]=1; if(!($3 in ord)) ord[$3]=++seq }
     $2=="OUTCOME" && $4=="end" {
       n=split($5,a," "); c=""; d=""; p2=""
@@ -459,18 +580,34 @@ outcome_read() {
     }' "$f" | sort -n | cut -f2-
 }
 
-override() {
+# Every override row ends in a ` | via=<source>` field naming its writer, so a reader can tell a
+# lone hand override from a bulk writer's: hand (the override verb), plan (plan-record), batch
+# (record-batch), inherit (inherit), lane-lower (start --amend --lower). The reason stays field 5,
+# the tag is field 6, and a reader that joins fields 5..NF strips a trailing ` | via=<token>`.
+# A row written before the tag existed has no field and reads as hand.
+override() { _override_via hand "$@"; }
+
+# Usage: _override_via <source> <rid> <phase> <reason...>
+_override_via() {
+  local via="$1"; shift
   local rid="${1:-}" raw="${2:-}"; shift 2 2>/dev/null || { echo "usage: override <rid> <phase> <reason>" >&2; return 64; }
-  local reason; reason="$(oneline "$@")"; [ -n "$reason" ] || { echo "override requires a reason" >&2; return 64; }
+  local reason; reason="$(oneline "$@")"
+  # A typed trailing tag would read as the writer's own: drop it, the verb stamps the real one.
+  reason="$(printf '%s' "$reason" | sed -E 's/ [|] via=[a-z-]+$//')"
+  [ -n "$reason" ] || { echo "override requires a reason" >&2; return 64; }
   local phase; phase="$(normalize_phase "$raw")"
   local f; f="$(ledger_file "$rid")"
   # Blanket-override guard: a reason already used to override a DIFFERENT phase
   # in this run is one pasted across all gates, which defeats the per-gate audit trail --
   # reject it (exit 65). Re-applying the same reason to the SAME phase (idempotent re-run)
   # is fine. Split on ' | ' so fields line up with the write format below.
-  if [ -f "$f" ] && awk -F' [|] ' -v p="$phase" -v r="$reason" '
+  # The phase and reason travel in ENVIRON, not awk -v: -v expands backslash escapes, so a
+  # reason like C:\temp\new never equalled its literal ledger text and the guard let it through.
+  if [ -f "$f" ] && KIT_AWK_P="$phase" KIT_AWK_R="$reason" awk -F' [|] ' '
+        BEGIN { p = ENVIRON["KIT_AWK_P"]; r = ENVIRON["KIT_AWK_R"] }
         $2=="GATE" && $4=="override" && $3!=p {
           rr=$5; for (i=6; i<=NF; i++) rr=rr " | " $i   # reason may contain " | "
+          sub(/ [|] via=[a-z-]+$/, "", rr)              # the writer tag is not part of the reason
           if (rr==r) found=1
         }
         END { exit !found }' "$f"; then
@@ -478,7 +615,27 @@ override() {
     return 65
   fi
   mkdir -p "$RUNS_DIR"
-  append_run_line "$rid" "$(printf '%s | GATE | %s | override | %s' "$(now)" "$phase" "$reason")"
+  append_run_line "$rid" "$(printf '%s | GATE | %s | override | %s | via=%s' "$(now)" "$phase" "$reason" "$via")"
+}
+
+# review-verdict <rid>: the LAST verdict the review commands recorded for this run, one of SHIP,
+# FIX THEN SHIP, DO NOT SHIP; nothing when none was recorded. /kit:review, /kit:review-team and
+# /kit:battery write `record <rid> review ran "<verdict> findings=..."` (battery normalizes to the
+# review gate), so the verdict is the first words of a `GATE | review | ran` reason. A reason that
+# starts with anything else (a bare "ok", a note) is skipped and never clears an earlier verdict.
+# ship-gate cross-checks this against the spec's own `## Review` verdict line.
+review_verdict() {
+  local f; f="$(ledger_file "${1:-}")" || return 0
+  [ -f "$f" ] || return 0
+  awk -F' [|] ' '
+    $2=="GATE" && $3=="review" && $4=="ran" {
+      r=$5; for (i=6; i<=NF; i++) r=r " | " $i
+      r=toupper(r); sub(/^[ \t*_`]+/, "", r)
+      if (r ~ /^DO[ -]NOT[ -]SHIP([ :;,.]|$)/) v="DO NOT SHIP"
+      else if (r ~ /^FIX[ -]THEN[ -]SHIP([ :;,.]|$)/) v="FIX THEN SHIP"
+      else if (r ~ /^SHIP([ :;,.]|$)/) v="SHIP"
+    }
+    END { if (v != "") print v }' "$f"
 }
 
 show() { local f; f="$(ledger_file "${1:-}")"; if [ -f "$f" ]; then cat "$f"; else echo "(no ledger for '${1:-}')" >&2; return 1; fi; }
@@ -522,7 +679,8 @@ _check_cache_put() {  # <prefix> <fp> <ctime> <result>
   return 0
 }
 
-# exit 0 if every required (measure-twice) gate has a ran|override entry; else 1 + list gaps.
+# exit 0 if every required (measure-twice) gate's LATEST GATE row is ran|override; else 1 + list gaps.
+# A later skipped or rejected row undoes an earlier ran (a NEEDS-REVISION after an approval).
 check() {
   local kl=""; if [ "${3:-}" = "--kit-lanes" ]; then kl=1; fi
   local lane="${1:-}" rid="${2:-}"; [ -n "$lane" ] && [ -n "$rid" ] || { echo "usage: check <lane> <rid> [--kit-lanes]" >&2; return 64; }
@@ -568,7 +726,7 @@ check() {
   local missing=0 phase missing_phases=""
   while IFS= read -r phase; do
     [ -n "$phase" ] || continue
-    if [ ! -f "$f" ] || ! awk -F' [|] ' -v p="$phase" '$2=="GATE" && $3==p && ($4=="ran"||$4=="override"){f=1} END{exit !f}' "$f"; then
+    if [ ! -f "$f" ] || ! awk -F' [|] ' -v p="$phase" '$2=="GATE" && $3==p {s=$4} END{exit !(s=="ran"||s=="override")}' "$f"; then
       echo "MISSING-GATE: $phase (required for lane '$lane'; no ran/override entry in the ledger)" >&2
       missing=1; missing_phases="$missing_phases${missing_phases:+,}$phase"
     fi
@@ -622,11 +780,52 @@ _plan_record_apply() {
   local i=0
   while [ "$i" -lt "$_pr_n" ]; do
     case "${_pr_kind[$i]}" in
-      override) override "$_pr_rid" "${_pr_phase[$i]}" "${_pr_reason[$i]}" || return $? ;;
+      override) _override_via "${_pr_via:-plan}" "$_pr_rid" "${_pr_phase[$i]}" "${_pr_reason[$i]}" || return $? ;;
       *)        record "$_pr_rid" "${_pr_phase[$i]}" "${_pr_kind[$i]}" "${_pr_reason[$i]}" || return $? ;;
     esac
     i=$((i+1))
   done
+}
+
+# Dry-run the parsed disposition set (the _pr_* globals) against a scratch copy of this rid's
+# ledger, then check the real ledger did not move. Returns 0 only for a clean, undrifted replay;
+# any refusal writes nothing to the real ledger. Shared by plan-record and record-batch.
+# Usage: _pr_dry_run <rid> <verb-name-for-messages>
+_pr_dry_run() {
+  local rid="$1" who="$2"
+  local scratch; scratch="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || { echo "$who: cannot create a scratch dir for the dry run" >&2; return 1; }
+  # The scratch dir holds a copy of the real ledger; an interrupt must not strand it in
+  # TMPDIR. The trap runs at script exit, after this function's locals are gone, so it
+  # reads a script-scope name (a local here made every refusal exit 1 under set -u).
+  _pr_scratch="$scratch"
+  trap 'rm -rf "${_pr_scratch:-}"' EXIT
+  local real stem rc=0
+  real="$(ledger_file "$rid")" || return 1
+  stem="$(basename "$real")"
+  mkdir -p "$scratch/runs"
+  # Two copies: the dry run appends to the one under runs/, the other stays pristine for the
+  # drift check below.
+  if [ -f "$real" ]; then cp "$real" "$scratch/runs/$stem"; cp "$real" "$scratch/orig"; fi
+  # Both roots move together: ledger_append resolves KIT_LEDGER_DIR per call, while
+  # override()'s duplicate-reason guard reads RUNS_DIR through ledger_file().
+  # The subshell inherits the EXIT trap; it must not delete the scratch the parent still compares.
+  ( trap - EXIT; RUNS_DIR="$scratch/runs"; KIT_LEDGER_DIR="$scratch"; _plan_record_apply ) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "$who: refused; nothing was written to the ledger for '$rid'" >&2
+    return "$rc"
+  fi
+
+  # The dry run validated against a snapshot. A writer that appended to the real
+  # ledger since then (another session's override on the same rid) could make the real
+  # pass fail mid-loop and leave a partial ledger, so refuse when the file moved.
+  if [ -f "$real" ] && ! cmp -s "$real" "$scratch/orig"; then
+    echo "$who: the ledger for '$rid' changed during the dry run; nothing was written, re-run" >&2
+    return 75
+  fi
+  rm -rf "$scratch"; _pr_scratch=""; trap - EXIT
+
+
+  return 0
 }
 
 # plan-record: dispose EVERY phase of a lane's plan in one call. A run that
@@ -666,7 +865,7 @@ plan_record() {
     [ -n "$ph" ] && plan_phases="$plan_phases$ph "
   done <<< "$plan_out"
 
-  _pr_rid="$rid"; _pr_n=0; _pr_kind=(); _pr_phase=(); _pr_reason=()
+  _pr_rid="$rid"; _pr_via=plan; _pr_n=0; _pr_kind=(); _pr_phase=(); _pr_reason=()
   local seen=" " kind arg raw reason
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -710,36 +909,7 @@ plan_record() {
   fi
   [ "$_pr_n" -gt 0 ] || { echo "plan-record: no dispositions given" >&2; return 64; }
 
-  local scratch; scratch="$(mktemp -d)" || { echo "plan-record: cannot create a scratch dir for the dry run" >&2; return 1; }
-  # The scratch dir holds a copy of the real ledger; an interrupt must not strand it in
-  # TMPDIR. The trap runs at script exit, after this function's locals are gone, so it
-  # reads a script-scope name (a local here made every refusal exit 1 under set -u).
-  _pr_scratch="$scratch"
-  trap 'rm -rf "${_pr_scratch:-}"' EXIT
-  local real stem rc=0
-  real="$(ledger_file "$rid")" || return 1
-  stem="$(basename "$real")"
-  mkdir -p "$scratch/runs"
-  # Two copies: the dry run appends to the one under runs/, the other stays pristine for the
-  # drift check below.
-  if [ -f "$real" ]; then cp "$real" "$scratch/runs/$stem"; cp "$real" "$scratch/orig"; fi
-  # Both roots move together: ledger_append resolves KIT_LEDGER_DIR per call, while
-  # override()'s duplicate-reason guard reads RUNS_DIR through ledger_file().
-  # The subshell inherits the EXIT trap; it must not delete the scratch the parent still compares.
-  ( trap - EXIT; RUNS_DIR="$scratch/runs"; KIT_LEDGER_DIR="$scratch"; _plan_record_apply ) || rc=$?
-  if [ "$rc" -ne 0 ]; then
-    echo "plan-record: refused; nothing was written to the ledger for '$rid'" >&2
-    return "$rc"
-  fi
-
-  # The dry run validated against a snapshot. A writer that appended to the real
-  # ledger since then (another session's override on the same rid) could make the real
-  # pass fail mid-loop and leave a partial ledger, so refuse when the file moved.
-  if [ -f "$real" ] && ! cmp -s "$real" "$scratch/orig"; then
-    echo "plan-record: the ledger for '$rid' changed during the dry run; nothing was written, re-run" >&2
-    return 75
-  fi
-  rm -rf "$scratch"; _pr_scratch=""; trap - EXIT
+  _pr_dry_run "$rid" plan-record || return $?
 
   _plan_record_apply || {
     echo "plan-record: the dry run passed but a write failed for '$rid'; inspect with: gate-ledger.sh show $rid" >&2
@@ -759,6 +929,102 @@ plan_record() {
     printf 'check: gaps remain for lane %s (listed above)\n' "$lane"
   fi
   return 0
+}
+
+# record-batch: record several phases of a lane in one call, each with its own evidence. A full-lane
+# build whose design phases ran elsewhere (another repo, another host, an approved design PR)
+# otherwise needs one record/override call per gate. Unlike plan-record, the caller names only
+# the phases that need a line; the closing check() shows what is still open.
+#
+# Writes go through start()/record()/override(), so the ledger format, the grill-skip reason enum
+# and the distinct-override-reason guard apply unchanged. The whole set is replayed against a
+# scratch ledger first (_pr_dry_run), so a refusal writes nothing, START line included. With no
+# ledger yet the run is opened with `start`; with one it is corrected with `start --amend`,
+# carrying over the classified lane, type and repo of the last START line.
+#
+# `--evidence-default` fills any item with no evidence of its own. An `override` item still needs
+# a distinct reason per phase, so a shared default on two overrides is refused (exit 65).
+# The exit code is check()'s: 0 when every required gate of the lane has a ran|override entry.
+# Usage: record-batch <rid> <lane> [--evidence-default "<text>"] <phase>=<ran|skipped|override>[:<evidence>] ...
+record_batch() {
+  local usage="usage: record-batch <rid> <lane> [--evidence-default \"<text>\"] <phase>=<ran|skipped|override>:<evidence> ..."
+  local rid="${1:-}" lane="${2:-}"
+  if [ -z "$rid" ] || [ -z "$lane" ]; then echo "$usage" >&2; return 64; fi
+  shift 2
+  local plan_out; plan_out="$(plan "$lane")" || return 1
+  local plan_phases=" " pline ph
+  while IFS= read -r pline; do
+    ph="$(printf '%s' "$pline" | awk '{print $2}')"
+    [ -n "$ph" ] && plan_phases="$plan_phases$ph "
+  done <<< "$plan_out"
+
+  local default_ev="" item rest state ev
+  local items=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --evidence-default)
+        [ $# -ge 2 ] || { echo "record-batch: --evidence-default needs a text argument" >&2; return 64; }
+        default_ev="$(oneline "$2")"; shift 2 ;;
+      *) items+=("$1"); shift ;;
+    esac
+  done
+  [ "${#items[@]}" -gt 0 ] || { echo "record-batch: no <phase>=<state>:<evidence> items given" >&2; echo "$usage" >&2; return 64; }
+
+  _pr_rid="$rid"; _pr_via=batch; _pr_n=0; _pr_kind=(); _pr_phase=(); _pr_reason=()
+  local seen=" "
+  for item in "${items[@]}"; do
+    case "$item" in
+      *=*) ;;
+      *) echo "record-batch: '$item' is not <phase>=<state>[:<evidence>]" >&2; return 64 ;;
+    esac
+    ph="$(normalize_phase "${item%%=*}")"
+    rest="${item#*=}"
+    state="${rest%%:*}"
+    if [ "$state" = "$rest" ]; then ev=""; else ev="${rest#*:}"; fi
+    ev="$(oneline "$ev" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+    [ -n "$ph" ] || { echo "record-batch: '$item' has no phase name" >&2; return 64; }
+    case "$plan_phases" in
+      *" $ph "*) ;;
+      *) echo "record-batch: '$ph' is not a phase of lane '$lane' (plan:$plan_phases)" >&2; return 64 ;;
+    esac
+    case "$state" in
+      ran|skipped|override) ;;
+      *) echo "record-batch: '$ph' state '$state' must be ran|skipped|override" >&2; return 64 ;;
+    esac
+    case "$seen" in
+      *" $ph "*) echo "record-batch: phase '$ph' given twice" >&2; return 64 ;;
+    esac
+    [ -n "$ev" ] || ev="$default_ev"
+    [ -n "$ev" ] || { echo "record-batch: '$ph' has no evidence (give $ph=$state:<evidence> or --evidence-default)" >&2; return 64; }
+    seen="$seen$ph "
+    _pr_kind[$_pr_n]="$state"; _pr_phase[$_pr_n]="$ph"; _pr_reason[$_pr_n]="$ev"
+    _pr_n=$((_pr_n+1))
+  done
+
+  _pr_dry_run "$rid" record-batch || return $?
+
+  # Open or correct the run. A ledger with no START line is amended from the lane alone.
+  local f last blob classified type ctype repo
+  f="$(ledger_file "$rid")" || return 1
+  if [ -f "$f" ]; then
+    last="$(awk -F' [|] ' '$2=="START"||$2=="START-AMEND"{l=$3} END{print l}' "$f")"
+    _rb_kv() { printf '%s\n' "$last" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+    classified="$(_rb_kv classified)"; type="$(_rb_kv type)"; ctype="$(_rb_kv ctype)"; repo="$(_rb_kv repo)"
+    start --amend "$rid" "$lane" "${classified:-$lane}" "${type:-spec-feature}" "$ctype" "$repo" || return $?
+  else
+    start "$rid" "$lane" "$lane" spec-feature || return $?
+  fi
+  _plan_record_apply || {
+    echo "record-batch: the dry run passed but a write failed for '$rid'; inspect with: gate-ledger.sh show $rid" >&2
+    return 1
+  }
+
+  local i=0
+  while [ "$i" -lt "$_pr_n" ]; do
+    printf '%-18s %s\n' "${_pr_phase[$i]}" "${_pr_kind[$i]}"
+    i=$((i+1))
+  done
+  check "$lane" "$rid"
 }
 
 # inherit: a task branch built under an approved multi-task spec carries that spec's
@@ -849,15 +1115,15 @@ inherit() {
          END { exit !f }' "$cf"; then
       printf '%s already inherited from %s\n' "$ph" "$parent"; continue
     fi
-    override "$rid" "$ph" "${TOK}$ph ran there at $ts" || { rc=$?; echo "inherit: override() refused the $ph write (exit $rc); earlier lines stay, re-run the same call to finish" >&2; return "$rc"; }
+    _override_via inherit "$rid" "$ph" "${TOK}$ph ran there at $ts" || { rc=$?; echo "inherit: override() refused the $ph write (exit $rc); earlier lines stay, re-run the same call to finish" >&2; return "$rc"; }
     printf '%s inherited from %s\n' "$ph" "$parent"
   done <<< "$judge"
   return 0
 }
 
 # progress: plan x ledger -> one status line + checklist. A phase counts done when the
-# ledger carries ANY entry for it (ran, skipped-with-reason, override); the current step
-# is the first phase without one. Commands print this at phase entry.
+# ledger carries ANY entry for it (ran, rejected, skipped-with-reason, override); the current
+# step is the first phase without one. A phase whose latest row is rejected shows as ✗. Commands print this at phase entry.
 progress() {
   local rid="${1:-}" lane="${2:-}"
   [ -n "$rid" ] && [ -n "$lane" ] || { echo "usage: progress <rid> <lane>" >&2; return 64; }
@@ -872,7 +1138,9 @@ progress() {
     if [ -f "$f" ] && awk -F' [|] ' -v p="$ph" '$2=="GATE" && $3==p && ($4!="skipped" || (NF>=5 && $5!="")) {found=1} END{exit !found}' "$f"; then
       # a phase disposed AFTER the current pointer gets its own
       # marker (*), so an out-of-order ✓ can't mislead the at-a-glance read.
-      if [ -n "$cur" ]; then
+      if awk -F' [|] ' -v p="$ph" '$2=="GATE" && $3==p {s=$4} END{exit !(s=="rejected")}' "$f"; then
+        done_n=$((done_n+1)); list="$list ${C_CUR}✗$ph${C_OFF}"
+      elif [ -n "$cur" ]; then
         done_n=$((done_n+1)); ooo=1; list="$list ${C_DONE}*$ph${C_OFF}"
       else
         done_n=$((done_n+1)); list="$list ${C_DONE}✓$ph${C_OFF}"
@@ -898,7 +1166,7 @@ progress() {
 # order. Replay the ledger timeline; a phase recorded while an EARLIER plan phase is
 # still undisposed at that moment is a descent violation. Detection only: exit 0
 # always (mid-flight never blocks); ship-gate surfaces the count as an
-# advisory. Disposal semantics agree with progress(): ran / override / skipped WITH
+# advisory. Disposal semantics agree with progress(): ran / override / rejected / skipped WITH
 # a non-empty reason dispose; a bare skip does not.
 descent() {
   local rid="${1:-}" lane="${2:-}"
@@ -1160,11 +1428,12 @@ _vr_kv() {
 }
 
 # Write $6.. as a ledger record unless a line with the same fields 2-4 already sits
-# after line $2 (a partially written round is resumed, never duplicated).
+# after line $2 (a partially written round is resumed, never duplicated). A `rejected`
+# record also accepts a `skipped` line there: a round half-written by an older kit.
 _vr_w() {
   local f="$1" clnr="$2" m="$3" p="$4" s="$5"; shift 5
   if awk -F' [|] ' -v a="$clnr" -v m="$m" -v p="$p" -v s="$s" \
-      'NR>a && $2==m && $3==p && $4==s {f=1} END{exit !f}' "$f"; then
+      'NR>a && $2==m && $3==p && ($4==s || (s=="rejected" && $4=="skipped")) {f=1} END{exit !f}' "$f"; then
     return 0
   fi
   "$@"
@@ -1198,8 +1467,11 @@ _vr_load() {
 
 # Normalize a ledger line for plan comparison: drop the field-1 timestamp and
 # mask the volatile at=/dur_s= fields, so only the semantic content compares.
+# A GATE line written before the hyphen spelling reads `NEEDS REVISION:`, and one written
+# before the rejected state reads `skipped`; fold both so a half-written round from an
+# older kit still resumes.
 _vr_norm() {
-  printf '%s' "$1" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z \| //; s/at=[0-9]+/at=E/g; s/dur_s=[0-9]+/dur_s=D/g'
+  printf '%s' "$1" | sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z \| //; s/at=[0-9]+/at=E/g; s/dur_s=[0-9]+/dur_s=D/g; s/\| NEEDS REVISION: /| NEEDS-REVISION: /; s/\| validate \| skipped \| NEEDS-REVISION: /| validate | rejected | NEEDS-REVISION: /'
 }
 
 # Print one foreign ledger line to stderr with a `  foreign: ` prefix, control
@@ -1285,7 +1557,7 @@ _vr_open() {
   # lib/spec/spec-find.sh, the one pick both share (root docs/specs first, then a co-located
   # <ns>/docs/specs/SPEC-<digits>-<slug>.md, shallow first).
   local match
-  match="$(spec_for_slug "$top" "$slug")"
+  match="$(spec_for_slug "$top" "$slug")" # spec-active-ok: the enforcement name pick, the answer spec_active returns by default
   [ -n "$match" ]            || { echo "validate-round: no SPEC-*-$slug.md under '$top' (docs/specs or a co-located */docs/specs)" >&2; exit 1; }
   [ "$match" = "$spec_abs" ] || { echo "validate-round: spec '$spec_abs' is not the ship-gate pick '$match'" >&2; exit 1; }
   local blob head_sha por n ep token
@@ -1326,14 +1598,14 @@ _vr_close_records() {
     )
   elif [ "$r6crit" = 1 ]; then
     planned=(
-      "GATE | validate | skipped | NEEDS REVISION: $summary"
+      "GATE | validate | rejected | NEEDS-REVISION: $summary"
       "OUTCOME | validate | end | at=E caught=true dur_s=D"
       "GATE | design-record | skipped | $r6rest"
       "OUTCOME | design-record | end | at=E caught=true dur_s=D"
     )
   else
     planned=(
-      "GATE | validate | skipped | NEEDS REVISION: $summary"
+      "GATE | validate | rejected | NEEDS-REVISION: $summary"
       "OUTCOME | validate | end | at=E caught=true dur_s=D"
       "GATE | design-record | ran | $r6"
       "OUTCOME | design-record | end | at=E caught=false dur_s=D"
@@ -1346,7 +1618,7 @@ _vr_close_records() {
     _vr_w "$f" "$clnr" GATE design-record ran     record "$rid" design-record ran "$r6"
     _vr_w "$f" "$clnr" OUTCOME design-record end  outcome "$rid" design-record end caught="$caught_dr"
   else
-    _vr_w "$f" "$clnr" GATE validate skipped      record "$rid" Validate skipped "NEEDS REVISION: $summary"
+    _vr_w "$f" "$clnr" GATE validate rejected     record "$rid" Validate rejected "NEEDS-REVISION: $summary"
     _vr_w "$f" "$clnr" OUTCOME validate end       outcome "$rid" Validate end caught=true
     if [ "$r6crit" = 1 ]; then
       _vr_w "$f" "$clnr" GATE design-record skipped  record "$rid" design-record skipped "$r6rest"
@@ -1598,12 +1870,15 @@ _vr_dispatch() {
 # sessions reach for most. The other verbs print their own `usage:` line when called bare.
 usage() {
   cat <<'EOF'
-usage: gate-ledger.sh {required|start|record|action|tokens|debt|debt-response|outcome|outcome-read|mutation|config|override|plan-record|inherit|check|show|plan|progress|rid|descent|history|report|validate-round} ...
+usage: gate-ledger.sh {required|start|record|action|actions|tokens|debt|debt-response|outcome|outcome-read|mutation|config|override|plan-record|record-batch|inherit|check|show|review-verdict|plan|progress|rid|descent|history|report|validate-round|lane} ...
 
   start [--amend] <rid> <chosen-lane> <classified-lane> <chosen-type> [classified-type] [repo]
-  record <rid> <phase> <ran|skipped> [reason]
+  start --amend --lower --reason "<text>" <rid> <lighter-lane> ...   lowering needs both flags
+  record <rid> <phase> <ran|skipped|rejected> [reason]
   override <rid> <phase> <reason>
-  debt <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|wave|not-significant> [response=<engage|defer|wave>] [reason=...]
+  actions <rid> <prefix> [--count]     read back ACTION lines whose text starts with <prefix>
+  record-batch <rid> <lane> [--evidence-default "<text>"] <phase>=<ran|skipped|override>:<evidence> ...
+  debt <rid> significance=<low|high> worthiness=<low|high> verdict=<tap|log|not-significant> [response=<engage|defer|accept>] [reason=...]
   check <lane> <rid> [--kit-lanes]
   plan <lane>
   progress <rid> <lane>
@@ -1619,6 +1894,7 @@ case "$cmd" in
   start)    start "$@" ;;
   record)   record "$@" ;;
   action)   action "$@" ;;
+  actions)  actions "$@" ;;
   tokens)   tokens "$@" ;;
   debt)     debt "$@" ;;
   debt-response) debt_response "$@" ;;
@@ -1628,9 +1904,12 @@ case "$cmd" in
   config)   config_stamp "$@" ;;
   override) override "$@" ;;
   plan-record) plan_record "$@" ;;
+  record-batch) record_batch "$@" ;;
   inherit)  inherit "$@" ;;
   check)    check "$@" ;;
   show)     show "$@" ;;
+  lane)     lane_of_run "$@" ;;
+  review-verdict) review_verdict "$@" ;;
   plan)     plan "$@" ;;
   progress) progress "$@" ;;
   rid)      rid "$@" ;;
