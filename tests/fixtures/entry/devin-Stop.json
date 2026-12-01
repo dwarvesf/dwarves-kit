@@ -1,6 +1,7 @@
 {
   "hook_event_name": "Stop",
   "stop_hook_active": false,
+  "last_assistant_message": "{{TEXT}}",
   "session_id": "{{SESSION}}",
   "prompt_id": "{{PROMPT_ID}}"
 }
