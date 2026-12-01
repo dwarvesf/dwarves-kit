@@ -35,4 +35,4 @@
 | Path | What it does | Owner | Sponsor |
 |---|---|---|---|
 | `.github/workflows/repokit.yml` | Runs pr-shape, owners check, and secret-scan on every PR using base-branch scripts on ubuntu-latest | @consolelabs | |
-| `.github/workflows/test.yml` | Runs the full `tests/run-all.sh --all` matrix on manual dispatch and `v*` release tags | @consolelabs | |
+| `.github/workflows/test.yml` | Runs diff-scoped `tests/run-all.sh --changed` on PRs (falling back to 5 shards above 80 suites) and the full 5-shard matrix on push to `master`, `v*` tags, and manual dispatch | @consolelabs | |

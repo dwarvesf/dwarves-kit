@@ -1,49 +1,143 @@
 name: test
 
-# Runs on demand and at release only, since 2026-09-16: `gh workflow run test` or a
-# `v*` tag push. Nothing fires on push or pull request. A 7-15 minute run on every
-# change was the wait between a change and its landing; the local check is the bare
-# `bash tests/run-all.sh` (the suites the diff touches plus the always-on lints), and
-# `--all` here is the full glob. Master can drift red between dispatches, the failure
-# mode the 2026-08-10 note used to describe; dispatch before tagging a release.
-#
+# Pull requests run a fast diff-scoped lane (tests/run-all.sh --changed <base>)
+# with one job per OS; if the changed selection exceeds FAST_MAX_SUITES (80, the
+# measured crossover where a single job approaches the 5-shard wall time of ~10.5m),
+# the PR automatically falls back to the 5-shard matrix. Push to master, v* tags,
+# and manual workflow_dispatch always run the full 5-shard matrix on both OSes.
 on:
-  workflow_dispatch:
+  pull_request:
   push:
+    branches: [master]
     tags: ['v*']
+  workflow_dispatch:
 
 # Least-privilege token: workflow only reads code and runs tests; no writes,
-# no PR comments, no release operations.
+# no secrets, no PR comments, no release operations, no pull_request_target.
 permissions:
   contents: read
 
+# Cancel superseded runs of the same pull request; never cancel push to master,
+# release tag, or manual dispatch runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    name: test (${{ matrix.os }}, shard ${{ matrix.shard }}/5)
-    # Draft PRs are development, not publish. Every non-PR event (master push,
-    # manual dispatch) has no `pull_request` payload, so the first clause keeps
-    # those running.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+      suite_count: ${{ steps.decide.outputs.suite_count }}
+    steps:
+      # Pinned to release SHA to defend against tag-replay supply-chain attack.
+      - name: Checkout repository for PR diff planning
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select fast or sharded lane
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          FAST_MAX_SUITES: '80'
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            {
+              echo "mode=sharded"
+              echo "suite_count=0"
+            } >> "$GITHUB_OUTPUT"
+            echo "Non-PR event ($EVENT_NAME): using full 5-shard matrix."
+            exit 0
+          fi
+
+          if [ -z "$BASE_SHA" ] || ! git rev-parse --verify --quiet "${BASE_SHA}^{commit}" >/dev/null; then
+            {
+              echo "mode=sharded"
+              echo "suite_count=0"
+            } >> "$GITHUB_OUTPUT"
+            echo "PR base sha unavailable ($BASE_SHA): falling back to full 5-shard matrix."
+            exit 0
+          fi
+
+          if suites="$(bash tests/run-all.sh --changed "$BASE_SHA" --list)"; then
+            count="$(printf '%s\n' "$suites" | awk 'NF { n++ } END { print n + 0 }')"
+          else
+            echo "run-all.sh --changed --list failed: falling back to full 5-shard matrix."
+            count=9999
+          fi
+
+          if [ "$count" -gt 0 ] && [ "$count" -le "$FAST_MAX_SUITES" ]; then
+            mode="fast"
+          else
+            mode="sharded"
+          fi
+
+          {
+            echo "mode=$mode"
+            echo "suite_count=$count"
+          } >> "$GITHUB_OUTPUT"
+          echo "PR diff against $BASE_SHA selected $count suites (threshold $FAST_MAX_SUITES): mode=$mode"
+
+  test-fast:
+    name: test (${{ matrix.os }}, fast)
+    needs: [plan]
+    if: needs.plan.outputs.mode == 'fast'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # A PR runs ubuntu only; master push and manual dispatch run both.
-        #
-        # macOS is about 2.3x slower per suite for identical work, so it, not
-        # ubuntu, was the entire PR wait. What it uniquely covers is the BSD
-        # userland (sed, grep, date, mktemp), which matters for a repo this
-        # shell-heavy, so it still gates master. It is NOT bash 3.2 coverage,
-        # despite what this comment used to claim: the job brew-installs bash 4
-        # below and asserts it is first on PATH.
-        #
-        # This selection lives in the matrix, not in a job-level `if`. The matrix
-        # context does not exist yet when a job `if` is evaluated, so the `if`
-        # form parses but can never see matrix.os (actionlint rejects it).
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
-        # Five shards split a ~45-58 min single-job run to ~10 min per OS while
-        # staying within GitHub Actions' 5-concurrent-macOS-job limit on standard
-        # hosted runners (a 6th macOS shard would queue behind shards 1-5).
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      # Pinned to release SHA to defend against tag-replay supply-chain attack.
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
+        with:
+          fetch-depth: 0   # the known-hash list check walks AGENTS.md history; --changed diffs against base sha
+          persist-credentials: false
+
+      # uv, for the lib/stats suites (they call `uv run stats`; run-all.sh collects them with the
+      # other module suites under lib/<m>/tests/ and skips them where uv is missing). Pinned to
+      # release SHA per the same supply-chain policy as checkout above.
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990  # v8.3.2
+
+      - name: Verify jq available
+        run: jq --version
+
+      - name: Install a modern bash (macOS ships 3.2)
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify bash 4+ is first on PATH
+        run: |
+          bash --version | head -1
+          major="$(bash -c 'echo ${BASH_VERSINFO[0]}')"
+          [ "$major" -ge 4 ] || { echo "bash $major is too old; the kit needs 4+"; exit 1; }
+
+      # PR_BASE_SHA is passed through env (not interpolated into run:) so shell injection
+      # via expressions is impossible.
+      - name: Run affected tests (tests/run-all.sh --changed)
+        env:
+          RUN_ALL_TIMEOUT_FLOOR_SECS: ${{ matrix.os == 'macos-latest' && '300' || '' }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash tests/run-all.sh --changed "$PR_BASE_SHA" --time
+
+  test:
+    name: test (${{ matrix.os }}, shard ${{ matrix.shard }}/5)
+    needs: [plan]
+    if: needs.plan.outputs.mode == 'sharded'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # Five shards split a ~46m ubuntu / ~91m macOS suite-sum run to ~10m per OS while
+        # staying within GitHub Actions' 5-concurrent-macOS-job limit on standard hosted runners.
         shard: [1, 2, 3, 4, 5]
     steps:
       # Pinned to release SHA to defend against tag-replay supply-chain attack.
@@ -51,6 +145,7 @@ jobs:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11  # v4.1.1
         with:
           fetch-depth: 0   # the known-hash list check walks AGENTS.md history
+          persist-credentials: false
 
       # uv, for the lib/stats suites (they call `uv run stats`; run-all.sh collects them with the
       # other module suites under lib/<m>/tests/ and skips them where uv is missing). Pinned to
@@ -59,10 +154,9 @@ jobs:
 
       # jq ships preinstalled on both hosted images, so the step below only verifies it.
       # An `apt-get update` used to run first on Ubuntu, and it refreshed EVERY configured
-      # source, including the Google Chrome repo the image preinstalls. On 2026-09-09 that
-      # repo served a hash-mismatched index and exit 100 failed the whole run twice, on work
-      # that touches no package. Never refresh the index to reach a preinstalled tool: the
-      # verify step below is the real gate, and it fails loudly if an image ever drops jq.
+      # source, including the Google Chrome repo the image preinstalls. Never refresh the
+      # index to reach a preinstalled tool: the verify step below is the real gate, and it
+      # fails loudly if an image ever drops jq.
       - name: Verify jq available
         run: jq --version
 
@@ -83,12 +177,12 @@ jobs:
           major="$(bash -c 'echo ${BASH_VERSINFO[0]}')"
           [ "$major" -ge 4 ] || { echo "bash $major is too old; the kit needs 4+"; exit 1; }
 
-      # macos-latest ran at a 1-minute load of 75 on 3 cores, 25x the host bin/test-affected.timeouts
+      # macos-latest ran at high load on 3 cores, far slower than the host bin/test-affected.timeouts
       # was measured on, and two 60 s suites hit their ceiling. The floor lifts every ceiling to 300 s
       # on that job only: a listed higher ceiling keeps its own value, and a real hang still ends at
       # 300 s. Empty on ubuntu, which falls back to the per-suite file.
-      # RUN_ALL_SHARD is passed through env (not interpolated into run:) so tests/run-workflow.sh
-      # stays valid locally (defaulting to 1/1) and shell injection via expressions is impossible.
+      # RUN_ALL_SHARD is passed through env (not interpolated into run:) so shell injection via
+      # expressions is impossible.
       - name: Run test shard ${{ matrix.shard }}/5 (tests/run-all.sh)
         env:
           RUN_ALL_TIMEOUT_FLOOR_SECS: ${{ matrix.os == 'macos-latest' && '300' || '' }}
@@ -97,13 +191,23 @@ jobs:
 
   test-summary:
     name: test (summary)
-    needs: [test]
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    needs: [plan, test-fast, test]
+    if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Verify all test shards passed
+      - name: Verify selected test lane passed
         env:
-          TEST_RESULT: ${{ needs.test.result }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          LANE_MODE: ${{ needs.plan.outputs.mode }}
+          FAST_RESULT: ${{ needs.test-fast.result }}
+          SHARD_RESULT: ${{ needs.test.result }}
         run: |
-          echo "test matrix result: $TEST_RESULT"
-          [ "$TEST_RESULT" = "success" ]
+          echo "plan: $PLAN_RESULT (mode=${LANE_MODE:-none})"
+          echo "test-fast: $FAST_RESULT"
+          echo "test (sharded): $SHARD_RESULT"
+          [ "$PLAN_RESULT" = "success" ] || exit 1
+          case "$LANE_MODE" in
+            fast)    [ "$FAST_RESULT" = "success" ] ;;
+            sharded) [ "$SHARD_RESULT" = "success" ] ;;
+            *)       echo "unexpected lane mode: ${LANE_MODE:-empty}" >&2; exit 1 ;;
+          esac

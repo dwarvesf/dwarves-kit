@@ -8,7 +8,7 @@ What a maintainer or operator runs around the kit: the test runner, the CI rules
 
 ## CI
 
-`.github/workflows/test.yml` runs on `workflow_dispatch` and on a `v*` tag push, nothing else. A push or a pull request starts no run, and merging a PR waits on no check. Run `gh workflow run test` before cutting a release tag. The local check is what catches a regression:
+`.github/workflows/test.yml` runs on every pull request, on every push to `master`, on `v*` release tags, and on manual `workflow_dispatch`. On a pull request, a fast `plan` job counts the suites selected by `tests/run-all.sh --changed <base>` against the PR base sha: up to 80 suites runs one `test-fast` job per OS (`ubuntu-latest`, `macos-latest`), and more than 80 suites falls back to the 5-shard full matrix. Concurrency cancels superseded runs of the same PR without cancelling pushes to `master`, tags, or manual dispatches. Pushes to `master`, `v*` tags, and manual dispatches always run the full 5-shard matrix on both OSes, and `test (summary)` gates the selected lane.
 
 ```
   edit on a branch
@@ -17,13 +17,17 @@ What a maintainer or operator runs around the kit: the test runner, the CI rules
   bash tests/run-all.sh ....... diff-scoped suites + the always-on lints
        |                        (about 1-2 min on a Mac)
        v
-  commit --> push --> PR --> merge      no CI run fires anywhere on this line
+  commit --> push --> PR ...... repokit.yml (pr-shape, owners, secret-scan)
+       |                        test.yml fast lane (<= 80 suites, 1 job/OS)
+       |                        or 5-shard fallback (> 80 suites)
+       v
+  merge to master ............. test.yml full 5-shard matrix (ubuntu + macOS)
        |
        v
   cutting a release
        |
-       +--> gh workflow run test ........ the macOS + Ubuntu matrix, on demand
-       +--> git push origin v<x.y.z> .... the same workflow, on the tag
+       +--> gh workflow run test ........ full 5-shard matrix, on demand
+       +--> git push origin v<x.y.z> .... the same full matrix, on the tag
        |
        v
   KIT_RUN_ALL=1 bash tests/run-all.sh --all ... the full glob (13-15 min);
