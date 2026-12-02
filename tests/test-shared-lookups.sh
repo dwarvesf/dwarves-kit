@@ -12,6 +12,7 @@
 # Run: bash tests/test-shared-lookups.sh     Exit 0 = all pass.
 # operator-layer: unpinned-ok names lib/wrap paths as data in the pinned list; reads files as text, runs no resolver
 set -uo pipefail
+# shellcheck disable=SC2046 # splitting is the point: one env var name per word
 unset $(git rev-parse --local-env-vars) 2>/dev/null
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/dk-shared-lookups.XXXXXX")" || exit 1
