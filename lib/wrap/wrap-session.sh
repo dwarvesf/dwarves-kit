@@ -600,7 +600,7 @@ _session_transcript_json() {
           | select($c | test("https://github\\.com/[^ ]+/pull/[0-9]+") | not)
           | ([$c | scan("(?:--repo|-R)[ =]+([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)") | .[0]] | first // "") as $repo
           | ([$c | scan("gh +pr +(?:merge|ready|close) +([0-9]+)") | .[0]] | first // "") as $n
-          | ([$c | sub("gh +pr +(?:merge|ready|close)[\\s\\S]*$"; "") | scan("\\bcd\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | if length == 0 then $cwd else (last | abs($cwd)) end) as $dir
+          | ([$c | sub("gh +pr +(?:merge|ready|close)[\\s\\S]*$"; "") | scan("\\bcd\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | reduce .[] as $t ($cwd; . as $acc | $t | abs($acc))) as $dir
           | if $repo != "" and $n != "" then "https://github.com/\($repo)/pull/\($n)"
             else "\u0001BARE\u001f\($dir)\u001f\($repo)\u001f\($n)\u001f\($br)" end)
     ' "$clean" 2>/dev/null)"
@@ -642,7 +642,7 @@ EOF_SESSION_BARE
       (select($cwd != "") | $cwd),
       (.message.content[]? | select(type == "object" and .type == "tool_use") | .input
         | ((.file_path // .notebook_path // empty | abs($cwd)),
-           ((.command // "") | [scan("(?:git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0] | abs($cwd)] | .[])))
+           ((.command // "") | [scan("(git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") ] | reduce .[] as $m ({acc:$cwd, out:[]}; . as $st | ($m[1] | abs($st.acc)) as $d | if ($m[0] | startswith("cd")) then {acc:$d, out:($st.out + [$d])} else .out += [$d] end) | .out[])))
     ' "$clean" 2>/dev/null | tr -d "\"'" | sed "s#^~/#$HOME/#" | grep '^/' | awk '!seen[$0]++')"
   unresolved="$(_session_lines_json < "$unknown")"; [ -n "$unresolved" ] || unresolved='[]'
   rm -f "$clean" "$lead_clean" "$unknown"

@@ -78,8 +78,11 @@ sweep_report=0
 first_h2="$(printf '%s\n' "$input" | grep -m1 '^## ' || true)"
 case "$first_h2" in '## Follow-through:'*) follow_report=1 ;; esac
 case "$first_h2" in '## Harvest sweep:'*) sweep_report=1 ;; esac
-wrap_report=0
-case "$first_h2" in '## Wrap:'*) wrap_report=1 ;; esac
+# Every report that is not one of the two known other shapes is held to the first wrap report's
+# rules (the line budget, the walked NOTHING, the bullet cap), so a drifted heading (`## wrap:`,
+# `## Wrap <slug>`, an extra heading above it, or none) cannot switch them off.
+wrap_report=1
+[ "$follow_report" = 1 ] || [ "$sweep_report" = 1 ] && wrap_report=0
 
 
 # PR numbers named by `Needs you` items that open with REVIEW, space-separated, filled by the
@@ -95,6 +98,23 @@ report_lines="$(printf '%s\n' "$input" | grep -c '[^[:space:]]')"
 if [ "$wrap_report" = 1 ] && [ "$report_lines" -gt "$REPORT_MAX_LINES" ]; then
   echo "line 0: the report has ${report_lines} non-blank lines; the budget is ${REPORT_MAX_LINES}. Cut repeated facts and merge rows" >&2
   findings=$((findings + 1))
+fi
+# One fact per bullet: a bullet or a lettered item outside a code fence holds at most
+# BULLET_MAX_SENTENCES sentences, so the line budget cannot be dodged by packing one line.
+BULLET_MAX_SENTENCES=3
+if [ "$wrap_report" = 1 ]; then
+  _b_fence=0; _b_lineno=0
+  while IFS= read -r _b_line; do
+    _b_lineno=$((_b_lineno + 1))
+    case "$_b_line" in '```'*) _b_fence=$((1 - _b_fence)); continue ;; esac
+    [ "$_b_fence" = 1 ] && continue
+    case "$_b_line" in '- '*|[a-z].\ *) ;; *) continue ;; esac
+    _b_n="$(printf '%s\n' "$_b_line" | grep -oE '[.!?]([[:space:]]|$)' | wc -l | tr -d ' ')"
+    if [ "$_b_n" -gt "$BULLET_MAX_SENTENCES" ]; then
+      echo "line ${_b_lineno}: one bullet holds ${_b_n} sentences; the cap is ${BULLET_MAX_SENTENCES}, one fact per bullet" >&2
+      findings=$((findings + 1))
+    fi
+  done <<< "$input"
 fi
 # Walk the report. `in_block` is on between the `Needs you` header and the next bold section
 # header, so only that section is judged; a `What happened` sentence may say anything.

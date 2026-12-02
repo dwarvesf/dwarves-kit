@@ -475,9 +475,12 @@ mkdir -p "$tx5_p/sub" "$tx6_p/sub" "$TMPD/plain-dir"
 tr5="$TMPD/projects/sess5.jsonl"
 jq -cn --arg cwd "$tx5_p" '{type:"assistant",timestamp:"2026-11-27T04:00:00Z",cwd:$cwd,message:{content:[{type:"tool_use",id:"r1",name:"Bash",input:{command:"cd sub && gh pr merge 5 --squash; cd /tmp"}}]}}' > "$tr5"
 jq -cn --arg cwd "$TMPD/plain-dir" '{type:"assistant",timestamp:"2026-11-27T04:01:00Z",cwd:$cwd,message:{content:[{type:"tool_use",id:"r2",name:"Bash",input:{command:"cd nowhere && gh pr merge 6 --squash"}}]}}' >> "$tr5"
+# A chain folds in order: `cd /repoB && cd sub` lands in repoB/sub, never in the record's repo.
+jq -cn --arg cwd "$tx5_p" --arg c "cd $tx6_p && cd sub && gh pr merge 8 --squash" '{type:"assistant",timestamp:"2026-11-27T04:02:00Z",cwd:$cwd,message:{content:[{type:"tool_use",id:"r3",name:"Bash",input:{command:$c}}]}}' >> "$tr5"
 out="$(cd "$tx6_p" && GQL_STUB_JSON='{"data":{}}' gather --json --transcript "$tr5" 2>/dev/null)"
+jqok "an absolute-then-relative cd chain credits the absolute repo" "$out" '(.transcript.acted_prs | index("acme/unrelated#8") != null) and (.transcript.acted_prs | index("acme/session-repo#8") == null)'
 jqok "a relative cd merge credits the record's repo" "$out" '.transcript.acted_prs | index("acme/session-repo#5") != null'
-jqok "a relative cd merge never credits the wrap's own repo" "$out" '[.transcript.acted_prs[] | select(startswith("acme/unrelated"))] == []'
+jqok "a relative cd merge never credits the wrap's own repo" "$out" '(.transcript.acted_prs | index("acme/unrelated#5")) == null'
 jqok "a merge whose cd lands in no repo is reported unresolved, not credited" "$out" '(.transcript.unresolved_merges | length) == 1 and (.transcript.unresolved_merges[0] | test("gh pr merge 6 in .*plain-dir/nowhere"))'
 
 # ===========================================================================

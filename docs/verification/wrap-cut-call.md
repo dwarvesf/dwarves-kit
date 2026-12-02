@@ -209,6 +209,40 @@ All harvest sweep tests passed.
 Verdict: PASS
 ```
 
+### Review round 3 fixes (after `a3a02f04`)
+
+The command's report rules are unchanged; a holdout is scoring them.
+
+- MEDIUM, `lib/wrap/report-lint.sh`: the wrap rules (the 40-line budget and the walked `NOTHING`) now hold for every report except `## Follow-through:` and `## Harvest sweep:`. Before, they applied only when the first heading was exactly `## Wrap:`, so `## wrap:`, `## Wrap <slug>`, an extra heading above, or no heading passed a 60-fact report.
+- LOW, the same file: in a wrap report, a bullet or a lettered item outside a code fence holds at most 3 sentences, so one packed line cannot dodge the line budget.
+- LOW, `lib/wrap/wrap-session.sh`: `cd` targets fold in order, so `cd /repoB && cd sub && gh pr merge 8` credits repoB. Repo discovery folds the same way, and a `git -C` target resolves against the folded directory.
+
+```text
+Command: bash tests/test-wrap-session.sh; bash tests/test-wrap-report-lint.sh  (in a git archive copy of a3a02f04 with the new suites)
+Exit: 1
+Output:
+  FAIL an absolute-then-relative cd chain credits the absolute repo
+test-wrap-session: 158 passed, 1 FAILED of 159
+  FAIL heading edit '1s/^## Wrap:/## wrap:/': a 60-fact report still fails the budget
+  FAIL heading edit '1d': a 60-fact report still fails the budget
+  FAIL a lower-case heading still owes the walked NOTHING
+  FAIL one bullet packing 60 sentences fails
+test-wrap-report-lint: 169 passed, 11 FAILED of 180
+Verdict: RED, as expected
+```
+
+```text
+Command: bash tests/test-wrap-session.sh; bash tests/test-wrap-report-lint.sh; bash tests/test-harvest-sweep.sh; bash tests/test-wrap-deploy.sh; bash tests/test-wrap-ci.sh
+Exit: 0
+Output:
+test-wrap-session: all 159 passed
+test-wrap-report-lint: all 180 passed
+All harvest sweep tests passed.
+test-wrap-deploy: all 176 passed
+test-wrap-ci: all 214 passed
+Verdict: PASS
+```
+
 ## Not proven locally
 
 - The full suite (`bash tests/run-all.sh`) did not run locally: the host was loaded. CI's `--changed` run passed.

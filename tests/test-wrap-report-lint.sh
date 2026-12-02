@@ -29,6 +29,22 @@ chk_has "the budget finding names the count and the budget" "$out" "the report h
 out="$(_pad 60 | sed '1s/^## Wrap:.*/## Follow-through: t/' | bash "$LINT" 2>&1)"
 chk_no "a follow-through report is not held to the wrap budget" "$out" "non-blank lines; the budget"
 
+# The wrap rules hold for every report but the two known other shapes: a drifted heading,
+# an extra heading above, or none cannot switch off the budget or the walked NOTHING.
+for _h in '1s/^## Wrap:/## wrap:/' '1s/^## Wrap: t/## Wrap t/' '1s/^/## Summary\n\n/' '1d'; do
+  out="$(_pad 60 | sed "$_h" | bash "$LINT" 2>&1)"; rc=$?
+  chk "heading edit '$_h': a 60-fact report still fails the budget" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
+  chk_has "heading edit '$_h': the budget finding fires" "$out" "the budget is 40"
+done
+out="$(_report '✅ **Needs you:** NOTHING' | sed '1s/^## Wrap:/## wrap:/' | bash "$LINT" 2>&1)"; rc=$?
+chk "a lower-case heading still owes the walked NOTHING" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
+# One fact per bullet: a bullet holds at most 3 sentences.
+out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' "$(for i in $(seq 1 60); do printf 'Fact %s. ' "$i"; done)" | bash "$LINT" 2>&1)"; rc=$?
+chk "one bullet packing 60 sentences fails" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
+chk_has "the bullet finding names the cap" "$out" "one bullet holds 60 sentences; the cap is 3"
+out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' 'One fact. Its proof quotes output. The PR is #7.' | bash "$LINT" 2>&1)"; rc=$?
+chk "a bullet of 3 sentences passes" "$rc"
+
 # The needs-you walk: a first wrap report's NOTHING names what was walked.
 out="$(_report '✅ **Needs you:** NOTHING' | bash "$LINT" 2>&1)"; rc=$?
 chk "a bare NOTHING in a wrap report fails the lint" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
