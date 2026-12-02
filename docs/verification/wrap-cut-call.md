@@ -119,6 +119,41 @@ Stops and writes: every `rate_limit_event` `allowed`, seven-day 0.46 to 0.48. A 
 
 Against the merged OLD totals (judged before this work), round 4 NEW also holds 5 of 6 with no 2-point row drop. Judge noise is large: the same OLD report scored 11, 9 and 7 for P2 across rounds. The command was tuned over four rounds on these six sessions. Commit `6c9a0cfc` (self-wrap and read-only-repo wording) came after the scored round and is not re-scored.
 
+## Review fixes (after `37b3ac23`)
+
+A fresh read-only review found one HIGH and five MEDIUM defects. Each fix has a test that fails on `37b3ac23`. None of these fixes was re-scored on the replay.
+
+| Finding | Fix | Red on `37b3ac23` |
+|---|---|---|
+| HIGH: the `cd` / `git -C` scan indexed a string, so no such target was gathered | take each capture's first group | `a git -C target with no other mention is a gathered repo`, `a cd target ...` |
+| A truncated transcript line stopped the read silently | parse line by line; count `skipped_lines` | `a truncated line is counted, not silent`, plus the repo and the acted PR after it |
+| A bare `NOTHING` passed with no walk named | `## Wrap:` reports need `NOTHING (walked: ...)`; the lint refuses a bare or count-free one | `a bare NOTHING in a wrap report fails the lint`, `a walk with no count fails the lint` |
+| A URL-less `gh pr merge` got no live read | resolve by number against its cwd's origin, or by its record's branch | `a bare-number merge resolves ...`, `a branch-only merge resolves ...`, `both URL-less merges are read live ...` |
+| `--mark-dir` could sit in a gathered repo or `$HOME` | refuse `$HOME` and any path inside a git work tree | `a --mark-dir inside a gathered repo is refused`, `... equal to $HOME is refused` |
+| An empty `--mark-dir` skipped step 0 silently | refuse it with exit 64 | `an empty --mark-dir is refused, so step 0 never silently skips` |
+
+```text
+Command: git show 37b3ac23:lib/wrap/wrap-session.sh > lib/wrap/wrap-session.sh; git show 37b3ac23:lib/wrap/report-lint.sh > lib/wrap/report-lint.sh; bash tests/test-wrap-session.sh; bash tests/test-wrap-report-lint.sh  (in a git archive copy of HEAD)
+Exit: 1
+Output:
+test-wrap-session: 133 passed, 16 FAILED of 149
+test-wrap-report-lint: 161 passed, 3 FAILED of 164
+Verdict: RED, as expected
+```
+
+```text
+Command: bash tests/test-wrap-session.sh; bash tests/test-wrap-report-lint.sh; bash tests/test-harvest-sweep.sh; bash tests/test-shared-lookups.sh
+Exit: 0
+Output:
+test-wrap-session: all 149 passed
+test-wrap-report-lint: all 164 passed
+All harvest sweep tests passed.
+test-shared-lookups: all 15 passed
+Verdict: PASS
+```
+
+The LOW findings (7 to 12) are not fixed here.
+
 ## Not proven locally
 
 - The full suite (`bash tests/run-all.sh`) did not run locally: the host was loaded. CI's `--changed` run passed.
