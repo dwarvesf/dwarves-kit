@@ -557,6 +557,111 @@ _session_config_json() {
       build_lanes:$build_lanes,drain_staged:$drain_staged,follow_mode:$follow_mode,follow_lanes:$follow_lanes}}'
 }
 
+# _session_pr_refs <word>... -- every PR ref as `owner/name#n`, one per line, deduplicated.
+# Accepts `owner/name#n` and `https://github.com/owner/name/pull/n`, comma or space separated.
+# A ref that matches neither shape is an error: it never reaches the GraphQL query text.
+_session_pr_refs() {
+  local word ref owner name n
+  for word in "$@"; do
+    for ref in $(printf '%s' "$word" | tr ',' ' '); do
+      case "$ref" in
+        https://github.com/*/pull/*) ref="${ref#https://github.com/}"; n="${ref##*/pull/}"; n="${n%%[/?#]*}"; ref="${ref%%/pull/*}#$n" ;;
+      esac
+      owner="${ref%%/*}"; name="${ref#*/}"; name="${name%%#*}"; n="${ref##*#}"
+      if ! printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+#[0-9]+$'; then
+        echo "wrap.sh session --prs: '$ref' is not owner/name#n" >&2; return 64
+      fi
+      printf '%s/%s#%s\n' "$owner" "$name" "$n"
+    done
+  done | awk '!seen[$0]++'
+}
+
+# _session_named_prs_json <refs-lines> -- every named PR read live in ONE batched GraphQL call,
+# so the report never states a PR state cached in a transcript. A ref GitHub cannot resolve
+# stays a row with its error; no ref is dropped.
+_session_named_prs_json() {
+  local refs="$1" ghs query out rows now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ghs="$(_gh_state)"
+  if [ "$ghs" != "ok" ]; then
+    rows="$(printf '%s\n' "$refs" | jq -R --arg e "gh $ghs" 'select(length > 0) | {ref:., error:$e}' | jq -s .)"
+    jq -cn --arg state "$ghs" --arg now "$now" --argjson rows "$rows" '{gh_state:$state,read_at:$now,error:"gh \($state)",rows:$rows}'
+    return 0
+  fi
+  # One alias per repo (r<i>) and per PR (p<n>); refs are validated, so the text is safe to inline.
+  query="$(printf '%s\n' "$refs" | awk -F'[/#]' 'NF == 3 {
+      key = $1 "/" $2
+      if (!(key in idx)) { idx[key] = n++; order[idx[key]] = key }
+      prs[idx[key]] = prs[idx[key]] sprintf(" p%s: pullRequest(number: %s) { ...F }", $3, $3)
+    }
+    END {
+      printf "query {"
+      for (i = 0; i < n; i++) { split(order[i], on, "/"); printf " r%d: repository(owner: \"%s\", name: \"%s\") {%s }", i, on[1], on[2], prs[i] }
+      printf " } fragment F on PullRequest { number title url state merged mergedAt mergeCommit { oid } headRefName baseRefName isDraft author { login } }\n"
+    }')"
+  # gh exits non-zero on a partial GraphQL error but still prints the data, so stdout is read either way.
+  out="$(gh api graphql -f query="$query" 2>/dev/null)"
+  printf '%s' "$out" | jq -e 'type == "object"' >/dev/null 2>&1 || out='{}'
+  rows="$(printf '%s\n' "$refs" | awk -F'[/#]' 'NF == 3 {
+      key = $1 "/" $2
+      if (!(key in idx)) idx[key] = n++
+      printf "%s\tr%d\tp%s\n", $0, idx[key], $3
+    }' | jq -R --argjson doc "$out" '
+      split("\t") as [$ref, $r, $p]
+      | ($doc.data[$r][$p] // null) as $pr
+      | if $pr == null then
+          {ref:$ref, error:(([$doc.errors[]? | select((.path // []) | index($r)) | .message] | first)
+            // (if ($doc.data // null) == null then "graphql read failed" else "not found" end))}
+        else
+          {ref:$ref, number:$pr.number, title:$pr.title, url:$pr.url, state:$pr.state, merged:$pr.merged,
+           merged_at:$pr.mergedAt, merge_sha:($pr.mergeCommit.oid // null), head_branch:$pr.headRefName,
+           base_branch:$pr.baseRefName, draft:$pr.isDraft, author:($pr.author.login // null), error:null}
+        end' | jq -s .)"
+  [ -n "$rows" ] || rows='[]'
+  jq -cn --arg now "$now" --argjson rows "$rows" '{gh_state:"ok",read_at:$now,error:null,rows:$rows}'
+}
+
+# _session_summary_text <json> -- the compact view of one wrap-session/1 document: every field
+# commands/wrap.md reads, one fact per line, so the report never re-reads the JSON.
+_session_summary_text() {
+  printf '%s' "$1" | jq -r '
+    def v: if . == null then "-" else tostring end;
+    def sha: if . == null then "-" else .[0:12] end;
+    "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
+    "config " + (.config | to_entries | map("\(.key)=\(.value | v)") | join(" ")),
+    "activity_log configured=\(.activity_log.configured) target=\(.activity_log.resolved | v) writable=\(.activity_log.writable) error=\(.activity_log.error | v)",
+    (.named_prs // null | select(. != null) |
+      "named_prs read_at=\(.read_at) gh=\(.gh_state) error=\(.error | v)",
+      (.rows[] | if .error then "  pr \(.ref) ERROR \(.error)"
+        else "  pr \(.ref) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) \"\(.title)\"" end)),
+    (.repos[] |
+      if .is_repo != true then "repo \(.path) NOT A REPO: \(.error | v)" else
+        "repo \(.path) slug=\(.github_slug | v) default=\(.default_branch | v) branch=\(.checkout.branch | v) ahead=\(.checkout.ahead | v) behind=\(.checkout.behind | v) dirty=\(.checkout.dirty_files | length) index_lock=\(.checkout.index_lock.present) fetch=\"\(.fetch_error | v)\"",
+        (.writers // null | select(. != null) |
+          "  writers foreign_activity=\(.foreign_activity) mark=\(.writer_mark.write | v) mark_error=\(.writer_mark.error | v)",
+          (.worktrees[] | select(.foreign_activity) | "    foreign \(.path) branch=\(.branch | v) index_lock=\(.index_lock.present) reflog_newer=\(.reflog.newer_than_since | v)")),
+        (.checkout.dirty_files[] | "  dirty \(.)"),
+        (.checkout.worktrees[] | "  worktree \(.path) branch=\(.branch // "detached")"),
+        (if .board.present then
+          "  board file=\(.board.file) wrapper=\(.board.wrapper | v) open_rows=\(.board.rows | length)",
+          (.board.rows[] | "    row \(.id) \(.state) \(.title[0:90])")
+        else "  board none" end),
+        "  handoffs exit=\(.handoffs.exit_code) error=\(.handoffs.error | v)",
+        (.handoffs.lines[] | "    \(.)"),
+        "  prs gh=\(.pull_requests.gh_state) error=\(.pull_requests.error | v) dispatch_workflows=\((.pull_requests.dispatch_workflows // []) | join(",") | if . == "" then "-" else . end)",
+        (.pull_requests.open_own[]? | "    open #\(.number) gate=\"\(.gate)\" draft=\(.isDraft // false) checks=\(.checks.total // 0)/pending \(.checks.pending // 0)/failed \(.checks.failed // 0) head=\(.headRefName | v) \"\(.title // "")\"",
+          ((.checks.latest // [])[] | select(((.conclusion // "") | ascii_upcase) as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL") | "      check \(.name) \(.status // "-") \(.conclusion // "pending")")),
+        (.pull_requests as $p | $p.merged_recent[]? | . as $m
+          | ([$p.deploys[]? | select(.pr == $m.number)][0] // {}) as $d
+          | "    merged #\(.number) at=\(.mergedAt | v) merge=\(.merge_sha | sha) deploy=\($d.state // "-") head=\(.headRefName | v) \"\(.title // "")\""),
+        (.sweep | if .format == "json" then
+            (.document.repos[]? |
+              "  sweep " + ((.rows // []) | group_by(.verdict) | map("\(.[0].verdict)=\(length)") | join(" ") | if . == "" then "rows=0" else . end) + (if .error then " error=\"\(.error)\"" else "" end),
+              ((.rows // [])[] | select(.verdict != "keep") | "    \(.verdict) \(.kind) \(.branch // .path | v) \(.reason)"))
+          else "  sweep text-fallback (read-only, no fetch): see --json" end)
+      end)' 2>/dev/null
+}
+
 # _session_repo_json <repo> -- one repo object. Every child read degrades into a field,
 # never into extra stdout, so the final document stays machine-readable.
 _session_repo_json() {
@@ -605,14 +710,21 @@ _session_repo_json() {
 cmd_session() {
   local json=0 follow="" arg count=0 start end duration tmp repos config activity
   local writers=0 writers_text=0 since_json=null start_epoch writers_out check_mark="" write_mark=""
+  local summary=0 mark_dir="" refs="" named='null' repo_out wjson key out
   local wusage="usage: wrap.sh session --writers [--since <epoch>] [--check-mark <state>] [--mark <state>] [--self <worktree>]... [--text] <repo>"
-  local -a repos_args=() selfs=()
+  local gusage="usage: wrap.sh session --json|--summary [--prs owner/name#n,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes|all] <repo> [<repo>...]"
+  local -a repos_args=() selfs=() pr_words=()
   while [ $# -gt 0 ]; do
     arg="$1"
     case "$arg" in
       --json) json=1 ;;
+      --summary) summary=1 ;;
       --writers) writers=1 ;;
       --text) writers_text=1 ;;
+      --prs) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        pr_words+=("$2"); shift 2; continue ;;
+      --mark-dir) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        mark_dir="$2"; shift 2; continue ;;
       --since) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
         case "$2" in ''|*[!0-9]*) echo "wrap.sh session --since: epoch must be a whole number" >&2; return 64 ;; esac
         since_json="$2"; shift 2; continue ;;
@@ -635,6 +747,9 @@ cmd_session() {
 
   if [ "$writers" = 1 ]; then
     [ "$count" -eq 1 ] || { echo "$wusage" >&2; return 64; }
+    if [ "${#pr_words[@]}" -gt 0 ] || [ -n "$mark_dir" ] || [ "$summary" = 1 ]; then
+      echo "wrap.sh session --writers: --prs, --mark-dir and --summary belong to the gather" >&2; return 64
+    fi
     if [ "$since_json" = "null" ]; then
       case "${WRAP_SESSION_START:-}" in ''|*[!0-9]*) ;; *) since_json="$WRAP_SESSION_START" ;; esac
     fi
@@ -654,28 +769,74 @@ cmd_session() {
     return 0
   fi
 
-  [ "$json" = 1 ] && [ "$count" -ge 1 ] || { echo "usage: wrap.sh session --json [--follow-mode lanes|all] <repo> [<repo>...]" >&2; return 64; }
+  # On the gather, `--text` (the writers text switch) asks for the summary view.
+  [ "$writers_text" = 1 ] && summary=1
+  if [ "$json" = 1 ] && [ "$summary" = 1 ]; then
+    echo "wrap.sh session: --json and --summary are two views of one gather; pick one" >&2; return 64
+  fi
+  { [ "$json" = 1 ] || [ "$summary" = 1 ]; } && [ "$count" -ge 1 ] || { echo "$gusage" >&2; return 64; }
+  if [ -n "$write_mark" ] || [ -n "$check_mark" ]; then
+    echo "wrap.sh session: --mark and --check-mark belong to --writers; the gather takes --mark-dir" >&2; return 64
+  fi
+  if [ "${#pr_words[@]}" -gt 0 ]; then
+    refs="$(_session_pr_refs "${pr_words[@]}")" || return 64
+  fi
+  if [ -n "$mark_dir" ]; then
+    mkdir -p "$mark_dir" 2>/dev/null && [ -d "$mark_dir" ] && [ -w "$mark_dir" ] \
+      || { echo "wrap.sh session --mark-dir: '$mark_dir' is not a writable directory" >&2; return 64; }
+    mark_dir="$(cd "$mark_dir" && pwd -P)"
+    if [ "$since_json" = "null" ]; then
+      case "${WRAP_SESSION_START:-}" in ''|*[!0-9]*) ;; *) since_json="$WRAP_SESSION_START" ;; esac
+    fi
+  fi
 
   start_epoch="$(date +%s)"; start=$(( start_epoch * 1000 ))
   tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   _session_open_states >/dev/null || { rm -f "$tmp"; return 1; }
-  for arg in "${repos_args[@]}"; do _session_repo_json "$arg" >> "$tmp" || { rm -f "$tmp"; return 1; }; done
+  for arg in "${repos_args[@]}"; do
+    # With --mark-dir, step 0's writer check and mark ride the same call, taken before the
+    # repo is read: one mark file per repo, keyed by its slash-free path.
+    wjson=""
+    if [ -n "$mark_dir" ]; then
+      key="$(_session_abs_path "$arg" | sed 's#^/##; s#/#-#g')"
+      if [ "${#selfs[@]}" -eq 0 ]; then
+        wjson="$(_session_writers_json "$arg" "$since_json" "" "$mark_dir/writers-$key.json")"
+      else
+        wjson="$(_session_writers_json "$arg" "$since_json" "" "$mark_dir/writers-$key.json" "${selfs[@]}")"
+      fi
+    fi
+    repo_out="$(_session_repo_json "$arg")" || { rm -f "$tmp"; return 1; }
+    if [ -n "$wjson" ]; then
+      printf '%s' "$repo_out" | jq -c --argjson w "$wjson" '. + {writers:$w}' >> "$tmp"
+    else
+      printf '%s\n' "$repo_out" >> "$tmp"
+    fi
+  done
   repos="$(jq -s . "$tmp" 2>/dev/null)"; [ -n "$repos" ] || repos='[]'
   rm -f "$tmp"
+  [ -n "$refs" ] && named="$(_session_named_prs_json "$refs")"
+  [ -n "$named" ] || named='null'
   config="$(_session_config_json "$follow")"
   activity="$(_session_activity_json)"
   end=$(( $(date +%s) * 1000 )); duration=$(( end - start ))
 
-  jq -cn --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson started_epoch "$start_epoch" \
-    --argjson duration_ms "$duration" \
+  out="$(jq -cn --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson started_epoch "$start_epoch" \
+    --argjson duration_ms "$duration" --argjson named "$named" \
     --argjson repos "$repos" --argjson config "$config" --argjson activity "$activity" \
     '{schema:"wrap-session/1",generated_at:$started_at,generated_at_epoch:$started_epoch,duration_ms:$duration_ms,
-      config:$config.wrap,activity_log:$activity,repos:$repos,
+      config:$config.wrap,activity_log:$activity,named_prs:$named,repos:$repos,
       summary:{repos:($repos|length),
         invalid_repos:([$repos[] | select(.is_repo != true)] | length),
         open_own_prs:([$repos[].pull_requests.open_own[]?] | length),
         pending_prs:([$repos[].pull_requests.open_own[]? | select((.checks.pending // 0) > 0)] | length),
+        named_prs:(($named.rows // []) | length),
+        foreign_activity_repos:([$repos[] | select(.writers.foreign_activity == true)] | length),
         sweep_would_remove:([$repos[].sweep.document.summary.would_remove? // 0] | add // 0),
-        sweep_rows:([$repos[].sweep.document.repos[]?.rows[]?] | length)}}'
+        sweep_rows:([$repos[].sweep.document.repos[]?.rows[]?] | length)}}')"
+  if [ "$summary" = 1 ]; then
+    _session_summary_text "$out"
+  else
+    printf '%s\n' "$out"
+  fi
   return 0
 }

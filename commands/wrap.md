@@ -12,26 +12,25 @@ Run after `/kit:ship`, at session end, or when the operator asks to land work. N
 
 The distill half is the candidate scan, both seams, steps 7a-7c, and the drain. It is on unless the operator root config sets `wrap.distill = false`; `harvest` hands it to the harvest sweep only when `<state>/sweep/installed` exists and `harvest.enable` is true. With distill off, skip those distill steps by name and report `SKIPPED: distill off`. The retro is landing, not distill, and still runs when its ledger condition is met. Harvest mode reports `SKIPPED: distill runs in the harvest sweep`; in phase 1 the sweep reports candidates and builds none. Read `harvest_sweep.py --status` for the newest report. When the knob resolves as true but the marker is absent, the FYI row says `not installed on this host`. An explicit one-shot distill means the sweep will also see this session.
 
-**Wrapping another session.** Never scan the wrapper's empty context. Resolve it with `bin/session recall --name`, list worker transcripts with `bin/session recall --subagents`, confirm the target with `bin/session recall --tail <id>` and check its hint against `git` or `gh`, collect the target and pickup transcript paths, dispatch one read-only Sonnet miner, and use only its candidate list and landing facts. The lead never reads a transcript into its own context.
+**Wrapping another session.** Never scan the wrapper's empty context. Use the transcript path the operator or the dispatch gives; when you have only a name, resolve it with `bin/session recall --name`. Then make ONE digest call: `bin/session recall --replies <transcript>`, every turn's prompt and final reply. That digest is the only transcript read. It names the repos, the PRs, the board rows, and the operator's open asks. Only when the digest cannot name the landing facts (a turn ended with no final reply), list worker transcripts with `bin/session recall --subagents` and dispatch one read-only Sonnet miner; use only its candidate list and landing facts. The lead never reads a transcript into its own context.
 
 ## Start gather
 
-Bracket timing: `bash lib/gate/gate-ledger.sh outcome <rid> wrap start`. Resolve each main checkout once from a worktree with `git -C <cwd> rev-parse --path-format=absolute --git-common-dir` minus `/.git`. Before the gather reads a repo, pass one `--self` for every worktree the target session owns: its EnterWorktree, every `agent-*` subagent worktree, and every `wrap start` worktree. Record the writer mark then, under a slash-free repo key:
+Bracket timing: `bash lib/gate/gate-ledger.sh outcome <rid> wrap start`. Resolve each main checkout once from a worktree with `git -C <cwd> rev-parse --path-format=absolute --git-common-dir` minus `/.git`. Pass one `--self` for every worktree the target session owns: its EnterWorktree, every `agent-*` subagent worktree, and every `wrap start` worktree. Pass every PR the digest names, own or not, in `--prs`. Then run the whole gather as ONE call:
 
 ```bash
-writers_mark="$scratch/writers-<repo-key>.json"
-bin/wrap session --writers --since <session-start-epoch> --mark "$writers_mark" [--self <session-worktree>]... <repo>
+bin/wrap session --summary --prs <owner/name#n>,... --mark-dir "$scratch" --since <session-start-epoch> [--self <session-worktree>]... [--follow-mode lanes|all] <repo>...
 ```
 
-This first run is step 0's check for activity before the wrap: its `foreign_activity` (an `index.lock`, or a reflog row newer than the session start in any worktree except the session's own, the main checkout included) stops the repo exactly as the landing pass describes. Use the target session's real start epoch; without one, use the time this wrap started.
+- `--prs` reads every named PR live, in one batched GitHub call: state, merged, mergedAt, merge commit, head branch. A PR's state in the report comes from this read, never from the transcript.
+- `--mark-dir` is step 0's check for activity before the wrap, taken per repo before the repo is read. It records each writer mark as `writers_mark="$scratch/writers-<repo-key>.json"`, the repo's absolute path without its leading slash and with `/` as `-`; the `writers` line prints the path. Its `foreign_activity` (an `index.lock`, or a reflog row newer than the session start in any worktree except the session's own, the main checkout included) stops the repo exactly as the landing pass describes. Use the target session's real start epoch; without one, use the time this wrap started.
+- `--summary` prints every field this command reads, one fact per line. Read it once. `--json` prints the same gather as one `wrap-session/1` document for a tool; never re-read either with `jq`.
 
-Then run the start gather, saving the JSON:
+The gather holds config knobs, activity-log state, the named PRs, and per repo the checkout, dirty files, worktrees, writer facts, active board rows, handoffs, own open PRs with check totals and gates, recent merge deploy state, and the sweep report. Treat it as facts, not as proof of intent. Rows this session did not touch stay untouched.
 
-```bash
-bin/wrap session --json [--follow-mode lanes|all] <repo>... > "$scratch/session.json"
-```
+**What the gather replaces.** Run none of these when the gather covers the fact: `git status`, `git for-each-ref` or any other git ref read; `wrap scan`; a grep, `rg`, `jq` or Read over the transcript; a re-read of the gather; `gh pr view` one PR at a time (put the PR in `--prs`). The target is 10 lead calls per wrap: this file, the digest, the gather, the step 7b lookups, `flick-7b`, and only the writes a decision needs.
 
-The document is `wrap-session/1`: config knobs, activity-log state, and per repo the checkout, dirty files, worktrees, reflog and index-lock facts, active board rows, handoffs, own open PRs with check totals and gates, recent merge deploy state, and the sweep report. Treat it as facts, not as proof of intent. Rows this session did not touch stay untouched. Save the target session's real start epoch when known; otherwise `.generated_at_epoch` is the fallback writer-check threshold when no mark exists.
+**Handed-off work.** A change the session handed to another agent or bot ("X will open the PR") has no ref in the digest. Find it with one `gh pr list --repo <owner/name> --state all --search "<words>"` and state only what that live read shows. Never call a PR or a handed-off change pending, open, or merged from the transcript alone.
 
 `config` carries the root-only values of `wrap.distill`, `wrap.before`, `wrap.after`, `wrap.merge_own_prs`, `wrap.tidy_worktrees`, `wrap.delete_merged_remote_branches`, `wrap.carry_stray_lines`, `wrap.autoland_carry`, `wrap.build_candidates`, `kit_config_get_root wrap.build_lanes`, `wrap.drain_staged`, and the mode that `bin/wrap follow-mode [lanes|all]` resolves. Every false knob turns its write into a report line and earns a `STATE` row.
 
@@ -78,7 +77,9 @@ The after seam invokes the configured `wrap.after` skill after landing. Empty is
 
 ## Report
 
-Before drafting, run one final read-only gather over the same repos: `bin/wrap session --json <repo>... > "$scratch/session-final.json"`. `Left alone` uses that final gather, never memory or the start snapshot. Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. The shape is:
+When any write step ran, run one final read-only gather over the same repos before drafting: `bin/wrap session --summary <repo>...`. `Left alone` uses that final gather, never memory or the start snapshot. When no write ran (a dry run, or nothing to land), the start gather is the final state; do not gather again.
+
+**Needs-you check, before writing `NOTHING`.** Walk the digest's replies, newest first, and list every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. Each one is either proven done by a gather row or a live read, or it goes under `Needs you`. When unsure, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing. Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. The shape is:
 
 ```markdown
 ## Wrap: <session slug, 3 to 6 words>

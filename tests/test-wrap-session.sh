@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-wrap-session.sh -- the read-only session gather: schema, PR checks, deploy state,
-# the sweep seam and its apply dry-run fallback, and the no-write contract.
+# the sweep seam and its apply dry-run fallback, the no-write contract, and the one-call
+# gather: named PRs read live in one GraphQL batch (--prs), the --summary view, --mark-dir.
 # modules under test: lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-scan.sh lib/wrap/wrap-session.sh lib/wrap/wrap-ci.sh lib/wrap/wrap-merge.sh
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
@@ -235,6 +236,142 @@ BOARD
 out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>/dev/null)"; rc=$?
 chk "a state with a regex character still exits 0" "$rc"
 jqok "a state is matched by equality: a.b is open, aXb is not" "$out" '[.repos[0].board.rows[].id] == ["DK-201","DK-203"]'
+
+# ===========================================================================
+# The one-call gather: --prs (named PRs, one batched GraphQL read), --summary, --mark-dir.
+# ===========================================================================
+
+make_clone prs rmain main main
+clone="$TMPD/clone-prs"
+fake="$TMPD/fake-wrap-prs"
+cat > "$fake" <<FAKE
+#!/usr/bin/env bash
+[ "\${1:-}" = sweep ] && { cat "$KIT_DIR/tests/fixtures/wrap-sweep-fixture.json"; exit 0; }
+exit 64
+FAKE
+chmod +x "$fake"
+
+# A gh in front of the shared stub: it answers `api graphql` from GQL_STUB_JSON, logs the query,
+# and hands every other call to the shared stub. GQL_STUB_RC simulates a partial-error exit.
+mkdir -p "$TMPD/gh-gql"
+cat > "$TMPD/gh-gql/gh" <<'GHGQL'
+#!/usr/bin/env bash
+if [ "${1:-} ${2:-}" = "api graphql" ]; then
+  printf '%s\n' "$*" >> "$GQL_STUB_CALLS"
+  printf '%s\n' "$GQL_STUB_JSON"
+  exit "${GQL_STUB_RC:-0}"
+fi
+exec "$TMPD_STUB_GH" "$@"
+GHGQL
+chmod +x "$TMPD/gh-gql/gh"
+export TMPD_STUB_GH="$TMPD/stub/gh" GQL_STUB_CALLS="$TMPD/gql.calls"
+gather() { PATH="$TMPD/gh-gql:$PATH" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session "$@"; }
+
+gql_doc='{"data":{
+  "r0":{"p6190":{"number":6190,"title":"feat: verbatim post","url":"https://github.com/acme/ops/pull/6190","state":"MERGED","merged":true,"mergedAt":"2026-11-26T04:30:12Z","mergeCommit":{"oid":"eb792834f92d0000000000000000000000000000"},"headRefName":"feat/post","baseRefName":"main","isDraft":false,"author":{"login":"me"}},
+        "p7":{"number":7,"title":"still open","url":"https://github.com/acme/ops/pull/7","state":"OPEN","merged":false,"mergedAt":null,"mergeCommit":null,"headRefName":"feat/x","baseRefName":"main","isDraft":false,"author":{"login":"me"}},
+        "p999":null},
+  "r1":{"p1051":{"number":1051,"title":"fix(link-bot): same chat","url":"https://github.com/acme/dots/pull/1051","state":"MERGED","merged":true,"mergedAt":"2026-11-26T04:47:05Z","mergeCommit":{"oid":"4cf53e1aee370000000000000000000000000000"},"headRefName":"fix/same-chat","baseRefName":"main","isDraft":false,"author":{"login":"me"}}}},
+ "errors":[{"type":"NOT_FOUND","path":["r0","p999"],"message":"Could not resolve to a PullRequest with the number of 999."}]}'
+
+# ===========================================================================
+echo "=== --prs: every named PR, one batched GraphQL call, live state ==="
+# ===========================================================================
+: > "$GQL_STUB_CALLS"
+out="$(GQL_STUB_JSON="$gql_doc" GQL_STUB_RC=1 gather --json --prs "acme/ops#6190,acme/ops#7" --prs https://github.com/acme/dots/pull/1051 --prs acme/ops#999 --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
+chk "a gather with --prs exits 0 even when gh exits 1 on a partial error" "$rc"
+chk "four distinct refs across two repos cost exactly one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ]; echo $?)"
+q="$(cat "$GQL_STUB_CALLS")"
+chk_has "the query aliases the first repo" "$q" 'r0: repository(owner: "acme", name: "ops")'
+chk_has "the query aliases the second repo" "$q" 'r1: repository(owner: "acme", name: "dots")'
+chk_has "the query reads the merge state live" "$q" "merged mergedAt mergeCommit { oid } headRefName"
+jqok "every ref is a row, duplicates folded, in input order" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/ops#7","acme/dots#1051","acme/ops#999"]'
+jqok "a merged PR carries state, merged, mergedAt, merge commit and head branch" "$out" '.named_prs.rows[0] | .state == "MERGED" and .merged == true and .merged_at == "2026-11-26T04:30:12Z" and .merge_sha == "eb792834f92d0000000000000000000000000000" and .head_branch == "feat/post" and .error == null'
+jqok "an open PR reads OPEN, never a cached merged state" "$out" '.named_prs.rows[1] | .state == "OPEN" and .merged == false and .merge_sha == null'
+jqok "a URL ref resolves like owner/name#n" "$out" '.named_prs.rows[2] | .number == 1051 and .state == "MERGED"'
+jqok "an unresolvable PR stays a row with GitHub's error" "$out" '.named_prs.rows[3] | (.error | test("Could not resolve")) and .state == null'
+jqok "the read is stamped and counted" "$out" '(.named_prs.read_at | test("^20")) and .named_prs.gh_state == "ok" and .summary.named_prs == 4'
+
+out="$(GQL_STUB_JSON='not json' GQL_STUB_RC=1 gather --json --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
+chk "a failed GraphQL read still exits 0" "$rc"
+jqok "a failed read keeps the ref as a row with an error" "$out" '.named_prs.rows == [{"ref":"acme/ops#7","error":"graphql read failed"}]'
+
+: > "$GQL_STUB_CALLS"
+out="$(GH_STUB_UNAUTH=1 GQL_STUB_JSON="$gql_doc" gather --json --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
+chk "an unauthenticated gh still exits 0" "$rc"
+jqok "unauthenticated gh is a field on every named row" "$out" '.named_prs.gh_state == "unauthenticated" and .named_prs.rows[0].error == "gh unauthenticated"'
+chk "an unauthenticated gh makes no GraphQL call" "$([ ! -s "$GQL_STUB_CALLS" ]; echo $?)"
+
+for bad in 'acme/ops' 'acme/ops#x' 'ac"me/ops#1' 'acme/ops#1) { x }' '../x#1'; do
+  out="$(gather --json --prs "$bad" "$clone" 2>&1)"; rc=$?
+  chk "a malformed ref '$bad' is refused with exit 64" "$([ "$rc" -eq 64 ]; echo $?)"
+done
+chk_has "the refusal names the expected shape" "$out" "is not owner/name#n"
+
+out="$(gather --json "$clone" 2>/dev/null)"
+jqok "without --prs the document says named_prs is null" "$out" '.named_prs == null and .summary.named_prs == 0'
+
+# ===========================================================================
+echo "=== --summary: one compact view of the same gather ==="
+# ===========================================================================
+mkdir -p "$clone/_meta"
+cat > "$clone/_meta/BACKLOG.md" <<'BOARD'
+| ID | Title | State |
+|---|---|---|
+| DK-101 | wrap session gather | executing |
+| DK-102 | old shipped row | shipped |
+BOARD
+open7='{"number":7,"title":"wrap the session","headRefName":"feat/wrap","headRefOid":"deadbeefcafe1234567890abcdef1234567890ab","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","reviewDecision":"APPROVED","statusCheckRollup":[{"name":"test","status":"IN_PROGRESS"},{"name":"lint","conclusion":"FAILURE"}],"isDraft":false}'
+sum="$(GH_STUB_PR_7="$open7" GQL_STUB_JSON="$gql_doc" gather --summary --prs acme/ops#6190,acme/ops#999 "$clone" 2>/dev/null)"; rc=$?
+chk "the summary exits 0" "$rc"
+chk "the summary is not JSON" "$(printf '%s' "$sum" | jq -e . >/dev/null 2>&1 && echo 1 || echo 0)"
+chk_has "the header line carries the counts" "$sum" "wrap-session/1 generated_at="
+chk_has "the header counts the named PRs" "$sum" "named_prs=2"
+chk_has "config knobs are one line" "$sum" "config distill="
+chk_has "config carries the follow mode" "$sum" "follow_mode="
+chk_has "the activity log has its line" "$sum" "activity_log configured="
+chk_has "a named merged PR prints its live state and merge commit" "$sum" "pr acme/ops#6190 state=MERGED merged=true merged_at=2026-11-26T04:30:12Z merge=eb792834f92d head=feat/post"
+chk_has "a named PR GitHub cannot resolve prints ERROR" "$sum" "pr acme/ops#999 ERROR Could not resolve"
+chk_has "the repo line carries branch, counts and fetch state" "$sum" "default=main branch=main ahead=0 behind=0 dirty=1 index_lock=false"
+chk_has "the untracked board dir is a dirty line" "$sum" "dirty ?? _meta/"
+chk_has "worktrees are listed" "$sum" "worktree $TMPD_P/wt-prs-clean branch=wt-clean"
+chk_has "an open board row is listed" "$sum" "row DK-101 executing wrap session gather"
+chk_no "a terminal board row is not listed" "$sum" "DK-102"
+chk_has "an own open PR prints gate and check totals" "$sum" "open #7 gate="
+chk_has "an own open PR prints pending and failed counts" "$sum" "checks=2/pending 1/failed 1"
+chk_has "a failing check is named" "$sum" "check lint - FAILURE"
+chk_has "a running check is named" "$sum" "check test IN_PROGRESS pending"
+chk_has "the sweep collapses to verdict counts" "$sum" "sweep keep="
+chk_has "a non-keep sweep row is listed with its reason" "$sum" "would_remove worktree fix/a PR #12 merged, clean"
+chk_no "keep sweep rows are only counted" "$sum" "fresh branch, no own commits"
+txt="$(GH_STUB_PR_7="$open7" gather --text "$clone" 2>/dev/null)"
+chk_has "--text on the gather is the summary view" "$txt" "wrap-session/1 generated_at="
+out="$(gather --json --summary "$clone" 2>&1)"; rc=$?
+chk "--json with --summary is refused" "$([ "$rc" -eq 64 ]; echo $?)"
+
+# ===========================================================================
+echo "=== --mark-dir: step 0's writer check rides the gather ==="
+# ===========================================================================
+mkdir -p "$TMPD/marks"; marks="$TMPD/marks"
+since=$(( $(date +%s) - 3600 ))
+out="$(gather --json --mark-dir "$marks" --since "$since" --self "$TMPD/wt-prs-clean" "$clone" 2>/dev/null)"; rc=$?
+chk "a gather with --mark-dir exits 0" "$rc"
+key="$(cd "$clone" && pwd -P | sed 's#^/##; s#/#-#g')"
+marks="$(cd "$marks" && pwd -P)"
+chk "the mark file is written under a slash-free repo key" "$([ -f "$marks/writers-$key.json" ]; echo $?)"
+jqok "the repo row carries the writer facts and the mark path" "$out" ".repos[0].writers.schema == \"wrap-writers/1\" and .repos[0].writers.writer_mark.write == \"$marks/writers-$key.json\" and .repos[0].writers.since == $since"
+chk "the written mark passes the later --check-mark" "$("$WRAP" session --writers --check-mark "$marks/writers-$key.json" --self "$TMPD/wt-prs-clean" "$clone" 2>/dev/null | jq -e '.writer_mark.valid == true' >/dev/null; echo $?)"
+gda="$(git -C "$clone" rev-parse --path-format=absolute --git-dir)"
+: > "$gda/index.lock"
+sum="$(gather --summary --mark-dir "$marks" --self "$TMPD/wt-prs-clean" "$clone" 2>/dev/null)"
+rm -f "$gda/index.lock"
+chk_has "foreign activity shows in the summary" "$sum" "writers foreign_activity=true"
+chk_has "the foreign worktree is named" "$sum" "foreign $TMPD_P/clone-prs branch=main index_lock=true"
+chk_has "the header counts repos with foreign activity" "$sum" "foreign_activity_repos=1"
+out="$(gather --json --mark "$TMPD/x.json" "$clone" 2>&1)"; rc=$?
+chk "--mark on the gather is refused (it belongs to --writers)" "$([ "$rc" -eq 64 ]; echo $?)"
+out="$("$WRAP" session --writers --prs acme/ops#1 "$clone" 2>&1)"; rc=$?
+chk "--prs on --writers is refused" "$([ "$rc" -eq 64 ]; echo $?)"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
