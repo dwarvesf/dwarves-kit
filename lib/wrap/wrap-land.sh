@@ -1169,7 +1169,7 @@ _land_tidy() {
         echo "     ${branch} changed since it was checked; branch left in place" >&2
         return 2
       fi
-      if git -C "$repo" branch -D "$branch" >/dev/null 2>&1; then
+      if _delete_branch_leased "$repo" "$branch" "$tip" >/dev/null 2>&1; then
         echo "     deleted ${branch}"
       else
         echo "     FAILED delete ${branch}" >&2
@@ -1213,7 +1213,7 @@ _land_tidy() {
   echo "     removed worktree ${wt}"
   _LAND_WT=removed
   _run_seam_workspace_rm "$(kit_config_get_root wrap.workspace_rm "")" "$wt" "$repo" >/dev/null
-  if git -C "$repo" branch -D "$branch" >/dev/null 2>&1; then
+  if _delete_branch_leased "$repo" "$branch" "$tip" >/dev/null 2>&1; then
     echo "     deleted ${branch}"
   else
     echo "     FAILED delete ${branch}" >&2

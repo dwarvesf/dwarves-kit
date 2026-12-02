@@ -115,42 +115,180 @@ _sweep_lock_alive() {
   return 1
 }
 
+_sweep_pid_lstart() {
+  LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
+# _sweep_pid_etime <pid> -- elapsed runtime of <pid> in whole seconds (POSIX ps -o etime=).
+_sweep_pid_etime() {
+  local p="$1" raw
+  raw="$(LC_ALL=C ps -p "$p" -o etime= 2>/dev/null)" || return 1
+  raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
+  [ -n "$raw" ] || return 1
+  awk -v s="$raw" 'BEGIN {
+    d = 0
+    if (index(s, "-") > 0) {
+      split(s, a, "-")
+      d = a[1] + 0
+      s = a[2]
+    }
+    n = split(s, t, ":")
+    if (n == 2) print d * 86400 + t[1] * 60 + t[2]
+    else if (n == 3) print d * 86400 + t[1] * 3600 + t[2] * 60 + t[3]
+    else exit 1
+  }'
+}
+
+# _sweep_lock_pid_recycled <pid> <lock_dir> -- 0 when <pid> started after the lock was created
+# (recycled pid) or its start timestamp differs from <lock_dir>/start.
+_sweep_lock_pid_recycled() {
+  local p="$1" ldir="$2" saved_start="" cur_start="" pid_etime="" lock_mtime="" pmtime="" now_s="" lock_age=""
+  if [ -r "$ldir/start" ]; then
+    saved_start="$(cat "$ldir/start" 2>/dev/null || true)"
+    if [ -n "$saved_start" ]; then
+      cur_start="$(_sweep_pid_lstart "$p")"
+      [ -n "$cur_start" ] && [ "$saved_start" != "$cur_start" ] && return 0
+    fi
+  fi
+  pid_etime="$(_sweep_pid_etime "$p")" || return 1
+  lock_mtime="$(_sweep_lock_mtime "$ldir")"
+  if [ -e "$ldir/pid" ]; then
+    pmtime="$(_sweep_lock_mtime "$ldir/pid")"
+    if [ -n "$pmtime" ] && { [ -z "$lock_mtime" ] || [ "$pmtime" -lt "$lock_mtime" ]; }; then
+      lock_mtime="$pmtime"
+    fi
+  fi
+  [ -n "$lock_mtime" ] || return 1
+  now_s="$(date +%s)"
+  lock_age=$(( now_s - lock_mtime ))
+  # A genuine holder started before or when it created the lock (pid_etime >= lock_age modulo
+  # integer-second truncation, 2s slack). Strictly newer start means the pid was recycled.
+  [ $(( lock_age - pid_etime )) -gt 2 ] && return 0
+  return 1
+}
+
+# _sweep_lock_gate_enter <gate_file> [timeout_secs] -- kernel flock(2) on fd 9 to serialize
+# lock acquisition and stale reclaim so two reclaimers can never evict a live holder.
+# The gate file stays in place; fd 9 is closed as soon as the handshake finishes.
+_sweep_lock_gate_enter() {
+  local gf="$1" limit="${2:-10}" rc=0
+  [ -n "$gf" ] && [ ! -d "$gf" ] || return 1
+  exec 9>>"$gf" 2>/dev/null || return 1
+  if command -v flock >/dev/null 2>&1; then
+    flock -w "$limit" 9 2>/dev/null || rc=$?
+  elif command -v perl >/dev/null 2>&1; then
+    perl -MFcntl=:flock -MPOSIX=sigaction,SIGALRM,_exit -MErrno=EINTR -e '
+      open(my $f, ">&=", 9) or exit 3;
+      my $lim = $ARGV[0];
+      if ($lim <= 0) { exit(flock($f, LOCK_EX|LOCK_NB) ? 0 : 1); }
+      sigaction(SIGALRM, POSIX::SigAction->new(sub { _exit(1) })) or exit 3;
+      alarm($lim);
+      my $ok;
+      until ($ok = flock($f, LOCK_EX)) { last unless $! == EINTR; }
+      alarm(0);
+      exit($ok ? 0 : 1);
+    ' "$limit" 2>/dev/null || rc=$?
+  else
+    rc=1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    exec 9>&- 2>/dev/null || true
+    return 1
+  fi
+  _SWEEP_IN_GATE=1
+  return 0
+}
+
+_sweep_lock_gate_leave() {
+  [ "${_SWEEP_IN_GATE:-0}" = 1 ] || return 0
+  exec 9>&- 2>/dev/null || true
+  _SWEEP_IN_GATE=0
+}
+
+_sweep_lock_write_meta() {
+  local ldir="$1" pid="$2" tok="$3" lstart=""
+  printf '%s\n' "$pid" > "$ldir/pid" 2>/dev/null || true
+  lstart="$(_sweep_pid_lstart "$pid")"
+  [ -n "$lstart" ] && printf '%s\n' "$lstart" > "$ldir/start" 2>/dev/null || true
+  printf '%s\n' "$tok" > "$ldir/token" 2>/dev/null || true
+}
+
+_sweep_lock_release() {
+  local cur_tok="" took_gate=0
+  [ -n "${_SWEEP_LOCK_DIR:-}" ] || return 0
+  if [ "${_SWEEP_IN_GATE:-0}" != 1 ] && [ -n "${_SWEEP_LOCK_GATE:-}" ]; then
+    if _sweep_lock_gate_enter "$_SWEEP_LOCK_GATE" 2; then
+      took_gate=1
+    fi
+  fi
+  if [ -n "${_SWEEP_LOCK_TOKEN:-}" ] && [ -r "${_SWEEP_LOCK_DIR}/token" ]; then
+    cur_tok="$(cat "${_SWEEP_LOCK_DIR}/token" 2>/dev/null || true)"
+    if [ "$cur_tok" = "$_SWEEP_LOCK_TOKEN" ]; then
+      rm -rf "$_SWEEP_LOCK_DIR" 2>/dev/null || true
+    fi
+  else
+    rm -rf "$_SWEEP_LOCK_DIR" 2>/dev/null || true
+  fi
+  _SWEEP_LOCK_DIR=""
+  [ "$took_gate" = 1 ] && _sweep_lock_gate_leave
+  return 0
+}
+
 _sweep_one_repo() {
   local repo="$1" out_json="$2" out_human="$3" ghs="$4"
   local lock_base="${XDG_STATE_HOME:-$HOME/.local/state}/wrap/locks"
   mkdir -p "$lock_base" 2>/dev/null || true
   local mypid="${BASHPID:-}"
   [ -n "$mypid" ] || mypid="$(exec sh -c 'echo $PPID' 2>/dev/null)"
-  local stale_msg="" lock_acquired=0
-  _SWEEP_LOCK_DIR="$lock_base/$(_sweep_path_sha1 "$repo")"
-  if mkdir "$_SWEEP_LOCK_DIR" 2>/dev/null; then
-    lock_acquired=1
-  else
-    local holder_pid="" lock_mtime="" now_s="" age="" max_age="${WRAP_SWEEP_LOCK_MAX_AGE:-1800}" stale_reason=""
-    case "$max_age" in ''|*[!0-9]*|0) max_age=1800 ;; esac
-    holder_pid="$(cat "$_SWEEP_LOCK_DIR/pid" 2>/dev/null | tr -dc '0-9')"
-    if [ -n "$holder_pid" ]; then
-      if ! _sweep_lock_alive "$holder_pid"; then
-        stale_reason="reclaimed stale lock (dead pid ${holder_pid})"
-      fi
+  local stale_msg="" lock_acquired=0 lock_dir=""
+  lock_dir="$lock_base/$(_sweep_path_sha1 "$repo")"
+  _SWEEP_LOCK_DIR=""
+  _SWEEP_LOCK_GATE="${lock_dir}.gate"
+  _SWEEP_LOCK_TOKEN="${mypid}.${RANDOM}.$$"
+  _SWEEP_IN_GATE=0
+  trap '_sweep_lock_release' EXIT
+  trap '_sweep_lock_release; exit 130' INT
+  trap '_sweep_lock_release; exit 143' TERM HUP
+
+  if _sweep_lock_gate_enter "$_SWEEP_LOCK_GATE" 10; then
+    if mkdir "$lock_dir" 2>/dev/null; then
+      _SWEEP_LOCK_DIR="$lock_dir"
+      _sweep_lock_write_meta "$lock_dir" "$mypid" "$_SWEEP_LOCK_TOKEN"
+      lock_acquired=1
     else
-      lock_mtime="$(_sweep_lock_mtime "$_SWEEP_LOCK_DIR")"
-      if [ -n "$lock_mtime" ]; then
-        now_s="$(date +%s)"
-        age=$(( now_s - lock_mtime ))
-        [ "$age" -ge "$max_age" ] && stale_reason="reclaimed stale lock (no live pid, age ${age}s)"
+      local holder_pid="" lock_mtime="" now_s="" age="" max_age="${WRAP_SWEEP_LOCK_MAX_AGE:-1800}" stale_reason=""
+      case "$max_age" in ''|*[!0-9]*|0) max_age=1800 ;; esac
+      holder_pid="$(tr -dc '0-9' < "$lock_dir/pid" 2>/dev/null || true)"
+      if [ -n "$holder_pid" ]; then
+        if ! _sweep_lock_alive "$holder_pid"; then
+          stale_reason="reclaimed stale lock (dead pid ${holder_pid})"
+        elif _sweep_lock_pid_recycled "$holder_pid" "$lock_dir"; then
+          stale_reason="reclaimed stale lock (recycled pid ${holder_pid})"
+        elif ! _sweep_lock_alive "$holder_pid"; then
+          stale_reason="reclaimed stale lock (dead pid ${holder_pid})"
+        fi
+      else
+        lock_mtime="$(_sweep_lock_mtime "$lock_dir")"
+        if [ -n "$lock_mtime" ]; then
+          now_s="$(date +%s)"
+          age=$(( now_s - lock_mtime ))
+          [ "$age" -ge "$max_age" ] && stale_reason="reclaimed stale lock (no live pid, age ${age}s)"
+        fi
       fi
-    fi
-    if [ -n "$stale_reason" ]; then
-      local stale_tmp="${_SWEEP_LOCK_DIR}.stale.${mypid}.${RANDOM}"
-      if mv "$_SWEEP_LOCK_DIR" "$stale_tmp" 2>/dev/null; then
-        rm -rf "$stale_tmp" 2>/dev/null || true
-        if mkdir "$_SWEEP_LOCK_DIR" 2>/dev/null; then
-          lock_acquired=1
-          stale_msg="$stale_reason"
+      if [ -n "$stale_reason" ]; then
+        local stale_tmp="${lock_dir}.stale.${mypid}.${RANDOM}"
+        if mv "$lock_dir" "$stale_tmp" 2>/dev/null; then
+          rm -rf "$stale_tmp" 2>/dev/null || true
+          if mkdir "$lock_dir" 2>/dev/null; then
+            _SWEEP_LOCK_DIR="$lock_dir"
+            _sweep_lock_write_meta "$lock_dir" "$mypid" "$_SWEEP_LOCK_TOKEN"
+            lock_acquired=1
+            stale_msg="$stale_reason"
+          fi
         fi
       fi
     fi
+    _sweep_lock_gate_leave
   fi
   if [ "$lock_acquired" != 1 ]; then
     _SWEEP_LOCK_DIR=""
@@ -166,10 +304,6 @@ _sweep_one_repo() {
     }' > "$out_json"
     return 0
   fi
-  printf '%s\n' "$mypid" > "$_SWEEP_LOCK_DIR/pid" 2>/dev/null || true
-  trap 'rm -rf "${_SWEEP_LOCK_DIR:-}"' EXIT
-  trap 'rm -rf "${_SWEEP_LOCK_DIR:-}"; exit 130' INT
-  trap 'rm -rf "${_SWEEP_LOCK_DIR:-}"; exit 143' TERM HUP
 
   local fetch_err first_err def cur rows_file rows_arr err_line=""
   : > "$out_human"

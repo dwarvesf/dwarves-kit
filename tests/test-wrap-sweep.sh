@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319
 # test-wrap-sweep.sh -- sub-goal 01 (batched GraphQL + fallback + local refs) and
 # sub-goal 02 (`wrap sweep` discovery, JSON contract wrap-sweep/1, per-repo locks,
 # error isolation, `wrap.workspace_rm` seam, and post-merge sweep in `land` / `merge`).
@@ -11,13 +12,13 @@ source "$KIT_DIR/tests/lib/wrap-stub.sh"
 export PATH="$TMPD/stub:$PATH"
 export GH_STUB_CALLS="$TMPD/gh.calls"
 export XDG_STATE_HOME="$TMPD/state"
-export KIT_WRAP_SKIP_BUSY_CHECK=1
 mkdir -p "$XDG_STATE_HOME"
 
 sw_mk_repo() { # sw_mk_repo <path> [github_slug]
-  local dir="$1" slug="${2:-}"
-  local seed="$TMPD/seed-$(basename "$dir")-$$-$RANDOM"
-  local bare="$TMPD/bare-$(basename "$dir")-$$-$RANDOM.git"
+  local dir="$1" slug="${2:-}" base seed bare
+  base="$(basename "$dir")"
+  seed="$TMPD/seed-${base}-$$-$RANDOM"
+  bare="$TMPD/bare-${base}-$$-$RANDOM.git"
   mkdir -p "$seed" "$(dirname "$dir")"
   git -C "$seed" init -q
   git -C "$seed" config user.email t@t
@@ -65,7 +66,8 @@ sw_validate_json() { # sw_validate_json <json_file>
         ((.dirty | type) == "boolean" or .dirty == null) and
         ((.holder | type) == "number" or .holder == null) and
         ((.own_commits | type) == "number" or .own_commits == null) and
-        ((.workspace_rm == "ok" or .workspace_rm == "failed" or .workspace_rm == "timeout") or .workspace_rm == null)
+        ((.workspace_rm == "ok" or .workspace_rm == "failed" or .workspace_rm == "timeout") or .workspace_rm == null) and
+        (((.deleted_tip | type) == "string" and (.deleted_tip | test("^[0-9a-f]{40}$"))) or .deleted_tip == null)
       )
     ) and
     (.summary | keys_unsorted | sort == ["errors","keep","removed","repos","skipped","would_remove"])
@@ -76,7 +78,7 @@ sw_validate_json() { # sw_validate_json <json_file>
 echo "=== 01 speed: batched GraphQL lookup + fallback parity ==="
 # ===========================================================================
 R_SPD="$TMPD_P/spd-repo"
-BARE_SPD="$(sw_mk_repo "$R_SPD" "o/spd")"
+sw_mk_repo "$R_SPD" "o/spd" >/dev/null
 git -C "$R_SPD" checkout -q -b feat/sq-wt main
 echo sq > "$R_SPD/sq.txt"; git -C "$R_SPD" add sq.txt; git -C "$R_SPD" commit -qm "feat: sq-wt"
 SQ_TIP="$(git -C "$R_SPD" rev-parse HEAD)"
@@ -162,8 +164,8 @@ echo "=== 02 discovery: depth 0/1/2, non-repo, wrap.sweep_roots fence ==="
 # ===========================================================================
 EST="$TMPD_P/estate"
 mkdir -p "$EST/org1/app1" "$EST/direct-clean" "$EST/empty-dir"
-B_APP1="$(sw_mk_repo "$EST/org1/app1" "org1/app1")"
-B_DIR="$(sw_mk_repo "$EST/direct-clean")"
+sw_mk_repo "$EST/org1/app1" "org1/app1" >/dev/null
+sw_mk_repo "$EST/direct-clean" >/dev/null
 git -C "$EST/org1/app1" checkout -q -b feat/merged-b main
 echo b > "$EST/org1/app1/b.txt"; git -C "$EST/org1/app1" add b.txt; git -C "$EST/org1/app1" commit -qm "feat: b"
 git -C "$EST/org1/app1" checkout -q main
@@ -368,7 +370,7 @@ git -C "$B_PMM" branch -f main feat/pr-open
 
 export GH_STUB_OPEN_PRS="[{\"number\":77,\"title\":\"feat: prm\",\"headRefName\":\"feat/pr-open\",\"baseRefName\":\"main\",\"headRefOid\":\"${PRM_OID}\",\"isDraft\":false}]"
 export GH_STUB_PR_77="{\"number\":77,\"state\":\"OPEN\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefName\":\"feat/pr-open\",\"headRefOid\":\"${PRM_OID}\",\"baseRefName\":\"main\",\"isDraft\":false,\"isCrossRepository\":false,\"author\":{\"login\":\"me\"},\"statusCheckRollup\":[]}"
-out_merge="$(KIT_CONFIG_OPERATOR="$OP_CFG" "$WRAP" merge --apply --pr 77 "$R_PMM" 2>&1)"; rc=$?
+KIT_CONFIG_OPERATOR="$OP_CFG" "$WRAP" merge --apply --pr 77 "$R_PMM" >/dev/null 2>&1; rc=$?
 chk "wrap merge --apply exits 0 with post-merge sweep" "$rc"
 chk "post-merge sweep after merge removed sibling merged worktree" "$([ ! -e "$TMPD_P/wt-sib-merge" ]; echo $?)"
 
@@ -407,7 +409,7 @@ printf '[wrap]\nworkspace_rm = "%s"\n' "$SEAM_LATE" > "$OP_CFG/kit.toml"
 SW_F1="$TMPD/sweep-fix1.json"
 (
   cd "$TMPD_P/wt-f1-caller" && \
-    KIT_WRAP_SKIP_BUSY_CHECK=0 KIT_CONFIG_OPERATOR="$OP_CFG" \
+    KIT_CONFIG_OPERATOR="$OP_CFG" \
     "$WRAP" sweep --apply --worktrees --json "$R_F1" > "$SW_F1" 2>"$TMPD/sweep-fix1.err"
 ); rc=$?
 [ -s "$PID_LATE_F" ] && late_pid="$(cat "$PID_LATE_F")" || late_pid=""
@@ -434,12 +436,12 @@ PF1_OID="$(git -C "$R_F1M" rev-parse HEAD)"
 git -C "$R_F1M" push -q origin feat/pr-f1m
 git -C "$R_F1M" checkout -q main
 git -C "$B_F1M" branch -f main feat/pr-f1m
-out_f1m="$(
+(
   cd "$TMPD_P/wt-f1m-caller" && \
     GH_STUB_OPEN_PRS="[{\"number\":88,\"title\":\"feat: pf1\",\"headRefName\":\"feat/pr-f1m\",\"baseRefName\":\"main\",\"headRefOid\":\"${PF1_OID}\",\"isDraft\":false}]" \
     GH_STUB_PR_88="{\"number\":88,\"state\":\"OPEN\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"headRefName\":\"feat/pr-f1m\",\"headRefOid\":\"${PF1_OID}\",\"baseRefName\":\"main\",\"isDraft\":false,\"isCrossRepository\":false,\"author\":{\"login\":\"me\"},\"statusCheckRollup\":[]}" \
-    KIT_CONFIG_OPERATOR="$TMPD_P/no-op-cfg" "$WRAP" merge --apply --pr 88 "$R_F1M" 2>&1
-)"; rc=$?
+    KIT_CONFIG_OPERATOR="$TMPD_P/no-op-cfg" "$WRAP" merge --apply --pr 88 "$R_F1M" >/dev/null 2>&1
+); rc=$?
 chk "fix1 wrap merge --apply exits 0 when run from inside merged sibling worktree" "$rc"
 chk "fix1 wrap merge post-merge sweep keeps caller worktree intact" "$([ -d "$TMPD_P/wt-f1m-caller" ]; echo $?)"
 
@@ -452,16 +454,18 @@ else
 fi
 L_DIR="$XDG_STATE_HOME/wrap/locks/$L_HASH"
 
-# 3a) live PID + backdated mtime -> still skipped: "locked" (liveness before age)
-rm -rf "$L_DIR"; mkdir -p "$L_DIR"
+# 3a) live PID older than the lock + age >= max_age -> still skipped: "locked" (liveness before age)
+rm -rf "$L_DIR"
 sleep 30 >/dev/null 2>&1 & live_lock_pid=$!
+sleep 1
+mkdir -p "$L_DIR"
 printf '%s\n' "$live_lock_pid" > "$L_DIR/pid"
-touch -t 202001010000 "$L_DIR"
+sleep 2
 SW_LK_LIVE="$TMPD/sweep-lock-live.json"
-"$WRAP" sweep --json "$L_REPO" > "$SW_LK_LIVE" 2>/dev/null; rc=$?
+WRAP_SWEEP_LOCK_MAX_AGE=1 "$WRAP" sweep --json "$L_REPO" > "$SW_LK_LIVE" 2>/dev/null; rc=$?
 kill "$live_lock_pid" 2>/dev/null || true; wait "$live_lock_pid" 2>/dev/null || true
-chk "fix1 backdated lock with live pid stays locked (exit 3)" "$([ "$rc" -eq 3 ]; echo $?)"
-chk "fix1 backdated lock with live pid reports skipped=locked" \
+chk "fix1 aged lock with live pid stays locked (exit 3)" "$([ "$rc" -eq 3 ]; echo $?)"
+chk "fix1 aged lock with live pid reports skipped=locked" \
   "$(jq -e '.repos[0].skipped == "locked"' "$SW_LK_LIVE" >/dev/null 2>&1; echo $?)"
 
 # 3b) dead PID (fresh mtime) -> reclaimed and logged
