@@ -284,7 +284,7 @@ chk "four distinct refs across two repos cost exactly one GraphQL call" "$([ "$(
 q="$(cat "$GQL_STUB_CALLS")"
 chk_has "the query aliases the first repo" "$q" 'r0: repository(owner: "acme", name: "ops")'
 chk_has "the query aliases the second repo" "$q" 'r1: repository(owner: "acme", name: "dots")'
-chk_has "the query reads the merge state live" "$q" "merged mergedAt mergeCommit { oid } headRefName"
+chk_has "the query reads the merge state live" "$q" "merged mergedAt mergeCommit { oid statusCheckRollup { state } } headRefName"
 jqok "every ref is a row, duplicates folded, in input order" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/ops#7","acme/dots#1051","acme/ops#999"]'
 jqok "a merged PR carries state, merged, mergedAt, merge commit and head branch" "$out" '.named_prs.rows[0] | .state == "MERGED" and .merged == true and .merged_at == "2026-11-26T04:30:12Z" and .merge_sha == "eb792834f92d0000000000000000000000000000" and .head_branch == "feat/post" and .error == null'
 jqok "an open PR reads OPEN, never a cached merged state" "$out" '.named_prs.rows[1] | .state == "OPEN" and .merged == false and .merge_sha == null'
@@ -330,7 +330,7 @@ chk_has "the header counts the named PRs" "$sum" "named_prs=2"
 chk_has "config knobs are one line" "$sum" "config distill="
 chk_has "config carries the follow mode" "$sum" "follow_mode="
 chk_has "the activity log has its line" "$sum" "activity_log configured="
-chk_has "a named merged PR prints its live state and merge commit" "$sum" "pr acme/ops#6190 state=MERGED merged=true merged_at=2026-11-26T04:30:12Z merge=eb792834f92d head=feat/post"
+chk_has "a named merged PR prints its live state and merge commit" "$sum" "pr acme/ops#6190 state=MERGED merged=true merged_at=2026-11-26T04:30:12Z merge=eb792834f92d merge_checks=- head=feat/post"
 chk_has "a named PR GitHub cannot resolve prints ERROR" "$sum" "pr acme/ops#999 ERROR Could not resolve"
 chk_has "the repo line carries branch, counts and fetch state" "$sum" "default=main branch=main ahead=0 behind=0 dirty=1 index_lock=false"
 chk_has "the untracked board dir is a dirty line" "$sum" "dirty ?? _meta/"
@@ -372,6 +372,34 @@ out="$(gather --json --mark "$TMPD/x.json" "$clone" 2>&1)"; rc=$?
 chk "--mark on the gather is refused (it belongs to --writers)" "$([ "$rc" -eq 64 ]; echo $?)"
 out="$("$WRAP" session --writers --prs acme/ops#1 "$clone" 2>&1)"; rc=$?
 chk "--prs on --writers is refused" "$([ "$rc" -eq 64 ]; echo $?)"
+
+# ===========================================================================
+echo "=== --transcript: the script reads repos, PR URLs and the opening epoch ==="
+# ===========================================================================
+tdir="$TMPD/projects/sess"; mkdir -p "$tdir/abc/subagents"
+tfile="$tdir/abc.jsonl"
+gone="$clone/.claude/worktrees/removed-since"
+jq -cn --arg cwd "$TMPD/wt-prs-clean" '{type:"user",timestamp:"2026-11-26T04:00:00.123Z",cwd:$cwd,message:{role:"user",content:"land it"}}' > "$tfile"
+jq -cn --arg cmd "git -C \"$gone\" status && cd /nonexistent-root-dir && ls" --arg fp "$clone/README.md" \
+  '{type:"assistant",timestamp:"2026-11-26T04:01:00Z",message:{content:[{type:"tool_use",name:"Bash",input:{command:$cmd}},{type:"tool_use",name:"Edit",input:{file_path:$fp}}]}}' >> "$tfile"
+jq -cn '{type:"user",timestamp:"2026-11-26T04:02:00Z",message:{content:[{type:"tool_result",content:"opened https://github.com/acme/ops/pull/6190 ok"}]}}' >> "$tfile"
+jq -cn '{type:"assistant",timestamp:"2026-11-26T04:03:00Z",message:{content:[{type:"text",text:"see https://github.com/acme/dots/pull/1051"}]}}' > "$tdir/abc/subagents/agent-1.jsonl"
+want_epoch="$(jq -n '"2026-11-26T04:00:00Z" | fromdateiso8601')"
+: > "$GQL_STUB_CALLS"
+out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" 2>/dev/null)"; rc=$?
+clone_p="$(cd "$clone" && pwd -P)"
+chk "a gather with only --transcript exits 0" "$rc"
+jqok "the opening epoch is the first timestamp, fraction dropped" "$out" ".transcript.started_at_epoch == $want_epoch and .since == $want_epoch"
+jqok "a cwd, an Edit path and a removed worktree all resolve to one main checkout" "$out" ".transcript.repos == [\"$clone_p\"] and [.repos[].path] == [\"$clone_p\"]"
+jqok "PR URLs come from the lead and subagent transcripts" "$out" '.transcript.prs == ["acme/ops#6190","acme/dots#1051"] and .transcript.subagent_transcripts == 1'
+jqok "the transcript PRs are read live with the named ones" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/dots#1051"] and .named_prs.rows[1].state == "MERGED"'
+chk "transcript PRs and --prs still cost one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ]; echo $?)"
+out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" --prs acme/ops#7 --since 1700000000 "$clone" 2>/dev/null)"
+jqok "an explicit --since wins and a named repo is not gathered twice" "$out" '.since == 1700000000 and (.repos | length) == 1 and ([.named_prs.rows[].ref] | index("acme/ops#7")) != null'
+sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tfile" 2>/dev/null)"
+chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 repos=$clone_p prs=2"
+out="$(gather --json --transcript "$TMPD/no-such.jsonl" "$clone" 2>&1)"; rc=$?
+chk "a missing transcript file is refused" "$([ "$rc" -eq 64 ]; echo $?)"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

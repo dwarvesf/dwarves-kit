@@ -557,6 +557,44 @@ _session_config_json() {
       build_lanes:$build_lanes,drain_staged:$drain_staged,follow_mode:$follow_mode,follow_lanes:$follow_lanes}}'
 }
 
+# _session_transcript_json <transcript> -- the landing facts a script can read from a session
+# transcript and its subagent transcripts, so the lead never mines one: the start epoch (first
+# timestamp), every GitHub PR URL, and the main checkout of every repo the session worked in (each
+# cwd, each Edit/Write path, each `git -C` or `cd` target). A path that no longer exists walks up to
+# its nearest existing parent, so a removed worktree still names its repo.
+_session_transcript_json() {
+  local t="$1" start prs paths p d main repos_json
+  local -a tfiles=("$t")
+  for p in "${t%.jsonl}"/subagents/*.jsonl; do [ -f "$p" ] && tfiles+=("$p"); done
+  start="$(jq -r 'select(.timestamp != null) | .timestamp' "$t" 2>/dev/null | head -n 1 \
+    | jq -R 'sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch empty' 2>/dev/null)"
+  case "$start" in ''|*[!0-9]*) start=null ;; esac
+  prs="$(cat "${tfiles[@]}" 2>/dev/null | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
+    | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | head -n 50 | _session_lines_json)"
+  [ -n "$prs" ] || prs='[]'
+  paths="$(jq -r '
+      (select(.cwd != null) | .cwd),
+      (.message.content[]? | select(.type == "tool_use") | .input
+        | ((.file_path // .notebook_path // empty),
+           ((.command // "") | [scan("(?:git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)")[] | .[0]] | .[])))
+    ' "${tfiles[@]}" 2>/dev/null | tr -d "\"'" | sed "s#^~/#$HOME/#" | grep '^/' | awk '!seen[$0]++')"
+  repos_json="$(while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      d="$p"
+      while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+      [ -d "$d" ] && [ "$d" != "/" ] && [ "$d" != "$HOME" ] || continue
+      main="$(_session_main_checkout "$d" 2>/dev/null)" || continue
+      [ -n "$main" ] && [ "$main" != "$HOME" ] && printf '%s\n' "$main"
+    done <<EOF_SESSION_TPATHS | awk '!seen[$0]++' | _session_lines_json
+$paths
+EOF_SESSION_TPATHS
+)"
+  [ -n "$repos_json" ] || repos_json='[]'
+  jq -cn --arg path "$t" --argjson start "$start" --argjson prs "$prs" --argjson repos "$repos_json" \
+    --argjson subagents "$(( ${#tfiles[@]} - 1 ))" \
+    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,prs:$prs,repos:$repos}'
+}
+
 # _session_pr_refs <word>... -- every PR ref as `owner/name#n`, one per line, deduplicated.
 # Accepts `owner/name#n` and `https://github.com/owner/name/pull/n`, comma or space separated.
 # A ref that matches neither shape is an error: it never reaches the GraphQL query text.
@@ -597,7 +635,7 @@ _session_named_prs_json() {
     END {
       printf "query {"
       for (i = 0; i < n; i++) { split(order[i], on, "/"); printf " r%d: repository(owner: \"%s\", name: \"%s\") {%s }", i, on[1], on[2], prs[i] }
-      printf " } fragment F on PullRequest { number title url state merged mergedAt mergeCommit { oid } headRefName baseRefName isDraft author { login } }\n"
+      printf " } fragment F on PullRequest { number title url state merged mergedAt mergeCommit { oid statusCheckRollup { state } } headRefName baseRefName isDraft author { login } }\n"
     }')"
   # gh exits non-zero on a partial GraphQL error but still prints the data, so stdout is read either way.
   out="$(gh api graphql -f query="$query" 2>/dev/null)"
@@ -614,7 +652,8 @@ _session_named_prs_json() {
             // (if ($doc.data // null) == null then "graphql read failed" else "not found" end))}
         else
           {ref:$ref, number:$pr.number, title:$pr.title, url:$pr.url, state:$pr.state, merged:$pr.merged,
-           merged_at:$pr.mergedAt, merge_sha:($pr.mergeCommit.oid // null), head_branch:$pr.headRefName,
+           merged_at:$pr.mergedAt, merge_sha:($pr.mergeCommit.oid // null),
+           merge_checks:($pr.mergeCommit.statusCheckRollup.state // null), head_branch:$pr.headRefName,
            base_branch:$pr.baseRefName, draft:$pr.isDraft, author:($pr.author.login // null), error:null}
         end' | jq -s .)"
   [ -n "$rows" ] || rows='[]'
@@ -629,11 +668,14 @@ _session_summary_text() {
     def sha: if . == null then "-" else .[0:12] end;
     "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
     "config " + (.config | to_entries | map("\(.key)=\(.value | v)") | join(" ")),
+    (.transcript // null | select(. != null) |
+      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length)"),
+    "writer_since=\(.since | v)",
     "activity_log configured=\(.activity_log.configured) target=\(.activity_log.resolved | v) writable=\(.activity_log.writable) error=\(.activity_log.error | v)",
     (.named_prs // null | select(. != null) |
       "named_prs read_at=\(.read_at) gh=\(.gh_state) error=\(.error | v)",
       (.rows[] | if .error then "  pr \(.ref) ERROR \(.error)"
-        else "  pr \(.ref) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) \"\(.title)\"" end)),
+        else "  pr \(.ref) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) merge_checks=\(.merge_checks | v) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) \"\(.title)\"" end)),
     (.repos[] |
       if .is_repo != true then "repo \(.path) NOT A REPO: \(.error | v)" else
         "repo \(.path) slug=\(.github_slug | v) default=\(.default_branch | v) branch=\(.checkout.branch | v) ahead=\(.checkout.ahead | v) behind=\(.checkout.behind | v) dirty=\(.checkout.dirty_files | length) index_lock=\(.checkout.index_lock.present) fetch=\"\(.fetch_error | v)\"",
@@ -710,9 +752,9 @@ _session_repo_json() {
 cmd_session() {
   local json=0 follow="" arg count=0 start end duration tmp repos config activity
   local writers=0 writers_text=0 since_json=null start_epoch writers_out check_mark="" write_mark=""
-  local summary=0 mark_dir="" refs="" named='null' repo_out wjson key out
+  local summary=0 mark_dir="" refs="" named='null' repo_out wjson key out transcript="" tjson='null' since_given=0
   local wusage="usage: wrap.sh session --writers [--since <epoch>] [--check-mark <state>] [--mark <state>] [--self <worktree>]... [--text] <repo>"
-  local gusage="usage: wrap.sh session --json|--summary [--prs owner/name#n,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes|all] <repo> [<repo>...]"
+  local gusage="usage: wrap.sh session --json|--summary [--transcript <jsonl>] [--prs owner/name#n,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes|all] <repo> [<repo>...]"
   local -a repos_args=() selfs=() pr_words=()
   while [ $# -gt 0 ]; do
     arg="$1"
@@ -725,9 +767,11 @@ cmd_session() {
         pr_words+=("$2"); shift 2; continue ;;
       --mark-dir) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
         mark_dir="$2"; shift 2; continue ;;
+      --transcript) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        transcript="$2"; shift 2; continue ;;
       --since) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
         case "$2" in ''|*[!0-9]*) echo "wrap.sh session --since: epoch must be a whole number" >&2; return 64 ;; esac
-        since_json="$2"; shift 2; continue ;;
+        since_json="$2"; since_given=1; shift 2; continue ;;
       --self) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
         selfs+=("$2"); shift 2; continue ;;
       --mark) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
@@ -747,8 +791,8 @@ cmd_session() {
 
   if [ "$writers" = 1 ]; then
     [ "$count" -eq 1 ] || { echo "$wusage" >&2; return 64; }
-    if [ "${#pr_words[@]}" -gt 0 ] || [ -n "$mark_dir" ] || [ "$summary" = 1 ]; then
-      echo "wrap.sh session --writers: --prs, --mark-dir and --summary belong to the gather" >&2; return 64
+    if [ "${#pr_words[@]}" -gt 0 ] || [ -n "$mark_dir" ] || [ "$summary" = 1 ] || [ -n "$transcript" ]; then
+      echo "wrap.sh session --writers: --prs, --mark-dir, --transcript and --summary belong to the gather" >&2; return 64
     fi
     if [ "$since_json" = "null" ]; then
       case "${WRAP_SESSION_START:-}" in ''|*[!0-9]*) ;; *) since_json="$WRAP_SESSION_START" ;; esac
@@ -773,6 +817,27 @@ cmd_session() {
   [ "$writers_text" = 1 ] && summary=1
   if [ "$json" = 1 ] && [ "$summary" = 1 ]; then
     echo "wrap.sh session: --json and --summary are two views of one gather; pick one" >&2; return 64
+  fi
+  # --transcript adds the session's own repos, PR URLs and start epoch, read by the script.
+  if [ -n "$transcript" ]; then
+    [ -f "$transcript" ] || { echo "wrap.sh session --transcript: '$transcript' is not a file" >&2; return 64; }
+    tjson="$(_session_transcript_json "$transcript")"
+    [ -n "$tjson" ] || tjson='null'
+    # A repo named on the command line is not gathered twice: compare symlink-free paths.
+    key=""
+    for arg in ${repos_args[@]+"${repos_args[@]}"}; do key="$key"$'\n'"$(_session_abs_path "$arg")"; done
+    while IFS= read -r arg; do
+      [ -n "$arg" ] || continue
+      case "$key"$'\n' in *$'\n'"$arg"$'\n'*) ;; *) repos_args+=("$arg"); key="$key"$'\n'"$arg" ;; esac
+    done <<EOF_SESSION_TREPOS
+$(printf '%s' "$tjson" | jq -r '.repos[]?' 2>/dev/null)
+EOF_SESSION_TREPOS
+    pr_words+=("$(printf '%s' "$tjson" | jq -r '.prs | join(",")' 2>/dev/null)")
+    if [ "$since_given" = 0 ]; then
+      arg="$(printf '%s' "$tjson" | jq -r '.started_at_epoch // empty' 2>/dev/null)"
+      case "$arg" in ''|*[!0-9]*) ;; *) since_json="$arg" ;; esac
+    fi
+    count="${#repos_args[@]}"
   fi
   { [ "$json" = 1 ] || [ "$summary" = 1 ]; } && [ "$count" -ge 1 ] || { echo "$gusage" >&2; return 64; }
   if [ -n "$write_mark" ] || [ -n "$check_mark" ]; then
@@ -821,10 +886,10 @@ cmd_session() {
   end=$(( $(date +%s) * 1000 )); duration=$(( end - start ))
 
   out="$(jq -cn --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson started_epoch "$start_epoch" \
-    --argjson duration_ms "$duration" --argjson named "$named" \
+    --argjson duration_ms "$duration" --argjson named "$named" --argjson transcript "$tjson" --argjson since "$since_json" \
     --argjson repos "$repos" --argjson config "$config" --argjson activity "$activity" \
     '{schema:"wrap-session/1",generated_at:$started_at,generated_at_epoch:$started_epoch,duration_ms:$duration_ms,
-      config:$config.wrap,activity_log:$activity,named_prs:$named,repos:$repos,
+      config:$config.wrap,activity_log:$activity,transcript:$transcript,since:$since,named_prs:$named,repos:$repos,
       summary:{repos:($repos|length),
         invalid_repos:([$repos[] | select(.is_repo != true)] | length),
         open_own_prs:([$repos[].pull_requests.open_own[]?] | length),
