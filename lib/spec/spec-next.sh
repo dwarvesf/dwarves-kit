@@ -11,11 +11,12 @@
 #   spec-next.sh next         -> the next free number (e.g. "064")
 #   spec-next.sh check <NNN>  -> exit 0 if free, exit 1 (+ where seen) if taken
 #   spec-next.sh reserve      -> atomically claim + print the next free number
+#   Reclaim a spent number: delete its '| SPENT | spec=<NNN> repo=<REPO>' line from $SPEC_RESERVE_FILE (default: <kit-log-dir>/spec-reservations.log).
 #
 # This closes a CONCURRENCY gap the original scan-only version did not: a parallel wave that each calls
 # `next` BEFORE any branch/spec exists all scan the same surfaces and get the SAME number.
 # The scan is correct; the reservation happens too late. `reserve` claims a number under a
-# portable mkdir-mutex and records it in a reservations ledger that `_numbers()` folds in, so
+# kernel flock (lib/goal/goal-lock.sh) and records it in a reservations ledger that `_numbers()` folds in, so
 # a reserved number reads as TAKEN by the very next caller. `next`/`check` are unchanged in
 # contract for the RESERVATION LEDGER: with an empty ledger they behave as before that ledger
 # existed. That is narrower than "byte-identical to the pre-reservation code" in every case:
@@ -48,7 +49,7 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 _git_common_dir() {
   cd "$ROOT" 2>/dev/null || return 1
   local cd_rel; cd_rel="$(git rev-parse --git-common-dir 2>/dev/null)" || return 1
-  CDPATH= cd -- "$cd_rel" 2>/dev/null || return 1
+  CDPATH='' cd -- "$cd_rel" 2>/dev/null || return 1
   pwd -P
 }
 REPO="$(_git_common_dir)" || REPO=""
@@ -63,6 +64,10 @@ if [ -r "$LIB_ROOT/telemetry/kit-log-dir.sh" ]; then
   # shellcheck source=lib/telemetry/kit-log-dir.sh
   source "$LIB_ROOT/telemetry/kit-log-dir.sh" 2>/dev/null || true
 fi
+if [ -r "$LIB_ROOT/goal/goal-lock.sh" ]; then
+  # shellcheck source=lib/goal/goal-lock.sh
+  source "$LIB_ROOT/goal/goal-lock.sh"
+fi
 # shellcheck source=lib/spec/spec-find.sh
 # A stale install without spec-find.sh keeps the root-only lookup (mirrors hooks/ship-gate.sh).
 if ! source "$LIB_ROOT/spec/spec-find.sh" 2>/dev/null; then
@@ -76,8 +81,7 @@ else
 fi
 RES_FILE="${SPEC_RESERVE_FILE:-$RES_DIR/spec-reservations.log}"
 RES_LOCK="$RES_FILE.lock"
-# Abandoned-reservation TTL: a reservation older than this (worker died before creating its
-# branch) stops counting and gets pruned. A stale LOCK dir older than this is reclaimed.
+# Abandoned-reservation TTL: an unrealized reservation older than this stops counting and gets pruned.
 SPEC_RESERVE_TTL="${SPEC_RESERVE_TTL:-86400}"   # 24h in seconds
 
 now_epoch() { date -u +%s; }
@@ -102,6 +106,7 @@ _scan_numbers() {
     wts="$(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')" || wts=""
     [ -n "$wts" ] || wts="$ROOT"
     while IFS= read -r wt; do
+      # shellcheck disable=SC2010
       ls "$wt/docs/specs" 2>/dev/null | grep -oE 'SPEC-[0-9]+' || true # spec-active-ok: numbering scan of another worktree, picks no spec
       spec_files "$wt" | sed 's|.*/||' | grep -oE '^SPEC-[0-9]+' || true
     done <<< "$wts"
@@ -149,14 +154,14 @@ _scan_pr_numbers() {
 _reservations() {
   [ -f "$RES_FILE" ] || return 0
   local cutoff; cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
-  while IFS= read -r line; do
+  while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in *"| RESERVE |"*) ;; *) continue;; esac
     # Anchored to end-of-line (review LOW #4): `repo=` is always the trailing field, so this
     # exact-suffix match stops repo `foo` from also matching a line for `foo-bar`.
-    case "$line" in *"repo=$REPO") ;; *) continue;; esac
+    case "$line" in *" repo=$REPO") ;; *) continue;; esac
     local iso num e
     iso="${line%% | *}"
-    num="$(printf '%s' "$line" | grep -oE 'num=[0-9]+' | head -1 | cut -d= -f2)"
+    num=""; case "$line" in *" num="*) num="${line#* num=}"; num="${num%%[!0-9]*}" ;; esac
     [ -n "$num" ] || continue
     e="$(_iso_to_epoch "$iso")"
     # A line whose timestamp we cannot parse is kept (fail-safe: better to over-reserve than
@@ -166,10 +171,17 @@ _reservations() {
   done < "$RES_FILE"
 }
 
-# The full union readers see: the real scan PLUS live reservations. `_scan_numbers` is the
-# original scan-only body verbatim; folding reservations in is purely additive.
+# Permanent SPENT records for this repo (no TTL; anchored repo= match).
+_spent() {
+  [ -f "$RES_FILE" ] || return 0
+  REPO="$REPO" awk 'BEGIN{s=" repo="ENVIRON["REPO"];sl=length(s)}
+    {p=index($0,"| SPENT | spec="); if(!p||length($0)<sl||substr($0,length($0)-sl+1)!=s) next
+     n=substr($0,p+15,length($0)-sl-(p+15)+1); if(n~/^[0-9]+$/) printf "%03d\n",n+0}' "$RES_FILE"
+}
+
+# The full union readers see: the real scan PLUS live reservations and permanent SPENT records.
 _numbers() {
-  { _scan_numbers; _scan_pr_numbers | grep -oE '[0-9]+'; _reservations; } | sort -n | uniq
+  { _scan_numbers; { _scan_pr_numbers | grep -oE '[0-9]+' || true; }; _reservations; _spent; } | sort -n | uniq
 }
 
 next() {
@@ -182,11 +194,13 @@ next() {
 check() {
   local n="${1:-}"; [ -n "$n" ] || { echo "usage: check <NNN>" >&2; return 64; }
   n="$(printf '%03d' "$((10#$n))")"
-  if _numbers | grep -qx "$((10#$n))" || _numbers | grep -qx "$n"; then
+  local nums; nums="$(_numbers)"
+  if grep -qxE "0*$((10#$n))" <<< "$nums"; then
     # Byte-identical to the original scan-only behavior when no reservations exist (Acceptance 4): the reservation
     # clause is appended ONLY when the ledger actually contributed a live number (review LOW #5).
     local src="seen in specs/, a branch, or a recent commit subject"
     [ -n "$(_reservations)" ] && src="seen in specs/, a branch, a recent commit subject, or a live reservation"
+    case $'\n'"$(_spent)"$'\n' in *$'\n'"$n"$'\n'*) src="seen in specs/, a branch, a recent commit subject, or a spent record; to reclaim, delete '| SPENT | spec=$n repo=$REPO' from $RES_FILE" ;; esac
     echo "SPEC-$n is TAKEN ($src)" >&2
     return 1
   fi
@@ -196,156 +210,62 @@ check() {
 # ---- Atomic reservation --------------------------------------------------------------------
 # Prune dead reservation lines IN PLACE (called only while the lock is held, so the rewrite
 # is serialized). Two independent rules:
-#   * EXPIRED (older than TTL) -> dropped for EVERY repo. Expiry is pure timestamp math and
-#     does not need the calling repo's git state, so a one-shot / archived repo's abandoned
-#     lines are cleaned up by ANY later reserve -- the machine-global ledger stays bounded
-#     (review MEDIUM #3). Non-RESERVE lines and unparseable timestamps are always kept.
-#   * REALIZED (number now in the real scan) -> dropped only for THIS repo, because "realized"
-#     is scoped to this repo's branches/specs/commits. Other repos' realized-ness is theirs
-#     to prune when they next reserve.
+#   * REALIZED (this repo, checked before age) -> promoted once to a permanent SPENT record
+#     so deleting the spec file or branch later never reissues the number.
+#   * EXPIRED unrealized (older than TTL) -> dropped for this repo, and for foreign repos whose
+#     directory no longer exists (preserving live foreign repos until they can observe realization).
 _prune_reservations() {
   [ -f "$RES_FILE" ] || return 0
   local realized cutoff tmp
   realized="$(_scan_numbers)"
   cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
   tmp="$RES_FILE.tmp.$$"
-  : > "$tmp"
-  local line iso num e keep is_res is_repo
-  while IFS= read -r line; do
+  local line iso num e keep is_res r key promoted=$'\n'
+  while IFS= read -r line || [ -n "$line" ]; do
     keep=1
     is_res=0; case "$line" in *"| RESERVE |"*) is_res=1;; esac
     if [ "$is_res" = 1 ]; then
       iso="${line%% | *}"
-      num="$(printf '%s' "$line" | grep -oE 'num=[0-9]+' | head -1 | cut -d= -f2)"
-      # EXPIRED, cross-repo: drop any RESERVE line older than the TTL.
-      e="$(_iso_to_epoch "$iso")"
-      if [ -n "$e" ] && [ "$e" -lt "$cutoff" ]; then keep=0; fi
-      # REALIZED, this-repo only (anchored repo match, review LOW #4): drop if the number is
-      # now in this repo's real scan. Match both zero-padded and bare-int, as check() does.
-      is_repo=0; case "$line" in *"repo=$REPO") is_repo=1;; esac
-      if [ "$keep" = 1 ] && [ "$is_repo" = 1 ] && [ -n "$num" ]; then
-        if printf '%s\n' "$realized" | grep -qx "$num" || printf '%s\n' "$realized" | grep -qx "$((10#$num))"; then keep=0; fi
+      num=""; case "$line" in *" num="*) num="${line#* num=}"; num="${num%%[!0-9]*}" ;; esac
+      r=""; case "$line" in *" repo="*) r="${line#* repo=}";; esac
+      if [ "$r" = "$REPO" ] && [ -n "$num" ] && grep -qxE "0*$((10#$num))" <<< "$realized"; then
+        key="spec=$(printf '%03d' "$((10#$num))") repo=$REPO"
+        if S="| SPENT | $key" awk 'BEGIN{s=ENVIRON["S"];l=length(s)} length($0)>=l&&substr($0,length($0)-l+1)==s{f=1;exit} END{exit !f}' "$RES_FILE"; then
+          keep=0
+        else
+          case "$promoted" in
+            *$'\n'"$key"$'\n'*) keep=0 ;;
+            *) line="$iso | SPENT | $key"; promoted="${promoted}${key}"$'\n'; keep=1 ;;
+          esac
+        fi
+      else
+        e="$(_iso_to_epoch "$iso")"
+        if [ -n "$e" ] && [ "$e" -lt "$cutoff" ] && { [ "$r" = "$REPO" ] || [ ! -d "$r" ]; }; then keep=0; fi
       fi
     fi
-    [ "$keep" = 1 ] && printf '%s\n' "$line" >> "$tmp"
-  done < "$RES_FILE"
+    if [ "$keep" = 1 ]; then printf '%s\n' "$line"; fi
+  done < "$RES_FILE" > "$tmp"
   mv -f "$tmp" "$RES_FILE" 2>/dev/null || rm -f "$tmp"
 }
 
-# Lock-dir mtime as epoch seconds, portable + POISON-PROOF. GNU coreutils (`stat -c %Y`)
-# FIRST, then BSD/macOS (`stat -f %m`). Critical: on Linux `stat -f %m` is the
-# `--file-system` format and prints a NON-numeric token with EXIT 0 (not an error), so a
-# BSD-first `stat -f %m || stat -c %Y` never reaches the fallback and returns garbage. That
-# garbage poisons the `lockage` arithmetic in `_reserve_lock`, making every fresh lock look
-# older-than-TTL -> every contender spuriously RECLAIMS a live sibling's lock -> the mutex
-# fails OPEN (the Linux-only T2/T9 failure the macOS CI masked). Only a pure-integer result
-# is accepted; anything else -> empty -> the caller treats the lock as not-yet-stale (safe:
-# it waits rather than steals). GNU-first so Linux hits the numeric path directly.
-_lock_mtime_epoch() {
-  local d="$1" v=""
-  v="$(stat -c %Y "$d" 2>/dev/null)"; case "$v" in ''|*[!0-9]*) v="";; esac
-  if [ -z "$v" ]; then v="$(stat -f %m "$d" 2>/dev/null)"; case "$v" in ''|*[!0-9]*) v="";; esac; fi
-  printf '%s' "$v"
-}
-
-# Release the lock ONLY if we still own it (review MAJOR #1). The owner token guards against
-# deleting a lock a stale-reclaim already handed to another process: a reserve that lost the
-# lock mid-flight must never rmdir the new holder's lock. Idempotent + best-effort.
-_reserve_unlock() {
-  [ "$(cat "$RES_LOCK/owner" 2>/dev/null)" = "${_LOCK_TOKEN:-}" ] || return 0
-  rm -f "$RES_LOCK/owner" 2>/dev/null || true
-  rmdir "$RES_LOCK" 2>/dev/null || true
-}
-
-# Acquire the mkdir-mutex (portable; macOS has no flock, orchestrate.sh is no-flock by
-# contract). Exactly one racer creates the dir; the winner stamps an OWNER TOKEN inside so a
-# later reclaim + the release path can tell a live holder from a dead one. A lock DIR older
-# than TTL is reclaimed (a dead holder must not wedge the wave). Loud fail after a bounded
-# number of tries so a live contender never spins forever silently.
-_reserve_lock() {
-  mkdir -p "$RES_DIR" 2>/dev/null || true
-  # Per-acquire unique token: pid + a random nonce + epoch defeats pid-reuse aliasing.
-  _LOCK_TOKEN="$$.${RANDOM}.$(now_epoch)"
-  # Bounded spin so a live contender never wedges forever; env-overridable for tests.
-  local tries=0 max="${SPEC_RESERVE_MAX_TRIES:-600}"   # ~ up to 30s; ample for a wave of a few workers
-  while ! mkdir "$RES_LOCK" 2>/dev/null; do
-    if [ -d "$RES_LOCK" ]; then
-      # DEAD-HOLDER reclaim, tried FIRST: a holder that died with the lock held is the common
-      # case, and its owner stamp names the pid. The TTL path below is the fallback for a lock
-      # whose owner file is missing or unparseable, which takes 24h to clear. `kill -0` on a pid
-      # this user cannot signal (EPERM, another user's process) SUCCEEDS, so such a holder reads
-      # as alive and its lock is left alone.
-      local owner_pid
-      owner_pid="$(cat "$RES_LOCK/owner" 2>/dev/null)"
-      owner_pid="${owner_pid%%.*}"
-      case "$owner_pid" in
-        ''|*[!0-9]*) ;;
-        *)
-          if ! kill -0 "$owner_pid" 2>/dev/null; then
-            # Owner file first: rmdir refuses a non-empty dir. Never a recursive rm.
-            rm -f "$RES_LOCK/owner" 2>/dev/null || true
-            rmdir "$RES_LOCK" 2>/dev/null || true
-            continue
-          fi
-          ;;
-      esac
-      # stale-lock reclaim: if the lock dir is older than TTL, a prior holder died with it held.
-      local lockage e
-      e="$(_lock_mtime_epoch "$RES_LOCK")"
-      if [ -n "$e" ]; then
-        lockage=$(( $(now_epoch) - e ))
-        if [ "$lockage" -gt "$SPEC_RESERVE_TTL" ]; then
-          # Reclaim a genuinely-old lock: remove its owner stamp then the dir (rmdir refuses a
-          # non-empty dir, so the owner file must go first). Never a recursive rm.
-          rm -f "$RES_LOCK/owner" 2>/dev/null || true
-          rmdir "$RES_LOCK" 2>/dev/null || true
-          continue
-        fi
-      fi
-    fi
-    tries=$((tries + 1))
-    [ "$tries" -ge "$max" ] && { echo "spec-next reserve: could not acquire lock after $max tries ($RES_LOCK)" >&2; return 1; }
-    # randomized sub-100ms backoff to desynchronize racers
-    sleep "0.0$(( (RANDOM % 9) + 1 ))"
-  done
-  printf '%s' "$_LOCK_TOKEN" > "$RES_LOCK/owner" 2>/dev/null || true
-  return 0
-}
-
-# reserve: atomically claim + print the next free number. acquire -> compute next (folding
-# live reservations) -> RE-VALIDATE ownership -> append the claim -> prune dead lines ->
-# release. Indivisible, so two concurrent `reserve` calls serialize and get DISTINCT numbers.
-# The ownership re-check (review MAJOR #1) closes the window where a TTL-stale reclaim could
-# hand our lock to another process WHILE we were still scanning: if we no longer own the
-# lock, discard this attempt and retry rather than append under a lock we lost.
+# reserve: atomically claim + print the next free number under kernel flock(2) on fd 9
+# (lib/goal/goal-lock.sh). The kernel releases the lock when fd 9 closes or the process exits.
 reserve() {
-  local attempt=0 n
-  while [ "$attempt" -lt 5 ]; do
-    attempt=$((attempt + 1))
-    _reserve_lock || return 1
-    # Split traps (review MAJOR #2): a bare `trap ... INT TERM` releases the lock but bash then
-    # RESUMES the critical section unprotected. On a signal we must actually EXIT after cleanup.
-    trap '_reserve_unlock' EXIT
-    trap '_reserve_unlock; exit 130' INT
-    trap '_reserve_unlock; exit 143' TERM
-    n="$(next)"
-    if [ "$(cat "$RES_LOCK/owner" 2>/dev/null)" != "$_LOCK_TOKEN" ]; then
-      # Lost the lock to a stale-reclaim mid-scan. We do NOT own it, so do NOT unlock
-      # (that is the new holder's lock); clear the trap and retry from scratch.
-      trap - EXIT INT TERM
-      continue
-    fi
-    mkdir -p "$RES_DIR" 2>/dev/null || true
-    printf '%s | RESERVE | num=%s repo=%s\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$REPO" >> "$RES_FILE"
-    _prune_reservations
-    _reserve_unlock
-    trap - EXIT INT TERM
-    printf '%s\n' "$n"
-    return 0
-  done
-  echo "spec-next reserve: lost the lock to a stale-reclaim race ${attempt}x; giving up" >&2
-  return 1
+  command -v goal_lock >/dev/null 2>&1 || { echo "REFUSED: spec-next reserve: goal-lock.sh missing" >&2; return 1; }
+  mkdir -p "$(dirname "$RES_FILE")" 2>/dev/null || true
+  goal_lock "$RES_LOCK" || return 1
+  trap 'exec 9>&- 2>/dev/null || true' EXIT
+  trap 'exec 9>&- 2>/dev/null || true; exit 130' INT
+  trap 'exec 9>&- 2>/dev/null || true; exit 143' TERM
+  local n
+  n="$(next 9>&-)"
+  if [ -s "$RES_FILE" ] && [ -n "$(tail -c 1 "$RES_FILE")" ]; then printf '\n' >> "$RES_FILE"; fi
+  printf '%s | RESERVE | num=%s repo=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$REPO" >> "$RES_FILE"
+  _prune_reservations 9>&-
+  exec 9>&- 2>/dev/null || true
+  trap - EXIT INT TERM
+  printf '%s\n' "$n"
 }
 
 main() {

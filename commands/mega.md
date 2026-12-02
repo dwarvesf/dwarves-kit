@@ -537,10 +537,11 @@ no new binary or `lib/` file. Full depth + a worked dry-run: the skill's
 4. **Front-load clarifications ONCE**, over the whole union -- Step 2's beat, reused
    verbatim, just framed against the union rather than one mega.
 5. **Spec-number block reserve + release.** Reserve via `bash lib/spec/spec-next.sh reserve`
-   (the spec-numbering mkdir-mutex reservations ledger, the same mechanism the wavefront dispatch
-   already uses at Step 4). This kit has no separate `release` verb: an unclaimed reservation
-   self-expires on its own stale-reclaim TTL, so "release the old megas' unused numbers" is a
-   no-op here, not a command to run -- the ledger prunes them without an operator step.
+   (the spec-numbering kernel-flock reservations ledger, the same mechanism the wavefront dispatch
+   already uses at Step 4). This kit has no separate `release` verb: an unrealized reservation
+   still expires after the TTL, but once a number is realized in a spec file, branch, or commit
+   it becomes a permanent `SPENT` record and does not come back on its own (to reclaim one burnt
+   by mistake, delete its `| SPENT | spec=<NNN> repo=<REPO>` line from `spec-reservations.log`).
 6. **Provenance per sub-goal.** Every consolidated sub-goal records `from: <mega-A>/SG-<N> +
    <mega-B>/SG-<M>` on its roadmap line and in its goal file. Done imports keep their own
    single origin + PR.
