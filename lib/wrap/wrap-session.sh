@@ -563,7 +563,7 @@ _session_config_json() {
 # cwd, each Edit/Write path, each `git -C` or `cd` target). A path that no longer exists walks up to
 # its nearest existing parent, so a removed worktree still names its repo.
 _session_transcript_json() {
-  local t="$1" start prs paths p d main repos_json
+  local t="$1" start prs acted paths p d main repos_json
   local -a tfiles=("$t")
   for p in "${t%.jsonl}"/subagents/*.jsonl; do [ -f "$p" ] && tfiles+=("$p"); done
   start="$(jq -r 'select(.timestamp != null) | .timestamp' "$t" 2>/dev/null | head -n 1 \
@@ -572,6 +572,23 @@ _session_transcript_json() {
   prs="$(cat "${tfiles[@]}" 2>/dev/null | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
     | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | head -n 50 | _session_lines_json)"
   [ -n "$prs" ] || prs='[]'
+  # The PRs this session acted on: a URL in a PR-writing command or its output (gh pr create, merge,
+  # ready, close; wrap land, ship, merge), or `gh pr merge|ready|close <n> --repo <owner/name>`.
+  # Every other URL was only mentioned, and a report never credits the session with it.
+  acted="$(jq -rn '
+      [inputs | .message.content[]? | select(type == "object")] as $b
+      | [$b[] | select(.type == "tool_use" and .name == "Bash")
+          | select((.input.command // "") | test("gh +pr +(create|merge|ready|close)|wrap +(land|ship|merge)"))] as $acts
+      | ($acts | map(.id)) as $ids
+      | ($acts[] | .input.command),
+        ($b[] | select(.type == "tool_result" and (.tool_use_id as $t | $ids | index($t))) | .content | tostring),
+        ($acts[] | .input.command
+          | ([scan("(?:--repo|-R)[ =]+([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)")[0]] | first) as $r
+          | select($r != null) | scan("gh +pr +(?:merge|ready|close) +([0-9]+)")[0] | "https://github.com/\($r)/pull/\(.)")
+    ' "${tfiles[@]}" 2>/dev/null | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
+    | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | _session_lines_json)"
+  [ -n "$acted" ] || acted='[]'
+  prs="$(jq -cn --argjson a "$acted" --argjson p "$prs" '$a + [$p[] | select(. as $x | $a | index($x) | not)]')"
   paths="$(jq -r '
       (select(.cwd != null) | .cwd),
       (.message.content[]? | select(.type == "tool_use") | .input
@@ -593,7 +610,8 @@ EOF_SESSION_TPATHS
   [ -n "$repos_json" ] || repos_json='[]'
   jq -cn --arg path "$t" --argjson start "$start" --argjson prs "$prs" --argjson repos "$repos_json" \
     --argjson subagents "$(( ${#tfiles[@]} - 1 ))" \
-    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,prs:$prs,repos:$repos}'
+    --argjson acted "$acted" \
+    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,prs:$prs,acted_prs:$acted,repos:$repos}'
 }
 
 # _session_pr_refs <word>... -- every PR ref as `owner/name#n`, one per line, deduplicated.
@@ -670,13 +688,13 @@ _session_summary_text() {
     "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
     "config " + (.config | to_entries | map("\(.key)=\(.value | v)") | join(" ")),
     (.transcript // null | select(. != null) |
-      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length)"),
+      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length) acted_prs=\(.acted_prs | join(",") | if . == "" then "-" else . end)"),
     "writer_since=\(.since | v)",
     "activity_log configured=\(.activity_log.configured) target=\(.activity_log.resolved | v) writable=\(.activity_log.writable) error=\(.activity_log.error | v)",
     (.named_prs // null | select(. != null) |
       "named_prs read_at=\(.read_at) gh=\(.gh_state) error=\(.error | v)",
       (.rows[] | if .error then "  pr \(.ref) ERROR \(.error)"
-        else "  pr \(.ref) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) merge_checks=\(.merge_checks | v) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) \"\(.title)\"" end)),
+        else "  pr \(.ref)\(if .session then " session=\(.session)" else "" end) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) merge_checks=\(.merge_checks | v) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) \"\(.title)\"" end)),
     (.repos[] |
       if .is_repo != true then "repo \(.path) NOT A REPO: \(.error | v)" else
         "repo \(.path) slug=\(.github_slug | v) default=\(.default_branch | v) branch=\(.checkout.branch | v) ahead=\(.checkout.ahead | v) behind=\(.checkout.behind | v) dirty=\(.checkout.dirty_files | length) index_lock=\(.checkout.index_lock.present) fetch=\"\(.fetch_error | v)\"",
@@ -886,6 +904,10 @@ EOF_SESSION_TREPOS
   rm -f "$tmp"
   [ -n "$refs" ] && named="$(_session_named_prs_json "$refs")"
   [ -n "$named" ] || named='null'
+  if [ "$named" != null ] && [ "$tjson" != null ]; then
+    named="$(printf '%s' "$named" | jq -c --argjson t "$tjson" '.rows |= map(.ref as $r
+      | . + {session:(if ($t.acted_prs | index($r)) then "acted" elif ($t.prs | index($r)) then "mentioned" else "named" end)})')"
+  fi
   config="$(_session_config_json "$follow")"
   activity="$(_session_activity_json)"
   end=$(( $(date +%s) * 1000 )); duration=$(( end - start ))

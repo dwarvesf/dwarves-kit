@@ -382,7 +382,8 @@ gone="$clone/.claude/worktrees/removed-since"
 jq -cn --arg cwd "$TMPD/wt-prs-clean" '{type:"user",timestamp:"2026-11-26T04:00:00.123Z",cwd:$cwd,message:{role:"user",content:"land it"}}' > "$tfile"
 jq -cn --arg cmd "git -C \"$gone\" status && cd /nonexistent-root-dir && ls" --arg fp "$clone/README.md" \
   '{type:"assistant",timestamp:"2026-11-26T04:01:00Z",message:{content:[{type:"tool_use",name:"Bash",input:{command:$cmd}},{type:"tool_use",name:"Edit",input:{file_path:$fp}}]}}' >> "$tfile"
-jq -cn '{type:"user",timestamp:"2026-11-26T04:02:00Z",message:{content:[{type:"tool_result",content:"opened https://github.com/acme/ops/pull/6190 ok"}]}}' >> "$tfile"
+jq -cn '{type:"assistant",timestamp:"2026-11-26T04:01:30Z",message:{content:[{type:"tool_use",id:"tu-create",name:"Bash",input:{command:"gh pr create --fill"}},{type:"tool_use",id:"tu-merge",name:"Bash",input:{command:"gh pr merge 7 --repo acme/ops --squash"}}]}}' >> "$tfile"
+jq -cn '{type:"user",timestamp:"2026-11-26T04:02:00Z",message:{content:[{type:"tool_result",tool_use_id:"tu-create",content:"https://github.com/acme/ops/pull/6190"}]}}' >> "$tfile"
 jq -cn '{type:"assistant",timestamp:"2026-11-26T04:03:00Z",message:{content:[{type:"text",text:"see https://github.com/acme/dots/pull/1051"}]}}' > "$tdir/abc/subagents/agent-1.jsonl"
 want_epoch="$(jq -n '"2026-11-26T04:00:00Z" | fromdateiso8601')"
 : > "$GQL_STUB_CALLS"
@@ -391,13 +392,14 @@ clone_p="$(cd "$clone" && pwd -P)"
 chk "a gather with only --transcript exits 0" "$rc"
 jqok "the opening epoch is the first timestamp, fraction dropped" "$out" ".transcript.started_at_epoch == $want_epoch and .since == $want_epoch"
 jqok "a cwd, an Edit path and a removed worktree all resolve to one main checkout" "$out" ".transcript.repos == [\"$clone_p\"] and [.repos[].path] == [\"$clone_p\"]"
-jqok "PR URLs come from the lead and subagent transcripts" "$out" '.transcript.prs == ["acme/ops#6190","acme/dots#1051"] and .transcript.subagent_transcripts == 1'
-jqok "the transcript PRs are read live with the named ones" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/dots#1051"] and .named_prs.rows[1].state == "MERGED"'
+jqok "PR URLs come from the lead and subagent transcripts" "$out" '.transcript.prs == ["acme/ops#6190","acme/ops#7","acme/dots#1051"] and .transcript.subagent_transcripts == 1'
+jqok "a PR a create or merge command names is acted, a quoted URL only mentioned" "$out" '.transcript.acted_prs == ["acme/ops#6190","acme/ops#7"] and ([.named_prs.rows[] | {(.ref): .session}] | add) == {"acme/ops#6190":"acted","acme/ops#7":"acted","acme/dots#1051":"mentioned"}'
+jqok "the transcript PRs are read live with the named ones" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/ops#7","acme/dots#1051"] and .named_prs.rows[2].state == "MERGED"'
 chk "transcript PRs and --prs still cost one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ]; echo $?)"
 out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" --prs acme/ops#7 --since 1700000000 "$clone" 2>/dev/null)"
 jqok "an explicit --since wins and a named repo is not gathered twice" "$out" '.since == 1700000000 and (.repos | length) == 1 and ([.named_prs.rows[].ref] | index("acme/ops#7")) != null'
 sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tfile" 2>/dev/null)"
-chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 repos=$clone_p prs=2"
+chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 repos=$clone_p prs=3 acted_prs=acme/ops#6190,acme/ops#7"
 # A repo named only by transcript text runs no repo-configured program. The control run (the
 # same repo named on the command line, no --transcript) proves the planted hook does fire.
 printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$TMPD" > "$TMPD/fsmon.sh"; chmod +x "$TMPD/fsmon.sh"
