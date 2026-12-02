@@ -255,6 +255,50 @@ chk "unmoved merged branch delete exits 0" "$rc"
 chk_not "unmoved merged branch deleted" git -C "$R5" show-ref --verify --quiet refs/heads/feat/clean-del
 chk_not "unmoved merged branch config section removed" git -C "$R5" config --get branch.feat/clean-del.remote
 
+echo "=== 6. D13 B2: leased delete refuses a branch mid-rebase or mid-bisect ==="
+# 6a) Rebase edit stop + amended unique commit: apply --apply must keep branch so rebase --continue lands it.
+IFS=$'\t' read -r R6 B6 <<< "$(mk_repo b2-rebase)"
+git -C "$R6" checkout -q -b feat/mid-rebase main
+printf 'one\n' > "$R6/r1.txt"; git -C "$R6" add r1.txt; git -C "$R6" commit -qm "feat: r1"
+printf 'two\n' > "$R6/r2.txt"; git -C "$R6" add r2.txt; git -C "$R6" commit -qm "feat: r2"
+git -C "$R6" checkout -q main
+git -C "$R6" merge -q --no-ff --no-edit feat/mid-rebase
+git -C "$B6" fetch -q "$R6" refs/heads/main:refs/heads/main
+git -C "$R6" fetch -q origin
+WT6="$SANDBOX_P/wt-b2-rebase"
+git -C "$R6" worktree add -q "$WT6" feat/mid-rebase
+GIT_SEQUENCE_EDITOR="sed -i.bak '1s/^pick /edit /'" git -C "$WT6" rebase -q -i HEAD~2 >/dev/null 2>&1
+printf 'amended unique work\n' > "$WT6/r1.txt"
+git -C "$WT6" add r1.txt
+git -C "$WT6" commit -q --amend -m "feat: r1 amended"
+
+out="$("$WRAP" apply --apply "$R6" 2>&1)"; rc=$?
+chk_ok "mid-rebase branch: apply --apply refuses delete (exit 2, got $rc)" test "$rc" -eq 2
+chk_ok "mid-rebase branch: ref kept in place" git -C "$R6" show-ref --verify --quiet refs/heads/feat/mid-rebase
+GIT_EDITOR=true git -C "$WT6" rebase --continue >/dev/null 2>&1; rb_rc=$?
+chk "mid-rebase branch: rebase --continue exits 0" "$rb_rc"
+chk_ok "mid-rebase branch: amended unique work landed on branch ref" \
+  test "$(git -C "$R6" show feat/mid-rebase:r1.txt 2>/dev/null)" = "amended unique work"
+
+# 6b) Bisect in progress: HEAD detached with BISECT_START naming branch; apply --apply must keep branch.
+IFS=$'\t' read -r R7 B7 <<< "$(mk_repo b2-bisect)"
+git -C "$R7" checkout -q -b feat/mid-bisect main
+printf 'b1\n' > "$R7/b1.txt"; git -C "$R7" add b1.txt; git -C "$R7" commit -qm "feat: b1"
+printf 'b2\n' > "$R7/b2.txt"; git -C "$R7" add b2.txt; git -C "$R7" commit -qm "feat: b2"
+git -C "$R7" checkout -q main
+git -C "$R7" merge -q --no-ff --no-edit feat/mid-bisect
+git -C "$B7" fetch -q "$R7" refs/heads/main:refs/heads/main
+git -C "$R7" fetch -q origin
+WT7="$SANDBOX_P/wt-b2-bisect"
+git -C "$R7" worktree add -q "$WT7" feat/mid-bisect
+git -C "$WT7" bisect start HEAD HEAD~2 >/dev/null 2>&1
+
+out="$("$WRAP" apply --apply "$R7" 2>&1)"; rc=$?
+chk_ok "mid-bisect branch: apply --apply refuses delete (exit 2, got $rc)" test "$rc" -eq 2
+chk_ok "mid-bisect branch: ref kept in place" git -C "$R7" show-ref --verify --quiet refs/heads/feat/mid-bisect
+git -C "$WT7" bisect reset >/dev/null 2>&1; bs_rc=$?
+chk "mid-bisect branch: bisect reset exits 0" "$bs_rc"
+
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-busy-no-switch: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
 echo "test-wrap-busy-no-switch: all $PASS passed"

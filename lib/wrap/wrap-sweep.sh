@@ -116,13 +116,13 @@ _sweep_lock_alive() {
 }
 
 _sweep_pid_lstart() {
-  LC_ALL=C ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+  LC_ALL=C TZ=UTC0 ps -p "$1" -o lstart= 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
 }
 
 # _sweep_pid_etime <pid> -- elapsed runtime of <pid> in whole seconds (POSIX ps -o etime=).
 _sweep_pid_etime() {
   local p="$1" raw
-  raw="$(LC_ALL=C ps -p "$p" -o etime= 2>/dev/null)" || return 1
+  raw="$(LC_ALL=C TZ=UTC0 ps -p "$p" -o etime= 2>/dev/null)" || return 1
   raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
   [ -n "$raw" ] || return 1
   awk -v s="$raw" 'BEGIN {
@@ -148,6 +148,7 @@ _sweep_lock_pid_recycled() {
     if [ -n "$saved_start" ]; then
       cur_start="$(_sweep_pid_lstart "$p")"
       [ -n "$cur_start" ] && [ "$saved_start" != "$cur_start" ] && return 0
+      [ -n "$cur_start" ] && return 1
     fi
   fi
   pid_etime="$(_sweep_pid_etime "$p")" || return 1

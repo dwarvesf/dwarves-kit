@@ -58,6 +58,15 @@ _delete_branch_leased() {
       || case $'\n'"${wl}"$'\n' in *$'\n'"branch refs/heads/${b}"$'\n'*) true ;; *) false ;; esac; then
     return 1
   fi
+  # branch -D also refuses a branch a worktree is rebasing or bisecting (HEAD detached there).
+  local cdir gd
+  cdir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  for gd in "$cdir" "$cdir"/worktrees/*; do
+    [ -d "$gd" ] || continue
+    [ "$(cat "$gd/rebase-merge/head-name" 2>/dev/null)" = "refs/heads/${b}" ] && return 1
+    [ "$(cat "$gd/rebase-apply/head-name" 2>/dev/null)" = "refs/heads/${b}" ] && return 1
+    [ "$(cat "$gd/BISECT_START" 2>/dev/null)" = "$b" ] && return 1
+  done
   git -C "$repo" update-ref --no-deref -d "refs/heads/${b}" "$expected" || return $?
   git -C "$repo" config --remove-section "branch.${b}" >/dev/null 2>&1 || true
   return 0

@@ -264,6 +264,31 @@ while [ "$round" -le 3 ]; do
 done
 chk "burst 4 reclaimers x 3 rounds: max_conc=1, 1 winner, 3 locked, clean lock" "$burst_fail"
 
+echo "=== 4b. S1 B1: holder and reclaimer with different TZ values never evict holder ==="
+rm -rf "$RACE_DIR" "$L2"
+mkdir -p "$RACE_DIR"
+TZ=UTC PATH="$RACE_BIN:$PATH" "$WRAP" sweep --json "$R2" > "$SANDBOX/tz-holder.json" 2>"$SANDBOX/tz-holder.err" &
+P_TZH=$!
+tzw=0
+while [ ! -f "$RACE_DIR/holder-in" ] && [ "$tzw" -lt 80 ]; do
+  sleep 0.05
+  tzw=$(( tzw + 1 ))
+done
+TZ=Asia/Ho_Chi_Minh PATH="$RACE_BIN:$PATH" "$WRAP" sweep --json "$R2" > "$SANDBOX/tz-reclaim.json" 2>"$SANDBOX/tz-reclaim.err"
+tz_rc=$?
+tzw=0
+while kill -0 "$P_TZH" 2>/dev/null && [ "$tzw" -lt 150 ]; do
+  sleep 0.1
+  tzw=$(( tzw + 1 ))
+done
+kill "$P_TZH" 2>/dev/null || true
+wait "$P_TZH" 2>/dev/null; tzh_rc=$?
+tz_mc="$(awk 'BEGIN{m=0} $1+0>m{m=$1+0} END{print m}' "$RACE_DIR/conc.log" 2>/dev/null)"
+chk_ok "cross-TZ reclaimer stays locked (exit 3, got $tz_rc)" test "$tz_rc" -eq 3
+chk_ok "cross-TZ reclaimer reports skipped=locked" jq -e '.repos[0].skipped == "locked"' "$SANDBOX/tz-reclaim.json"
+chk "cross-TZ holder finishes cleanly (exit 0)" "$tzh_rc"
+chk_ok "cross-TZ max concurrent holders is 1 (saw ${tz_mc:-0})" test "${tz_mc:-0}" -eq 1
+
 echo "=== 5. S2: sweep JSON rows carry deleted_tip sha on removed rows and null otherwise ==="
 IFS=$'\t' read -r R3 B3 <<< "$(mk_repo s2 "o/s2")"
 # 1) merged worktree branch
