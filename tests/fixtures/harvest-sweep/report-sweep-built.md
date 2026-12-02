@@ -1,6 +1,6 @@
 ## Harvest sweep: run-2000000001
 
-✅ **Needs you:** NOTHING
+✅ **Needs you:** NOTHING (walked: digest 2 replies, miner 0 actions)
 
 **What happened**
 - read 6 sessions across 2 sources, staged 2 learnings, reported 2 candidates.

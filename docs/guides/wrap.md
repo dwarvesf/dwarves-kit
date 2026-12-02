@@ -72,7 +72,7 @@ The report that `/kit:wrap` prints leads with the one question that matters:
 ```
 ## Wrap: <session slug>
 
-✅ **Needs you:** NOTHING
+✅ **Needs you:** NOTHING (walked: digest 4 replies, miner 2 actions)
 **What happened**
 **Shipped**   | Repo | PR | Merge | Deploy |
 **Left alone:**
