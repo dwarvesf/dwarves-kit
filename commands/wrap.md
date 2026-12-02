@@ -80,14 +80,14 @@ The after seam invokes the configured `wrap.after` skill after landing. Empty is
 
 When any write step ran, run one final read-only gather over the same repos before drafting: `bin/wrap session --summary <repo>...`. `Left alone` uses that final gather, never memory or the start snapshot. When no write ran (a dry run, or nothing to land), the start gather is the final state; do not gather again.
 
-**Needs-you check, before writing `NOTHING`.** Walk the digest's replies and the miner's open owner actions, newest first; a self-wrap has neither, so it walks its own replies and asks this session. List every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. An action a later reply, the miner, or a gather row shows done is closed; leave it out. A choice the session or a worker made itself is not an owner action. Every other one goes under `Needs you`. When the newest mention leaves it open but you cannot prove it still is, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing.
+**Needs-you check, before writing `NOTHING`.** Walk the digest's replies and the miner's open owner actions, newest first; a self-wrap has neither, so it walks its own replies and asks this session. List every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. An action a later reply, the miner, or a gather row shows done is closed; leave it out. A choice the session or a worker made itself is not an owner action. Every other one goes under `Needs you`. When the newest mention leaves it open but you cannot prove it still is, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing, and name the walk: `NOTHING (walked: digest <n> replies, miner <m> actions)` (a self-wrap: `NOTHING (walked: own replies <n>)`). The lint refuses an unwalked `NOTHING`.
 
 Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. Never read the lint's source; when it cannot run, say so in one `SKIPPED` FYI row. The shape is:
 
 ```markdown
 ## Wrap: <session slug, 3 to 6 words>
 
-✅ **Needs you:** NOTHING
+✅ **Needs you:** NOTHING (walked: digest <n> replies, miner <m> actions)
    -- or --
 🔴 **Needs you:**
 a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <command or decision>.

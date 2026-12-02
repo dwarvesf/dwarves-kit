@@ -78,6 +78,8 @@ sweep_report=0
 first_h2="$(printf '%s\n' "$input" | grep -m1 '^## ' || true)"
 case "$first_h2" in '## Follow-through:'*) follow_report=1 ;; esac
 case "$first_h2" in '## Harvest sweep:'*) sweep_report=1 ;; esac
+wrap_report=0
+case "$first_h2" in '## Wrap:'*) wrap_report=1 ;; esac
 
 # PR numbers named by `Needs you` items that open with REVIEW, space-separated, filled by the
 # walk below. A full-lane build in a follow-through report must name one of them.
@@ -92,7 +94,16 @@ in_block=0
 while IFS= read -r line; do
   lineno=$((lineno + 1))
   case "$line" in
-    *'**Needs you:**'*) in_block=1; continue ;;
+    *'**Needs you:**'*)
+      # A first wrap report's NOTHING names what the needs-you walk read, so an unwalked
+      # NOTHING cannot pass: `NOTHING (walked: digest 4 replies, miner 2 actions)`.
+      if [ "$wrap_report" = 1 ] && printf '%s' "$line" | grep -q 'NOTHING' \
+         && ! printf '%s' "$line" | grep -qE 'NOTHING \(walked: [^)]*[0-9][^)]*\)'; then
+        echo "line ${lineno}: Needs you says NOTHING without naming the walk; write NOTHING (walked: digest <n> replies, miner <m> actions)" >&2
+        echo "  ${line}" >&2
+        findings=$((findings + 1))
+      fi
+      in_block=1; continue ;;
   esac
   [ "$in_block" = 1 ] || continue
   # Any other bold section header closes the block.
@@ -505,11 +516,11 @@ while IFS= read -r _p_line; do
   case "$_p_line" in '```'*) _p_fence=$((1 - _p_fence)); continue ;; esac
   [ "$_p_fence" = 1 ] && continue
   case "$_p_line" in
-    *'**Needs you:**'*) _p_sect=needs; continue ;;
-    '**What happened**'*) _p_sect=what; continue ;;
-    '**Left alone:**'*) _p_sect=left; continue ;;
-    '**FYI:**'*) _p_sect=fyi; continue ;;
-    '**Built:**'*) _p_sect=built ;;
+    *'**Needs you:**'*) _p_sect="needs"; continue ;;
+    '**What happened**'*) _p_sect="what"; continue ;;
+    '**Left alone:**'*) _p_sect="left"; continue ;;
+    '**FYI:**'*) _p_sect="fyi"; continue ;;
+    '**Built:**'*) _p_sect="built" ;;
     '**'*'**'*) _p_sect=""; continue ;;
   esac
   _p_text=""
