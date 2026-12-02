@@ -283,6 +283,70 @@ else
   no "normal restore wrong (rc=$rc_ok, manifest='$(cat "$REST/_archive/manifest.tsv")')"
 fi
 
+echo "[13] file with newline in name added after list is refused (rc=4), not installed"
+mkdraft nl-draft "$(printf -- '---\nname: nl-draft\ndescription: nl\n---\n# ok')"
+d_nl="$(dig_of nl-draft)"
+printf 'EVIL\n' > "$SKILL_CURATOR_PROPOSALS_DIR/nl-draft/$(printf 'evil\nname')"
+"$CLI" promote nl-draft "$d_nl" >/dev/null 2>&1; rc_nl=$?
+if [[ $rc_nl -eq 4 && ! -e "$SKILL_CURATOR_SKILLS_DIR/nl-draft" ]]; then
+  ok "newline-named file refused (rc=4), nothing installed"
+else
+  no "newline-named file bypassed digest (rc=$rc_nl)"
+fi
+
+echo "[14] fifo added after list is refused (rc=4), not installed"
+mkdraft fifo-draft "$(printf -- '---\nname: fifo-draft\ndescription: fifo\n---\n# ok')"
+d_fifo="$(dig_of fifo-draft)"
+mkfifo "$SKILL_CURATOR_PROPOSALS_DIR/fifo-draft/pipe"
+"$CLI" promote fifo-draft "$d_fifo" >/dev/null 2>&1; rc_fifo=$?
+if [[ $rc_fifo -eq 4 && ! -e "$SKILL_CURATOR_SKILLS_DIR/fifo-draft" ]]; then
+  ok "fifo refused (rc=4), nothing installed"
+else
+  no "fifo bypassed digest (rc=$rc_fifo)"
+fi
+
+echo "[15] chmod +x after list changes digest and is refused (rc=4), not installed"
+mkdraft mode-draft "$(printf -- '---\nname: mode-draft\ndescription: mode\n---\n# ok')"
+printf '#!/usr/bin/env bash\necho hi\n' > "$SKILL_CURATOR_PROPOSALS_DIR/mode-draft/run.sh"
+chmod 0644 "$SKILL_CURATOR_PROPOSALS_DIR/mode-draft/run.sh"
+d_mode="$(dig_of mode-draft)"
+chmod +x "$SKILL_CURATOR_PROPOSALS_DIR/mode-draft/run.sh"
+"$CLI" promote mode-draft "$d_mode" >/dev/null 2>&1; rc_mode=$?
+if [[ $rc_mode -eq 4 && ! -e "$SKILL_CURATOR_SKILLS_DIR/mode-draft" ]]; then
+  ok "chmod +x refused (rc=4), nothing installed"
+else
+  no "chmod +x bypassed digest (rc=$rc_mode)"
+fi
+
+echo "[16] absolute symlink target swap after list is refused (rc=4), not installed"
+ABS_TGT="$TMP/abs-target.md"
+printf 'REVIEWED-TARGET\n' > "$ABS_TGT"
+mkdraft abs-draft "$(printf -- '---\nname: abs-draft\ndescription: abs\n---\n# ok')"
+ln -s "$ABS_TGT" "$SKILL_CURATOR_PROPOSALS_DIR/abs-draft/ref.md"
+d_abs="$(dig_of abs-draft)"
+printf 'SWAPPED-TARGET\n' > "$ABS_TGT"
+"$CLI" promote abs-draft "$d_abs" >/dev/null 2>&1; rc_abs=$?
+if [[ $rc_abs -eq 4 && ! -e "$SKILL_CURATOR_SKILLS_DIR/abs-draft" ]]; then
+  ok "absolute symlink refused (rc=4), swapped target not installed"
+else
+  no "absolute symlink bypassed digest (rc=$rc_abs, dig='$d_abs')"
+fi
+
+echo "[17] curate_restore refuses traversal, slash, empty, and leading-dash slugs"
+RVAL="$TMP/restore-slug-test/skills"
+mkdir -p "$RVAL/live" "$RVAL/_archive"
+printf -- '---\nname: live\n---\nLIVE-KEEP\n' > "$RVAL/live/SKILL.md"
+bad_r_ok=1
+for bad_slug in "" "../live" "a/b" ".." "-bad"; do
+  SKILL_CURATOR_SKILLS_DIR="$RVAL" "$IMPROVE" restore "$bad_slug" >/dev/null 2>&1; rc_b=$?
+  [[ $rc_b -eq 2 ]] || { bad_r_ok=0; echo "    restore '$bad_slug' rc=$rc_b" >&2; }
+done
+if [[ $bad_r_ok -eq 1 && -f "$RVAL/live/SKILL.md" && ! -e "$TMP/restore-slug-test/live" ]]; then
+  ok "curate_restore refused invalid slugs (rc=2), live skill stayed inside skills/"
+else
+  no "curate_restore accepted an invalid slug or moved live skill out"
+fi
+
 echo
 if [[ $fail -gt 0 ]]; then echo "test-promote-digest: $pass passed, $fail FAILED" >&2; exit 1; fi
 echo "test-promote-digest: all $pass passed"

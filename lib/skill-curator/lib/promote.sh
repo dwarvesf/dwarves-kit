@@ -34,9 +34,10 @@ _draft_digest() {
   [ -d "$1" ] || return 1
   ( cd "$1" || exit 1; local p h
     LC_ALL=C find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
-      if [ -L "$p" ]; then printf 'L\t%s\t%s\n' "$p" "$(readlink "$p")"
-      elif [ -f "$p" ]; then h="$(_sha < "$p")" && [ "${#h}" -eq 64 ] || exit 1; printf 'F\t%s\t%s\n' "$p" "$h"
-      elif [ -d "$p" ]; then printf 'D\t%s\n' "$p"; fi
+      case "$p" in ./*) ;; *) exit 1;; esac
+      if [ -L "$p" ]; then h="$(readlink "$p")"; case "$h" in /*|*..*) exit 1;; esac; printf 'L\t%s\t%s\n' "$p" "$h"
+      elif [ -f "$p" ]; then h="$(_sha < "$p")" && [ "${#h}" -eq 64 ] || exit 1; [ -x "$p" ] && h="x$h"; printf 'F\t%s\t%s\n' "$p" "$h"
+      elif [ -d "$p" ]; then printf 'D\t%s\n' "$p"; else exit 1; fi
     done ) | _sha | cut -c1-12
 }
 _put_back() {

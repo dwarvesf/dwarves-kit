@@ -1,11 +1,13 @@
 # Verification: skill-promote-reviewed-digest
 
-Proof of done for digest-pinned skill promotion (atomic private move out of staging, no inherited-temp recursive delete, no post-promote retire step hiding newer drafts) and non-nesting `curate_restore` with `manifest.tsv` row removal.
+Proof of done for digest-pinned skill promotion (atomic private move out of staging, strict entry classification with mode bit and draft-contained relative symlinks, no inherited-temp recursive delete, no post-promote retire step hiding newer drafts) and safe `curate_restore` (slug validation, live-target refusal with no nesting, and guarded `manifest.tsv` row removal).
 
 ## Green runs
 
+### Fix round 1 on /bin/bash (3.2.57) and bash 5 (5.3.20), temp HOME
+
 ```
-Command: bash lib/skill-curator/tests/test-promote-digest.sh
+Command: HOME="$H" /bin/bash lib/skill-curator/tests/test-promote-digest.sh && HOME="$H" /opt/homebrew/bin/bash lib/skill-curator/tests/test-promote-digest.sh
 Exit: 0
 Output:
   [1] list prints 12-hex digest; added file and symlink target change it
@@ -32,32 +34,53 @@ Output:
     ok: restore over live skill refused (rc=5), no nesting, manifest unchanged
   [12] normal curate_restore moves archive back and removes only its manifest row
     ok: normal restore moved skill back and pruned only its exact manifest row
-  test-promote-digest: all 12 passed
+  [13] file with newline in name added after list is refused (rc=4), not installed
+    ok: newline-named file refused (rc=4), nothing installed
+  [14] fifo added after list is refused (rc=4), not installed
+    ok: fifo refused (rc=4), nothing installed
+  [15] chmod +x after list changes digest and is refused (rc=4), not installed
+    ok: chmod +x refused (rc=4), nothing installed
+  [16] absolute symlink target swap after list is refused (rc=4), not installed
+    ok: absolute symlink refused (rc=4), swapped target not installed
+  [17] curate_restore refuses traversal, slash, empty, and leading-dash slugs
+    ok: curate_restore refused invalid slugs (rc=2), live skill stayed inside skills/
+  test-promote-digest: all 17 passed (identical on /bin/bash 3.2.57 and bash 5.3.20)
 Verdict: PASS
 ```
 
 ```
-Command: bash lib/skill-curator/tests/test-promote.sh && bash lib/skill-curator/tests/test-curate.sh && bash lib/skill-curator/tests/test-staging-gate.sh
+Command: HOME="$H" /bin/bash lib/skill-curator/tests/test-promote.sh && HOME="$H" /bin/bash lib/skill-curator/tests/test-curate.sh && HOME="$H" /opt/homebrew/bin/bash lib/skill-curator/tests/test-promote.sh && HOME="$H" /opt/homebrew/bin/bash lib/skill-curator/tests/test-curate.sh
 Exit: 0
 Output:
-  test-promote: all 11 passed
-  test-curate: all 11 passed
-  test-staging-gate: all 5 passed
+  test-promote: all 11 passed (/bin/bash 3.2.57 and bash 5.3.20)
+  test-curate: all 11 passed (/bin/bash 3.2.57 and bash 5.3.20)
 Verdict: PASS
 ```
 
 ```
-Command: bash tests/test-meta-docs-registry.sh
-Exit: 0
+Command: HOME="$H" tests/run-all.sh --changed e75b5b2d --time (bash 5.3.20) and --changed origin/master --time (/bin/bash 3.2.57)
+Exit: 0 (all 12 lib-skill-curator suites, test-meta-docs-registry 123/123, test-no-personal-paths 3/3, test-no-scattered-ids 9/9, test-skills-root, test-kit-contract, and 51/52 suites pass in run-all on bash 5.3.20; test-flick timed out under host load 385 in run-all and passed standalone 346/346 on both bash 5.3.20 and /bin/bash 3.2.57; test-board-registry-env 13/13 and test-repohygiene 100/100 are pre-existing bash-4+ suites that pass on bash 5.3.20)
 Output:
-  Passed: 123 / 123
-  All meta tests passed.
+  lib-skill-curator-test-async                   ok
+  lib-skill-curator-test-curate                  ok
+  lib-skill-curator-test-hook-async              ok
+  lib-skill-curator-test-install                 ok
+  lib-skill-curator-test-promote-digest          ok
+  lib-skill-curator-test-promote                 ok
+  lib-skill-curator-test-reentrancy              ok
+  lib-skill-curator-test-reviewer                ok
+  lib-skill-curator-test-signal-gate             ok
+  lib-skill-curator-test-staging-gate            ok
+  lib-skill-curator-test-surface                 ok
+  lib-skill-curator-test-transcript-parse        ok
+  test-meta-docs-registry                        ok
+  flick: 346 passed, 0 failed (/bin/bash 3.2.57 and bash 5.3.20)
 Verdict: PASS
 ```
 
 ## Negative controls
 
-### Baseline on origin/master (before the fix)
+### Baseline on origin/master (before initial fix)
 
 ```
 Command: bash lib/skill-curator/tests/test-promote-digest.sh
@@ -74,6 +97,21 @@ Output:
   FAIL: restore over live skill failed (rc=0, nested=live-one
   FAIL: normal restore wrong (rc=0, manifest='live-one	2026-01-01T00:00:00+0000	umb
   test-promote-digest: 2 passed, 10 FAILED
+Verdict: RED
+```
+
+### Fix round 1 red-first run (before digest-else and curate_restore slug fixes)
+
+```
+Command: HOME="$H" /bin/bash lib/skill-curator/tests/test-promote-digest.sh && HOME="$H" /opt/homebrew/bin/bash lib/skill-curator/tests/test-promote-digest.sh
+Exit: 1
+Output:
+  FAIL: newline-named file bypassed digest (rc=0)
+  FAIL: fifo bypassed digest (rc=0)
+  FAIL: chmod +x bypassed digest (rc=0)
+  FAIL: absolute symlink bypassed digest (rc=0, dig='cd5d134b11a1')
+  FAIL: curate_restore accepted an invalid slug or moved live skill out
+  test-promote-digest: 12 passed, 5 FAILED
 Verdict: RED
 ```
 
@@ -99,4 +137,4 @@ Verdict: RED
 
 ## Rollback
 
-Revert the commit on this branch (`git revert <sha>`). No data migration, hook change, or live skill mutation occurs; staged drafts remain under `skill-proposals/` and archived skills under `skills/_archive/`.
+Revert the commits on this branch (`git revert <sha>`). No data migration, hook change, or live skill mutation occurs; staged drafts remain under `skill-proposals/` and archived skills under `skills/_archive/`.
