@@ -405,7 +405,7 @@ chk "transcript PRs and --prs still cost one GraphQL call" "$([ "$(wc -l < "$GQL
 out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" --prs acme/ops#7 --since 1700000000 "$clone" 2>/dev/null)"
 jqok "an explicit --since wins and a named repo is not gathered twice" "$out" '.since == 1700000000 and (.repos | length) == 1 and ([.named_prs.rows[].ref] | index("acme/ops#7")) != null'
 sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tfile" 2>/dev/null)"
-chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 skipped_lines=0 repos=$clone_p prs=3 acted_prs=acme/ops#6190,acme/ops#7"
+chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 skipped_lines=0 repos=$clone_p prs=3 unresolved_merges=0 acted_prs=acme/ops#6190,acme/ops#7"
 # A repo named only by transcript text runs no repo-configured program. The control run (the
 # same repo named on the command line, no --transcript) proves the planted hook does fire.
 printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$TMPD" > "$TMPD/fsmon.sh"; chmod +x "$TMPD/fsmon.sh"
@@ -456,6 +456,22 @@ jqok "a bare-number merge resolves against its cwd's origin" "$out" '.transcript
 jqok "a branch-only merge resolves through its branch" "$out" '.transcript.acted_prs | index("acme/merged#43") != null'
 jqok "both URL-less merges are read live, never taken from the transcript" "$out" '([.named_prs.rows[] | select(.ref == "acme/merged#42") | .state][0]) == "MERGED" and ([.named_prs.rows[] | select(.ref == "acme/merged#43") | .state][0]) == "OPEN"'
 chk_has "the branch lookup asks for that head" "$(cat "$GQL_STUB_CALLS")" "--head feat/x"
+
+# A relative `cd` resolves against the record's cwd, never the wrap's own cwd: run the gather
+# from an unrelated repo whose origin would otherwise take the credit. A `cd` after the merge
+# does not move it.
+make_clone tx5 rmain main main; make_clone tx6 rmain main main
+tx5_p="$(cd "$TMPD/clone-tx5" && pwd -P)"; tx6_p="$(cd "$TMPD/clone-tx6" && pwd -P)"
+git -C "$TMPD/clone-tx5" remote set-url origin https://github.com/acme/session-repo.git
+git -C "$TMPD/clone-tx6" remote set-url origin https://github.com/acme/unrelated.git
+mkdir -p "$tx5_p/sub" "$tx6_p/sub" "$TMPD/plain-dir"
+tr5="$TMPD/projects/sess5.jsonl"
+jq -cn --arg cwd "$tx5_p" '{type:"assistant",timestamp:"2026-11-27T04:00:00Z",cwd:$cwd,message:{content:[{type:"tool_use",id:"r1",name:"Bash",input:{command:"cd sub && gh pr merge 5 --squash; cd /tmp"}}]}}' > "$tr5"
+jq -cn --arg cwd "$TMPD/plain-dir" '{type:"assistant",timestamp:"2026-11-27T04:01:00Z",cwd:$cwd,message:{content:[{type:"tool_use",id:"r2",name:"Bash",input:{command:"cd nowhere && gh pr merge 6 --squash"}}]}}' >> "$tr5"
+out="$(cd "$tx6_p" && GQL_STUB_JSON='{"data":{}}' gather --json --transcript "$tr5" 2>/dev/null)"
+jqok "a relative cd merge credits the record's repo" "$out" '.transcript.acted_prs | index("acme/session-repo#5") != null'
+jqok "a relative cd merge never credits the wrap's own repo" "$out" '[.transcript.acted_prs[] | select(startswith("acme/unrelated"))] == []'
+jqok "a merge whose cd lands in no repo is reported unresolved, not credited" "$out" '(.transcript.unresolved_merges | length) == 1 and (.transcript.unresolved_merges[0] | test("gh pr merge 6 in .*plain-dir/nowhere"))'
 
 # ===========================================================================
 echo "=== --mark-dir: never empty, never \$HOME, never inside a work tree ==="

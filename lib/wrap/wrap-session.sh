@@ -588,6 +588,7 @@ _session_transcript_json() {
   # `cd` target, else the record's cwd), and one with no number against that record's git branch.
   # Every other URL was only mentioned, and a report never credits the session with it.
   raw="$(jq -rn '
+      def abs($cwd): gsub("^[\"'"'"']|[\"'"'"']$"; "") | if startswith("/") or startswith("~/") then . elif . == "-" or . == "" or $cwd == "" then "" else $cwd + "/" + . end;
       [inputs | select(.__bad != true) | . as $r | .message.content[]? | select(type == "object")
         | . + {_cwd:($r.cwd // ""), _branch:($r.gitBranch // "")}] as $b
       | [$b[] | select(.type == "tool_use" and .name == "Bash")
@@ -599,23 +600,30 @@ _session_transcript_json() {
           | select($c | test("https://github\\.com/[^ ]+/pull/[0-9]+") | not)
           | ([$c | scan("(?:--repo|-R)[ =]+([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)") | .[0]] | first // "") as $repo
           | ([$c | scan("gh +pr +(?:merge|ready|close) +([0-9]+)") | .[0]] | first // "") as $n
-          | ([$c | scan("\\bcd\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | last // $cwd) as $dir
+          | ([$c | sub("gh +pr +(?:merge|ready|close)[\\s\\S]*$"; "") | scan("\\bcd\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | if length == 0 then $cwd else (last | abs($cwd)) end) as $dir
           | if $repo != "" and $n != "" then "https://github.com/\($repo)/pull/\($n)"
             else "\u0001BARE\u001f\($dir)\u001f\($repo)\u001f\($n)\u001f\($br)" end)
     ' "$clean" 2>/dev/null)"
   bare="$(printf '%s\n' "$raw" | grep -a "$(printf '^\001BARE')" | cut -c2-)"
+  unknown="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   acted="$( { printf '%s\n' "$raw" | grep -av "$(printf '^\001BARE')"
       # \037 (unit separator), not a tab: IFS would fold a run of tabs and shift empty fields.
+      # A relative `cd` target is already joined onto its record's cwd; a target that does not
+      # land in a git repo with a GitHub origin is UNKNOWN, never credited to another repo.
       while IFS="$(printf '\037')" read -r _ dir slug n branch; do
-        [ -n "$dir$slug" ] || continue
+        [ -n "$dir$slug$n$branch" ] || continue
         if [ -z "$slug" ]; then
-          d="$(printf '%s' "$dir" | tr -d "\"'" | sed "s#^~/#$HOME/#")"
+          d="$(printf '%s' "$dir" | sed "s#^~/#$HOME/#")"
+          case "$d" in /*) ;; *) d="" ;; esac
           while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
-          [ -d "$d" ] && [ "$d" != "/" ] || continue
-          main="$(_session_main_checkout "$d" 2>/dev/null)" || continue
-          slug="$(_session_repo_slug "$(git -C "$main" remote get-url origin 2>/dev/null)" 2>/dev/null)"
+          main=""
+          [ -n "$d" ] && [ "$d" != "/" ] && main="$(_session_main_checkout "$d" 2>/dev/null)"
+          [ -n "$main" ] && slug="$(_session_repo_slug "$(git -C "$main" remote get-url origin 2>/dev/null)" 2>/dev/null)"
         fi
-        [ -n "$slug" ] || continue
+        if [ -z "$slug" ]; then
+          printf 'gh pr merge %s in %s\n' "${n:-branch ${branch:-?}}" "${dir:-an unknown directory}" >> "$unknown"
+          continue
+        fi
         if [ -z "$n" ] && [ -n "$branch" ] && [ "$(_gh_state)" = ok ]; then
           n="$(gh pr list --repo "$slug" --head "$branch" --state all --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null)" # merged-ok: names the PR a branch-only merge acted on, read live after; never a deletion proof
         fi
@@ -629,13 +637,15 @@ EOF_SESSION_BARE
   [ -n "$acted" ] || acted='[]'
   prs="$(jq -cn --argjson a "$acted" --argjson p "$prs" '$a + [$p[] | select(. as $x | $a | index($x) | not)]')"
   paths="$(jq -r '
-      select(.__bad != true) |
-      (select(.cwd != null) | .cwd),
+      def abs($cwd): gsub("^[\"'"'"']|[\"'"'"']$"; "") | if startswith("/") or startswith("~/") then . elif . == "-" or . == "" or $cwd == "" then "" else $cwd + "/" + . end;
+      select(.__bad != true) | (.cwd // "") as $cwd |
+      (select($cwd != "") | $cwd),
       (.message.content[]? | select(type == "object" and .type == "tool_use") | .input
-        | ((.file_path // .notebook_path // empty),
-           ((.command // "") | [scan("(?:git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | .[])))
+        | ((.file_path // .notebook_path // empty | abs($cwd)),
+           ((.command // "") | [scan("(?:git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0] | abs($cwd)] | .[])))
     ' "$clean" 2>/dev/null | tr -d "\"'" | sed "s#^~/#$HOME/#" | grep '^/' | awk '!seen[$0]++')"
-  rm -f "$clean" "$lead_clean"
+  unresolved="$(_session_lines_json < "$unknown")"; [ -n "$unresolved" ] || unresolved='[]'
+  rm -f "$clean" "$lead_clean" "$unknown"
   repos_json="$(while IFS= read -r p; do
       [ -n "$p" ] || continue
       d="$p"
@@ -651,7 +661,8 @@ EOF_SESSION_TPATHS
   [ -n "$repos_json" ] || repos_json='[]'
   jq -cn --arg path "$t" --argjson start "$start" --argjson prs "$prs" --argjson repos "$repos_json" \
     --argjson subagents "$(( ${#tfiles[@]} - 1 ))" --argjson acted "$acted" --argjson skipped "$skipped" \
-    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,skipped_lines:$skipped,prs:$prs,acted_prs:$acted,repos:$repos}'
+    --argjson unresolved "$unresolved" \
+    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,skipped_lines:$skipped,prs:$prs,acted_prs:$acted,unresolved_merges:$unresolved,repos:$repos}'
 }
 
 # _session_pr_refs <word>... -- every PR ref as `owner/name#n`, one per line, deduplicated.
@@ -728,7 +739,7 @@ _session_summary_text() {
     "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
     "config " + (.config | to_entries | map("\(.key)=\(.value | v)") | join(" ")),
     (.transcript // null | select(. != null) |
-      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) skipped_lines=\(.skipped_lines) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length) acted_prs=\(.acted_prs | join(",") | if . == "" then "-" else . end)"),
+      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) skipped_lines=\(.skipped_lines) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length) unresolved_merges=\(.unresolved_merges | length) acted_prs=\(.acted_prs | join(",") | if . == "" then "-" else . end)"),
     "writer_since=\(.since | v)",
     "activity_log configured=\(.activity_log.configured) target=\(.activity_log.resolved | v) writable=\(.activity_log.writable) error=\(.activity_log.error | v)",
     (.named_prs // null | select(. != null) |

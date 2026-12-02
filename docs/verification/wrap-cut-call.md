@@ -154,6 +154,30 @@ Verdict: PASS
 
 The LOW findings (7 to 12) are not fixed here.
 
+### Re-review fix (after `16bcaf5b`)
+
+A relative `cd` or `git -C` target (`cd sub && gh pr merge 5`) resolved against the wrap's own working directory. It could credit an unrelated repo's PR and miss the session's own PR. Targets are now joined onto the transcript record's cwd, and only a `cd` before the `gh pr` call counts. A merge whose directory lands in no git repo with a GitHub origin goes to `transcript.unresolved_merges` and the summary; it is never credited.
+
+```text
+Command: git show 16bcaf5b:lib/wrap/wrap-session.sh > lib/wrap/wrap-session.sh; bash tests/test-wrap-session.sh  (in a git archive copy of HEAD)
+Exit: 1
+Output:
+  FAIL the summary names the transcript facts
+  FAIL a relative cd merge credits the record's repo
+  FAIL a relative cd merge never credits the wrap's own repo
+  FAIL a merge whose cd lands in no repo is reported unresolved, not credited
+test-wrap-session: 148 passed, 4 FAILED of 152
+Verdict: RED, as expected
+```
+
+```text
+Command: bash tests/test-wrap-session.sh
+Exit: 0
+Output:
+test-wrap-session: all 152 passed
+Verdict: PASS
+```
+
 ## Not proven locally
 
 - The full suite (`bash tests/run-all.sh`) did not run locally: the host was loaded. CI's `--changed` run passed.
