@@ -178,6 +178,37 @@ test-wrap-session: all 152 passed
 Verdict: PASS
 ```
 
+### Holdout fixes (after `796ac429`)
+
+A holdout on 4 fresh sessions found two kinds of loss: the reports were long and dense, and they had wrong specifics (counts, a PR's purpose, who acted). These fixes come from those two categories only. No holdout or replay session was opened, and nothing was re-scored.
+
+- `commands/wrap.md`: a one-line `**Result:**` card comes first. The report is at most 40 non-blank lines, with one fact per bullet and no fact told twice. Every count, PR number, PR purpose and actor comes from the gather or a verbatim digest line. The miner's claims are leads to check, and an unchecked detail is left out.
+- `lib/wrap/report-lint.sh`: a `## Wrap:` report over 40 non-blank lines fails. I picked 40 as about one screen; it is not measured on any replay report.
+- `lib/wrap/wrap-session.sh`: the batched PR read adds `mergedBy`, and recent merged PRs add `author` and `mergedBy`. The summary prints `author=` and `merged_by=` for both.
+
+```text
+Command: bash tests/test-wrap-session.sh; bash tests/test-wrap-report-lint.sh  (in a git archive copy of 796ac429 with the new suites)
+Exit: 1
+Output:
+  FAIL a named PR carries its live title, author and merger
+  FAIL the batched query asks for the merger
+  FAIL a recent merged PR carries its live author and merger
+test-wrap-session: 153 passed, 5 FAILED of 158
+  FAIL a wrap report of 41 non-blank lines fails the budget
+test-wrap-report-lint: 166 passed, 2 FAILED of 168
+Verdict: RED, as expected
+```
+
+```text
+Command: bash tests/test-wrap-session.sh; bash tests/test-wrap-report-lint.sh; bash tests/test-harvest-sweep.sh
+Exit: 0
+Output:
+test-wrap-session: all 158 passed
+test-wrap-report-lint: all 168 passed
+All harvest sweep tests passed.
+Verdict: PASS
+```
+
 ## Not proven locally
 
 - The full suite (`bash tests/run-all.sh`) did not run locally: the host was loaded. CI's `--changed` run passed.

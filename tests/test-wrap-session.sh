@@ -81,11 +81,14 @@ esac
 exec "${GH_DEPLOY_DELEGATE}" "$@"
 GHDEP
 chmod +x "$TMPD/gh-deploy/gh"
-merged='[{"number":9,"title":"landed","headRefName":"feat/landed","mergedAt":"2026-01-02T00:00:00Z","mergeCommit":{"oid":"abc123"},"author":{"login":"me"}}]'
+merged='[{"number":9,"title":"landed","headRefName":"feat/landed","mergedAt":"2026-01-02T00:00:00Z","mergeCommit":{"oid":"abc123"},"author":{"login":"me"},"mergedBy":{"login":"bot-y"}}]'
 out="$(PATH="$TMPD/gh-deploy:$PATH" GH_DEPLOY_DELEGATE="$TMPD/stub/gh" GH_STUB_MERGED_ALL="$merged" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$dep" 2>/dev/null)"; rc=$?
 chk "the deploy gather exits 0" "$rc"
 jqok "a successful check-run on the merge sha is deploy success" "$out" '.repos[0].pull_requests.merged_recent[0].number == 9 and .repos[0].pull_requests.deploys[0].state == "success" and .repos[0].pull_requests.deploys[0].merge_sha == "abc123"'
 jqok "the GitHub slug and PR links are first-class fields" "$out" '.repos[0].github_slug == "acme/widgets" and .repos[0].pull_requests.open_own[0].url == "https://github.com/acme/widgets/pull/7" and .repos[0].pull_requests.merged_recent[0].url == "https://github.com/acme/widgets/pull/9"'
+jqok "a recent merged PR carries its live author and merger" "$out" '.repos[0].pull_requests.merged_recent[0] | .author == "me" and .merged_by == "bot-y" and .title == "landed"'
+sum="$(PATH="$TMPD/gh-deploy:$PATH" GH_DEPLOY_DELEGATE="$TMPD/stub/gh" GH_STUB_MERGED_ALL="$merged" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --summary "$dep" 2>/dev/null)"
+chk_has "the summary names a merged PR's author and merger" "$sum" "merged #9 at=2026-01-02T00:00:00Z merge=abc123 deploy=success author=me merged_by=bot-y"
 
 # ===========================================================================
 echo "=== fallback and degraded gh states ==="
@@ -274,7 +277,7 @@ export TMPD_STUB_GH="$TMPD/stub/gh" GQL_STUB_CALLS="$TMPD/gql.calls"
 gather() { PATH="$TMPD/gh-gql:$PATH" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session "$@"; }
 
 gql_doc='{"data":{
-  "r0":{"p6190":{"number":6190,"title":"feat: verbatim post","url":"https://github.com/acme/ops/pull/6190","state":"MERGED","merged":true,"mergedAt":"2026-11-26T04:30:12Z","mergeCommit":{"oid":"eb792834f92d0000000000000000000000000000"},"headRefName":"feat/post","baseRefName":"main","isDraft":false,"author":{"login":"me"}},
+  "r0":{"p6190":{"number":6190,"title":"feat: verbatim post","url":"https://github.com/acme/ops/pull/6190","state":"MERGED","merged":true,"mergedAt":"2026-11-26T04:30:12Z","mergeCommit":{"oid":"eb792834f92d0000000000000000000000000000"},"headRefName":"feat/post","baseRefName":"main","isDraft":false,"author":{"login":"me"},"mergedBy":{"login":"operator-x"}},
         "p7":{"number":7,"title":"still open","url":"https://github.com/acme/ops/pull/7","state":"OPEN","merged":false,"mergedAt":null,"mergeCommit":null,"headRefName":"feat/x","baseRefName":"main","isDraft":false,"author":{"login":"me"}},
         "p999":null},
   "r1":{"p1051":{"number":1051,"title":"fix(link-bot): same chat","url":"https://github.com/acme/dots/pull/1051","state":"MERGED","merged":true,"mergedAt":"2026-11-26T04:47:05Z","mergeCommit":{"oid":"4cf53e1aee370000000000000000000000000000"},"headRefName":"fix/same-chat","baseRefName":"main","isDraft":false,"author":{"login":"me"}}}},
@@ -293,6 +296,9 @@ chk_has "the query aliases the second repo" "$q" 'r1: repository(owner: "acme", 
 chk_has "the query reads the merge state live" "$q" "merged mergedAt mergeCommit { oid statusCheckRollup { state } } headRefName"
 jqok "every ref is a row, duplicates folded, in input order" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/ops#7","acme/dots#1051","acme/ops#999"]'
 jqok "a merged PR carries state, merged, mergedAt, merge commit and head branch" "$out" '.named_prs.rows[0] | .state == "MERGED" and .merged == true and .merged_at == "2026-11-26T04:30:12Z" and .merge_sha == "eb792834f92d0000000000000000000000000000" and .head_branch == "feat/post" and .error == null'
+jqok "a named PR carries its live title, author and merger" "$out" '.named_prs.rows[0] | .title == "feat: verbatim post" and .author == "me" and .merged_by == "operator-x"'
+jqok "an unmerged named PR has no merger" "$out" '.named_prs.rows[1].merged_by == null'
+chk_has "the batched query asks for the merger" "$(cat "$GQL_STUB_CALLS")" "mergedBy { login }"
 jqok "an open PR reads OPEN, never a cached merged state" "$out" '.named_prs.rows[1] | .state == "OPEN" and .merged == false and .merge_sha == null'
 jqok "a URL ref resolves like owner/name#n" "$out" '.named_prs.rows[2] | .number == 1051 and .state == "MERGED"'
 jqok "an unresolvable PR stays a row with GitHub's error" "$out" '.named_prs.rows[3] | (.error | test("Could not resolve")) and .state == null'
@@ -337,6 +343,7 @@ chk_has "config knobs are one line" "$sum" "config distill="
 chk_has "config carries the follow mode" "$sum" "follow_mode="
 chk_has "the activity log has its line" "$sum" "activity_log configured="
 chk_has "a named merged PR prints its live state and merge commit" "$sum" "pr acme/ops#6190 state=MERGED merged=true merged_at=2026-11-26T04:30:12Z merge=eb792834f92d merge_checks=- head=feat/post"
+chk_has "a named merged PR prints its author and merger" "$sum" "author=me merged_by=operator-x \"feat: verbatim post\""
 chk_has "a named PR GitHub cannot resolve prints ERROR" "$sum" "pr acme/ops#999 ERROR Could not resolve"
 chk_has "the repo line carries branch, counts and fetch state" "$sum" "default=main branch=main ahead=0 behind=0 dirty=1 index_lock=false"
 chk_has "the untracked board dir is a dirty line" "$sum" "dirty ?? _meta/"

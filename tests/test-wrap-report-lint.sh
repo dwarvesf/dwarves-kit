@@ -18,6 +18,17 @@ LINT="$KIT_DIR/lib/wrap/report-lint.sh"
 # rule gets its own cases further down.
 _report() { printf '## Wrap: t\n\n%s\n\n**Built:** NOTHING: no candidates\n\n**Seam:** NOTHING: no seam configured\n\n**What happened**\n- %s\n' "$1" "${2:-body}"; }
 
+# The line budget: a first wrap report has at most 40 non-blank lines.
+_pad() { _report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' | awk -v n="$1" '{print} END {for (i = 1; i <= n; i++) print "- fact " i}'; }
+base_lines="$(_pad 0 | grep -c '[^[:space:]]')"
+out="$(_pad $((40 - base_lines)) | bash "$LINT" 2>&1)"; rc=$?
+chk "a wrap report of exactly 40 non-blank lines passes the budget" "$rc"
+out="$(_pad $((41 - base_lines)) | bash "$LINT" 2>&1)"; rc=$?
+chk "a wrap report of 41 non-blank lines fails the budget" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
+chk_has "the budget finding names the count and the budget" "$out" "the report has 41 non-blank lines; the budget is 40"
+out="$(_pad 60 | sed '1s/^## Wrap:.*/## Follow-through: t/' | bash "$LINT" 2>&1)"
+chk_no "a follow-through report is not held to the wrap budget" "$out" "non-blank lines; the budget"
+
 # The needs-you walk: a first wrap report's NOTHING names what was walked.
 out="$(_report '✅ **Needs you:** NOTHING' | bash "$LINT" 2>&1)"; rc=$?
 chk "a bare NOTHING in a wrap report fails the lint" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"

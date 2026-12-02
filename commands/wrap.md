@@ -82,10 +82,14 @@ When any write step ran, run one final read-only gather over the same repos befo
 
 **Needs-you check, before writing `NOTHING`.** Walk the digest's replies and the miner's open owner actions, newest first; a self-wrap has neither, so it walks its own replies and asks this session. List every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. An action a later reply, the miner, or a gather row shows done is closed; leave it out. A choice the session or a worker made itself is not an owner action. Every other one goes under `Needs you`. When the newest mention leaves it open but you cannot prove it still is, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing, and name the walk: `NOTHING (walked: digest <n> replies, miner <m> actions)` (a self-wrap: `NOTHING (walked: own replies <n>)`). The lint refuses an unwalked `NOTHING`.
 
+**Where each detail comes from.** Every count, PR number, PR purpose, and actor in the report comes from the gather (a live PR row: `title`, `author`, `merged_by`, state) or a verbatim line of the recall digest. The miner's claims are leads: check each against the gather or the digest before it enters the report. A detail you cannot check stays out; never guess it. A PR's purpose is its live title, not a summary of the transcript. An actor is the gather's `author` or `merged_by`, or the digest line that names who acted: the operator, the session, a bot, or a worker are different actors.
+
 Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. Never read the lint's source; when it cannot run, say so in one `SKIPPED` FYI row. The shape is:
 
 ```markdown
 ## Wrap: <session slug, 3 to 6 words>
+
+**Result:** <one sentence: what landed and what is still open>
 
 ✅ **Needs you:** NOTHING (walked: digest <n> replies, miner <m> actions)
    -- or --
@@ -93,7 +97,7 @@ Draft the skim-first report, write it to scratch. Run the lint before printing: 
 a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <command or decision>.
 
 **What happened**
-- **<workstream>**: <problem>. <root cause>. <what changed>. <proof, quoting output>.
+- **<workstream>**: <one fact: what changed, or its proof quoting output>.
 
 **Shipped**
 | Repo | PR | Merge | Deploy |
@@ -119,7 +123,8 @@ a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <com
 
 Rules that the lint and operator rely on:
 
-- `Needs you` leads and is always present. Admit only work only the operator can do: credentials or presence, irreversible outward action, or a judgment with different irreversible outcomes. Everything else is done now and moves to `What happened`.
+- **Shape.** The `**Result:**` card comes first: one sentence. Then short sections in the order above. The whole report is at most 40 non-blank lines, about one screen; the lint counts them. One fact per bullet or row, and no fact twice: a PR in `Shipped` is not retold in `What happened`.
+- `Needs you` follows the card and is always present. Admit only work only the operator can do: credentials or presence, irreversible outward action, or a judgment with different irreversible outcomes. Everything else is done now and moves to `What happened`.
 - Exactly two emoji: `✅` or `🔴` on `Needs you`, and `🟡` for `MERGED, NOT DEPLOYED`.
 - Status words stay uppercase: `NOTHING`, `DEPLOYED`, `MERGED, NOT DEPLOYED`, `OPEN`, `PULL BLOCKED`.
 - Prose is STE-lite: sentences of 20 words or fewer, active voice, one topic per bullet, no filler.

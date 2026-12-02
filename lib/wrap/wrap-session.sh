@@ -420,11 +420,11 @@ EOF_SESSION_PRS
 
   me="$(gh api user --jq .login 2>/dev/null)"
   merged_raw="$(gh pr list --repo "$url" --state merged --limit 20 \
-    --json number,title,headRefName,mergedAt,mergeCommit,author 2>/dev/null)" # merged-ok: recent merged PRs are deploy-report facts, never a deletion proof
+    --json number,title,headRefName,mergedAt,mergeCommit,author,mergedBy 2>/dev/null)" # merged-ok: recent merged PRs are deploy-report facts, never a deletion proof
   if [ -n "$merged_raw" ] && [ -n "$me" ]; then
     merged="$(printf '%s' "$merged_raw" | jq -c --arg me "$me" \
       '[.[] | select((.author.login // "") | ascii_downcase == ($me | ascii_downcase))]
-       | .[0:5] | map({number,title,headRefName,mergedAt,merge_sha:(.mergeCommit.oid // null)})' 2>/dev/null)" # merged-ok: recent merged PR fields are deploy-report facts, never a deletion proof
+       | .[0:5] | map({number,title,headRefName,mergedAt,merge_sha:(.mergeCommit.oid // null),author:(.author.login // null),merged_by:(.mergedBy.login // null)})' 2>/dev/null)" # merged-ok: recent merged PR fields are deploy-report facts, never a deletion proof
   fi
   [ -n "$merged" ] || merged='[]'
   merged="$(printf '%s' "$merged" | jq -c --arg slug "$slug" \
@@ -705,7 +705,7 @@ _session_named_prs_json() {
     END {
       printf "query {"
       for (i = 0; i < n; i++) { split(order[i], on, "/"); printf " r%d: repository(owner: \"%s\", name: \"%s\") {%s }", i, on[1], on[2], prs[i] }
-      printf " } fragment F on PullRequest { number title url state merged mergedAt mergeCommit { oid statusCheckRollup { state } } headRefName baseRefName isDraft author { login } }\n" # merged-ok: a live PR merge state read as a report fact, never a deletion proof
+      printf " } fragment F on PullRequest { number title url state merged mergedAt mergeCommit { oid statusCheckRollup { state } } headRefName baseRefName isDraft author { login } mergedBy { login } }\n" # merged-ok: a live PR merge state read as a report fact, never a deletion proof
     }')"
   # gh exits non-zero on a partial GraphQL error but still prints the data, so stdout is read either way.
   out="$(gh api graphql -f query="$query" 2>/dev/null)"
@@ -724,7 +724,7 @@ _session_named_prs_json() {
           {ref:$ref, number:$pr.number, title:$pr.title, url:$pr.url, state:$pr.state, merged:$pr.merged,
            merged_at:$pr.mergedAt, merge_sha:($pr.mergeCommit.oid // null), # merged-ok: a live PR merge state read as a report fact, never a deletion proof
            merge_checks:($pr.mergeCommit.statusCheckRollup.state // null), head_branch:$pr.headRefName,
-           base_branch:$pr.baseRefName, draft:$pr.isDraft, author:($pr.author.login // null), error:null}
+           base_branch:$pr.baseRefName, draft:$pr.isDraft, author:($pr.author.login // null), merged_by:($pr.mergedBy.login // null), error:null}
         end' | jq -s .)"
   [ -n "$rows" ] || rows='[]'
   jq -cn --arg now "$now" --argjson rows "$rows" '{gh_state:"ok",read_at:$now,error:null,rows:$rows}'
@@ -745,7 +745,7 @@ _session_summary_text() {
     (.named_prs // null | select(. != null) |
       "named_prs read_at=\(.read_at) gh=\(.gh_state) error=\(.error | v)",
       (.rows[] | if .error then "  pr \(.ref) ERROR \(.error)"
-        else "  pr \(.ref)\(if .session then " session=\(.session)" else "" end) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) merge_checks=\(.merge_checks | v) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) \"\(.title)\"" end)), # merged-ok: a live PR merge state printed as a report fact, never a deletion proof
+        else "  pr \(.ref)\(if .session then " session=\(.session)" else "" end) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) merge_checks=\(.merge_checks | v) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) merged_by=\(.merged_by | v) \"\(.title)\"" end)), # merged-ok: a live PR merge state printed as a report fact, never a deletion proof
     (.repos[] |
       if .is_repo != true then "repo \(.path) NOT A REPO: \(.error | v)" else
         "repo \(.path) slug=\(.github_slug | v) default=\(.default_branch | v) branch=\(.checkout.branch | v) ahead=\(.checkout.ahead | v) behind=\(.checkout.behind | v) dirty=\(.checkout.dirty_files | length) index_lock=\(.checkout.index_lock.present) fetch=\"\(.fetch_error | v)\"",
@@ -765,7 +765,7 @@ _session_summary_text() {
           ((.checks.latest // [])[] | select(((.conclusion // "") | ascii_upcase) as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL") | "      check \(.name) \(.status // "-") \(.conclusion // "pending")")),
         (.pull_requests as $p | $p.merged_recent[]? | . as $m
           | ([$p.deploys[]? | select(.pr == $m.number)][0] // {}) as $d
-          | "    merged #\(.number) at=\(.mergedAt | v) merge=\(.merge_sha | sha) deploy=\($d.state // "-") head=\(.headRefName | v) \"\(.title // "")\""), # merged-ok: a live PR merge state printed as a report fact, never a deletion proof
+          | "    merged #\(.number) at=\(.mergedAt | v) merge=\(.merge_sha | sha) deploy=\($d.state // "-") author=\(.author | v) merged_by=\(.merged_by | v) head=\(.headRefName | v) \"\(.title // "")\""), # merged-ok: a live PR merge state printed as a report fact, never a deletion proof
         (.sweep | if .format == "json" then
             (.document.repos[]? |
               "  sweep " + ((.rows // []) | group_by(.verdict) | map("\(.[0].verdict)=\(length)") | join(" ") | if . == "" then "rows=0" else . end) + (if .error then " error=\"\(.error)\"" else "" end),

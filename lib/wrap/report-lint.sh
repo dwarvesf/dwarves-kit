@@ -81,14 +81,23 @@ case "$first_h2" in '## Harvest sweep:'*) sweep_report=1 ;; esac
 wrap_report=0
 case "$first_h2" in '## Wrap:'*) wrap_report=1 ;; esac
 
+
 # PR numbers named by `Needs you` items that open with REVIEW, space-separated, filled by the
 # walk below. A full-lane build in a follow-through report must name one of them.
 review_prs=" "
 
-# Walk the report. `in_block` is on between the `Needs you` header and the next bold section
-# header, so only that section is judged; a `What happened` sentence may say anything.
 findings=0
 warns=0
+# The line budget: a first wrap report fits about one screen, so its non-blank lines, tables
+# and fences included, stay at or under REPORT_MAX_LINES (commands/wrap.md states the same 40).
+REPORT_MAX_LINES=40
+report_lines="$(printf '%s\n' "$input" | grep -c '[^[:space:]]')"
+if [ "$wrap_report" = 1 ] && [ "$report_lines" -gt "$REPORT_MAX_LINES" ]; then
+  echo "line 0: the report has ${report_lines} non-blank lines; the budget is ${REPORT_MAX_LINES}. Cut repeated facts and merge rows" >&2
+  findings=$((findings + 1))
+fi
+# Walk the report. `in_block` is on between the `Needs you` header and the next bold section
+# header, so only that section is judged; a `What happened` sentence may say anything.
 lineno=0
 in_block=0
 while IFS= read -r line; do
