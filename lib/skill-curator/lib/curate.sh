@@ -110,10 +110,16 @@ curate_restore() {
   local name="${1:-}"; [ -n "$name" ] || { echo "restore: need a skill name" >&2; return 2; }
   local arc="$SKILL_CURATOR_SKILLS_DIR/_archive/$name"
   [ -d "$arc" ] || { echo "restore: '$name' is not in _archive/" >&2; return 2; }
+  local dest="$SKILL_CURATOR_SKILLS_DIR/$name" mf="$SKILL_CURATOR_SKILLS_DIR/_archive/manifest.tsv" kept
+  [ ! -e "$dest" ] && [ ! -L "$dest" ] || { echo "restore: REFUSED, live skill '$name' already exists" >&2; return 5; }
   if git -C "$SKILL_CURATOR_SKILLS_DIR" rev-parse --git-dir >/dev/null 2>&1; then
     git -C "$SKILL_CURATOR_SKILLS_DIR" mv "_archive/$name" "$name" 2>/dev/null || mv "$arc" "$SKILL_CURATOR_SKILLS_DIR/$name" 2>/dev/null || { echo "restore: move failed" >&2; return 5; }
   else
     mv "$arc" "$SKILL_CURATOR_SKILLS_DIR/$name" 2>/dev/null || { echo "restore: move failed" >&2; return 5; }
+  fi
+  if [ -f "$mf" ]; then
+    kept="$(NAME="$name" awk -F'\t' '($1 "") != (ENVIRON["NAME"] "")' "$mf" 2>/dev/null)"
+    printf '%s' "${kept:+$kept$'\n'}" > "$mf"
   fi
   echo "restore: '$name' <- _archive/"; si_log "curate: restored '$name' from _archive/"
 }

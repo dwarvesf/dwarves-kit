@@ -67,16 +67,16 @@ settings.json.
 After a session stages drafts, inspect status and review them:
 
 ```bash
-bin/skill-improve status          # staged-draft count + reviewer runs + 7-day loop spend
-bin/skill-review list             # one line per draft: <slug>\t<description>
-bin/skill-review promote <slug>   # vet (writing-skills) then move into ~/.claude/skills/<slug>/
-bin/skill-review promote <slug> --force  # replace an existing live skill (backs old copy to _replaced/)
-bin/skill-review reject <slug>    # move to skill-proposals/_rejected/<slug>/ (recoverable)
+bin/skill-improve status                           # staged-draft count + reviewer runs + 7-day loop spend
+bin/skill-review list                              # one line per draft: <slug>\t<digest>\t<description>
+bin/skill-review promote <slug> <digest>           # vet (writing-skills) then move into ~/.claude/skills/<slug>/
+bin/skill-review promote <slug> <digest> --force   # replace an existing live skill (backs old copy to _replaced/)
+bin/skill-review reject <slug>                     # move to skill-proposals/_rejected/<slug>/ (recoverable)
 ```
 
 Or run `/skill-review` (the skill) for the guided, vet-each-draft flow.
 
-Promote exit codes: `2` no such draft, `3` secret-shaped string found (scrub it first), `4` live skill already exists (re-run with `--force` after reading the live skill), `5` move/mkdir failure.
+Promote exit codes: `2` no such draft, `3` secret-shaped string found (scrub it first), `4` missing/mismatched digest or live skill already exists (re-run with `--force` after reading the live skill), `5` move/mkdir failure.
 
 **Gotchas:**
 - `deploy/install.sh` aborts if `settings.json` is invalid JSON, after backing it up to `settings.json.bak-<ts>`. The reviewer only fires on a real session end or compaction, so `status` stays empty until a substantial session finishes.

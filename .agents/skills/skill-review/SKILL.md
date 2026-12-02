@@ -15,7 +15,7 @@ path) is the only writer of `~/.claude/skills/`.
 
 1. **List** the staged drafts:
    ```bash
-   skill-review list      # tab-separated: <slug>\t<description>
+   skill-review list      # tab-separated: <slug>\t<digest>\t<description>
    ```
    If "(no staged drafts)", stop and say so.
 
@@ -39,8 +39,8 @@ path) is the only writer of `~/.claude/skills/`.
      steps lets the agent follow the summary and skip the body. Start with "Use when ...".
 
 3. **Decide per draft** (always show the user the draft and your read before acting):
-   - Approve -> `skill-review promote <slug>` (moves it into `~/.claude/skills/<slug>/`; refuses to
-     overwrite a live skill without `--force`).
+   - Approve -> `skill-review promote <slug> <digest>` (moves it into `~/.claude/skills/<slug>/`; refuses
+     digest mismatch or overwriting a live skill without `--force`).
    - Reject -> `skill-review reject <slug>` (moves it to `_rejected/`, recoverable, never deleted).
 
 4. **Report** what was promoted vs rejected, and any draft you left staged for the user to decide.
