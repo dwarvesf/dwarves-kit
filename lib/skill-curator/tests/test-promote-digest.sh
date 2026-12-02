@@ -114,6 +114,11 @@ if [ ! -e "$TMP/fired-hash" ]; then
 fi
 exec "${REAL_SHASUM:-/usr/bin/shasum}" "\$@"
 EOF
+STUB_HASHES=("$STUB1/shasum")
+# A sha256sum stub is only valid where a real one exists; otherwise it would shadow
+# the shasum fallback in promote.sh and exec a missing binary (nightly PATH has no /sbin).
+if [[ -n "$REAL_SHA256" ]]; then
+STUB_HASHES+=("$STUB1/sha256sum")
 cat > "$STUB1/sha256sum" <<EOF
 #!/usr/bin/env bash
 if [ ! -e "$TMP/fired-hash" ]; then
@@ -121,9 +126,10 @@ if [ ! -e "$TMP/fired-hash" ]; then
   mkdir -p "$SKILL_CURATOR_PROPOSALS_DIR/race-mid"
   printf -- '---\nname: race-mid\ndescription: v2 newer\n---\nV2-MID-NEWER\n' > "$SKILL_CURATOR_PROPOSALS_DIR/race-mid/SKILL.md"
 fi
-exec "${REAL_SHA256:-/usr/bin/sha256sum}" "\$@"
+exec "$REAL_SHA256" "\$@"
 EOF
-chmod +x "$STUB1/shasum" "$STUB1/sha256sum"
+fi
+chmod +x "${STUB_HASHES[@]}"
 PATH="$STUB1:$PATH" "$CLI" promote race-mid "$d_mid" >/dev/null 2>&1; rc_mid=$?
 lst_mid="$("$CLI" list)"
 if [[ $rc_mid -eq 0 ]] \
