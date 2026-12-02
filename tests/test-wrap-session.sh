@@ -261,6 +261,12 @@ if [ "${1:-} ${2:-}" = "api graphql" ]; then
   printf '%s\n' "$GQL_STUB_JSON"
   exit "${GQL_STUB_RC:-0}"
 fi
+# `pr list --head <branch>`: the PR a branch-only merge resolves to (real gh applies --jq).
+if [ "${1:-} ${2:-}" = "pr list" ] && [ -n "${GQL_STUB_HEAD_PR:-}" ] && printf '%s' "$*" | grep -q -- "--head"; then
+  printf '%s\n' "$*" >> "$GQL_STUB_CALLS"
+  printf '%s\n' "$GQL_STUB_HEAD_PR"
+  exit 0
+fi
 exec "$TMPD_STUB_GH" "$@"
 GHGQL
 chmod +x "$TMPD/gh-gql/gh"
@@ -399,7 +405,7 @@ chk "transcript PRs and --prs still cost one GraphQL call" "$([ "$(wc -l < "$GQL
 out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" --prs acme/ops#7 --since 1700000000 "$clone" 2>/dev/null)"
 jqok "an explicit --since wins and a named repo is not gathered twice" "$out" '.since == 1700000000 and (.repos | length) == 1 and ([.named_prs.rows[].ref] | index("acme/ops#7")) != null'
 sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tfile" 2>/dev/null)"
-chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 repos=$clone_p prs=3 acted_prs=acme/ops#6190,acme/ops#7"
+chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 skipped_lines=0 repos=$clone_p prs=3 acted_prs=acme/ops#6190,acme/ops#7"
 # A repo named only by transcript text runs no repo-configured program. The control run (the
 # same repo named on the command line, no --transcript) proves the planted hook does fire.
 printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$TMPD" > "$TMPD/fsmon.sh"; chmod +x "$TMPD/fsmon.sh"
@@ -412,6 +418,57 @@ chk "a planted core.fsmonitor never fires for a transcript-named repo" "$([ ! -e
 git -C "$clone" config --unset core.fsmonitor
 out="$(gather --json --transcript "$TMPD/no-such.jsonl" "$clone" 2>&1)"; rc=$?
 chk "a missing transcript file is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
+
+# ===========================================================================
+echo "=== --transcript: cd and git -C targets, truncated lines, URL-less merges ==="
+# ===========================================================================
+make_clone tx2 rmain main main; make_clone tx3 rmain main main; make_clone tx4 rmain main main
+tx2_p="$(cd "$TMPD/clone-tx2" && pwd -P)"; tx3_p="$(cd "$TMPD/clone-tx3" && pwd -P)"; tx4_p="$(cd "$TMPD/clone-tx4" && pwd -P)"
+git -C "$TMPD/clone-tx4" remote set-url origin https://github.com/acme/merged.git
+# The second and third repos appear ONLY as a `git -C` and a `cd` target, never as a cwd or an Edit path.
+tg="$TMPD/projects/sess2.jsonl"
+jq -cn --arg cwd "$clone_p" '{type:"user",timestamp:"2026-11-27T01:00:00Z",cwd:$cwd,message:{role:"user",content:"go"}}' > "$tg"
+jq -cn --arg c "git -C \"$tx2_p\" status --short && cd $tx3_p && ls" \
+  '{type:"assistant",timestamp:"2026-11-27T01:01:00Z",message:{content:[{type:"tool_use",id:"a1",name:"Bash",input:{command:$c}}]}}' >> "$tg"
+out="$(gather --json --transcript "$tg" 2>/dev/null)"
+jqok "a git -C target with no other mention is a gathered repo" "$out" ".transcript.repos | index(\"$tx2_p\") != null"
+jqok "a cd target with no other mention is a gathered repo" "$out" ".transcript.repos | index(\"$tx3_p\") != null"
+
+# One truncated line between two good ones: the later repo and the later PR still count.
+tt="$TMPD/projects/sess3.jsonl"
+jq -cn --arg cwd "$clone_p" '{type:"user",timestamp:"2026-11-27T02:00:00Z",cwd:$cwd,message:{role:"user",content:"go"}}' > "$tt"
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"cut off he' >> "$tt"
+jq -cn --arg cwd "$tx2_p" '{type:"assistant",timestamp:"2026-11-27T02:01:00Z",cwd:$cwd,message:{content:[{type:"tool_use",id:"c1",name:"Bash",input:{command:"gh pr create --fill"}}]}}' >> "$tt"
+jq -cn '{type:"user",message:{content:[{type:"tool_result",tool_use_id:"c1",content:"https://github.com/acme/ops/pull/7"}]}}' >> "$tt"
+out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tt" 2>/dev/null)"
+jqok "a truncated line is counted, not silent" "$out" '.transcript.skipped_lines == 1'
+jqok "a repo after the truncated line is still gathered" "$out" ".transcript.repos | index(\"$tx2_p\") != null"
+jqok "a PR created after the truncated line is still acted" "$out" '.transcript.acted_prs == ["acme/ops#7"]'
+sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tt" 2>/dev/null)"
+chk_has "the summary reports the skipped line" "$sum" "skipped_lines=1"
+
+# A merge with no URL and no --repo: by number in its cwd's repo, or by branch alone.
+tm="$TMPD/projects/sess4.jsonl"
+jq -cn --arg cwd "$tx4_p" '{type:"assistant",timestamp:"2026-11-27T03:00:00Z",cwd:$cwd,gitBranch:"feat/x",message:{content:[{type:"tool_use",id:"m1",name:"Bash",input:{command:"gh pr merge 42 --squash"}},{type:"tool_use",id:"m2",name:"Bash",input:{command:"gh pr merge --squash --delete-branch"}}]}}' > "$tm"
+: > "$GQL_STUB_CALLS"
+out="$(GQL_STUB_HEAD_PR=43 GQL_STUB_JSON='{"data":{"r0":{"p42":{"number":42,"title":"t","url":"u","state":"MERGED","merged":true,"mergedAt":"2026-11-27T03:00:05Z","mergeCommit":{"oid":"aaaa"},"headRefName":"feat/y","baseRefName":"main","isDraft":false,"author":{"login":"me"}},"p43":{"number":43,"title":"t","url":"u","state":"OPEN","merged":false,"mergedAt":null,"mergeCommit":null,"headRefName":"feat/x","baseRefName":"main","isDraft":false,"author":{"login":"me"}}}}}' gather --json --transcript "$tm" 2>/dev/null)"
+jqok "a bare-number merge resolves against its cwd's origin" "$out" '.transcript.acted_prs | index("acme/merged#42") != null'
+jqok "a branch-only merge resolves through its branch" "$out" '.transcript.acted_prs | index("acme/merged#43") != null'
+jqok "both URL-less merges are read live, never taken from the transcript" "$out" '([.named_prs.rows[] | select(.ref == "acme/merged#42") | .state][0]) == "MERGED" and ([.named_prs.rows[] | select(.ref == "acme/merged#43") | .state][0]) == "OPEN"'
+chk_has "the branch lookup asks for that head" "$(cat "$GQL_STUB_CALLS")" "--head feat/x"
+
+# ===========================================================================
+echo "=== --mark-dir: never empty, never \$HOME, never inside a work tree ==="
+# ===========================================================================
+out="$(gather --json --mark-dir "" "$clone" 2>&1)"; rc=$?
+chk "an empty --mark-dir is refused, so step 0 never silently skips" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
+out="$(gather --json --mark-dir "$clone/.marks" "$clone" 2>&1)"; rc=$?
+chk "a --mark-dir inside a gathered repo is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
+chk "a refused in-repo --mark-dir writes nothing" "$([ ! -e "$clone/.marks" ] && echo 0 || echo 1)"
+mkdir -p "$TMPD/fakehome"
+out="$(HOME="$TMPD/fakehome" gather --json --mark-dir "$TMPD/fakehome" "$clone" 2>&1)"; rc=$?
+chk "a --mark-dir equal to \$HOME is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
+chk_has "the refusal says why" "$out" "inside a git work tree"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

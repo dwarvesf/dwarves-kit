@@ -563,38 +563,79 @@ _session_config_json() {
 # cwd, each Edit/Write path, each `git -C` or `cd` target). A path that no longer exists walks up to
 # its nearest existing parent, so a removed worktree still names its repo.
 _session_transcript_json() {
-  local t="$1" start prs acted paths p d main repos_json
+  local t="$1" start prs acted paths p d main repos_json clean lead_clean skipped bare raw
+  local dir slug n branch ref url
   local -a tfiles=("$t")
   for p in "${t%.jsonl}"/subagents/*.jsonl; do [ -f "$p" ] && tfiles+=("$p"); done
-  start="$(jq -r 'select(.timestamp != null) | .timestamp' "$t" 2>/dev/null | head -n 1 \
+  # Parse line by line, so one truncated line (a live self-wrap, a crashed worker) costs only that
+  # line; the count of lines that are not a JSON object is reported, never dropped in silence.
+  clean="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"; lead_clean="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+  jq -cR 'select(length > 0) | (fromjson? | select(type == "object")) // {"__bad":true}' "$t" > "$lead_clean" 2>/dev/null
+  for p in "${tfiles[@]:1}"; do
+    jq -cR 'select(length > 0) | (fromjson? | select(type == "object")) // {"__bad":true}' "$p" 2>/dev/null
+  done | cat "$lead_clean" - > "$clean"
+  skipped="$(jq -s '[.[] | select(.__bad == true)] | length' "$clean" 2>/dev/null)"
+  case "$skipped" in ''|*[!0-9]*) skipped=0 ;; esac
+  start="$(jq -r 'select(.timestamp != null) | .timestamp' "$lead_clean" 2>/dev/null | head -n 1 \
     | jq -R 'sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch empty' 2>/dev/null)"
   case "$start" in ''|*[!0-9]*) start=null ;; esac
   prs="$(cat "${tfiles[@]}" 2>/dev/null | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
     | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | head -n 50 | _session_lines_json)"
   [ -n "$prs" ] || prs='[]'
   # The PRs this session acted on: a URL in a PR-writing command or its output (gh pr create, merge,
-  # ready, close; wrap land, ship, merge), or `gh pr merge|ready|close <n> --repo <owner/name>`.
+  # ready, close; wrap land, ship, merge), or `gh pr merge|ready|close [<n>] [--repo <owner/name>]`.
+  # A merge with no URL and no --repo resolves against the origin of the repo it ran in (its last
+  # `cd` target, else the record's cwd), and one with no number against that record's git branch.
   # Every other URL was only mentioned, and a report never credits the session with it.
-  acted="$(jq -rn '
-      [inputs | .message.content[]? | select(type == "object")] as $b
+  raw="$(jq -rn '
+      [inputs | select(.__bad != true) | . as $r | .message.content[]? | select(type == "object")
+        | . + {_cwd:($r.cwd // ""), _branch:($r.gitBranch // "")}] as $b
       | [$b[] | select(.type == "tool_use" and .name == "Bash")
           | select((.input.command // "") | test("gh +pr +(create|merge|ready|close)|wrap +(land|ship|merge)"))] as $acts
       | ($acts | map(.id)) as $ids
       | ($acts[] | .input.command),
         ($b[] | select(.type == "tool_result" and (.tool_use_id as $t | $ids | index($t))) | .content | tostring),
-        ($acts[] | .input.command
-          | ([scan("(?:--repo|-R)[ =]+([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)")[0]] | first) as $r
-          | select($r != null) | scan("gh +pr +(?:merge|ready|close) +([0-9]+)")[0] | "https://github.com/\($r)/pull/\(.)")
-    ' "${tfiles[@]}" 2>/dev/null | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
+        ($acts[] | (.input.command // "") as $c | ._cwd as $cwd | ._branch as $br | select($c | test("gh +pr +(merge|ready|close)"))
+          | select($c | test("https://github\\.com/[^ ]+/pull/[0-9]+") | not)
+          | ([$c | scan("(?:--repo|-R)[ =]+([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)") | .[0]] | first // "") as $repo
+          | ([$c | scan("gh +pr +(?:merge|ready|close) +([0-9]+)") | .[0]] | first // "") as $n
+          | ([$c | scan("\\bcd\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | last // $cwd) as $dir
+          | if $repo != "" and $n != "" then "https://github.com/\($repo)/pull/\($n)"
+            else "\u0001BARE\u001f\($dir)\u001f\($repo)\u001f\($n)\u001f\($br)" end)
+    ' "$clean" 2>/dev/null)"
+  bare="$(printf '%s\n' "$raw" | grep -a "$(printf '^\001BARE')" | cut -c2-)"
+  acted="$( { printf '%s\n' "$raw" | grep -av "$(printf '^\001BARE')"
+      # \037 (unit separator), not a tab: IFS would fold a run of tabs and shift empty fields.
+      while IFS="$(printf '\037')" read -r _ dir slug n branch; do
+        [ -n "$dir$slug" ] || continue
+        if [ -z "$slug" ]; then
+          d="$(printf '%s' "$dir" | tr -d "\"'" | sed "s#^~/#$HOME/#")"
+          while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+          [ -d "$d" ] && [ "$d" != "/" ] || continue
+          main="$(_session_main_checkout "$d" 2>/dev/null)" || continue
+          slug="$(_session_repo_slug "$(git -C "$main" remote get-url origin 2>/dev/null)" 2>/dev/null)"
+        fi
+        [ -n "$slug" ] || continue
+        if [ -z "$n" ] && [ -n "$branch" ] && [ "$(_gh_state)" = ok ]; then
+          n="$(gh pr list --repo "$slug" --head "$branch" --state all --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null)" # merged-ok: names the PR a branch-only merge acted on, read live after; never a deletion proof
+        fi
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        printf 'https://github.com/%s/pull/%s\n' "$slug" "$n"
+      done <<EOF_SESSION_BARE
+$bare
+EOF_SESSION_BARE
+    } | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
     | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | _session_lines_json)"
   [ -n "$acted" ] || acted='[]'
   prs="$(jq -cn --argjson a "$acted" --argjson p "$prs" '$a + [$p[] | select(. as $x | $a | index($x) | not)]')"
   paths="$(jq -r '
+      select(.__bad != true) |
       (select(.cwd != null) | .cwd),
-      (.message.content[]? | select(.type == "tool_use") | .input
+      (.message.content[]? | select(type == "object" and .type == "tool_use") | .input
         | ((.file_path // .notebook_path // empty),
-           ((.command // "") | [scan("(?:git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)")[] | .[0]] | .[])))
-    ' "${tfiles[@]}" 2>/dev/null | tr -d "\"'" | sed "s#^~/#$HOME/#" | grep '^/' | awk '!seen[$0]++')"
+           ((.command // "") | [scan("(?:git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | .[])))
+    ' "$clean" 2>/dev/null | tr -d "\"'" | sed "s#^~/#$HOME/#" | grep '^/' | awk '!seen[$0]++')"
+  rm -f "$clean" "$lead_clean"
   repos_json="$(while IFS= read -r p; do
       [ -n "$p" ] || continue
       d="$p"
@@ -609,9 +650,8 @@ EOF_SESSION_TPATHS
 )"
   [ -n "$repos_json" ] || repos_json='[]'
   jq -cn --arg path "$t" --argjson start "$start" --argjson prs "$prs" --argjson repos "$repos_json" \
-    --argjson subagents "$(( ${#tfiles[@]} - 1 ))" \
-    --argjson acted "$acted" \
-    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,prs:$prs,acted_prs:$acted,repos:$repos}'
+    --argjson subagents "$(( ${#tfiles[@]} - 1 ))" --argjson acted "$acted" --argjson skipped "$skipped" \
+    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,skipped_lines:$skipped,prs:$prs,acted_prs:$acted,repos:$repos}'
 }
 
 # _session_pr_refs <word>... -- every PR ref as `owner/name#n`, one per line, deduplicated.
@@ -688,7 +728,7 @@ _session_summary_text() {
     "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
     "config " + (.config | to_entries | map("\(.key)=\(.value | v)") | join(" ")),
     (.transcript // null | select(. != null) |
-      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length) acted_prs=\(.acted_prs | join(",") | if . == "" then "-" else . end)"),
+      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) skipped_lines=\(.skipped_lines) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length) acted_prs=\(.acted_prs | join(",") | if . == "" then "-" else . end)"),
     "writer_since=\(.since | v)",
     "activity_log configured=\(.activity_log.configured) target=\(.activity_log.resolved | v) writable=\(.activity_log.writable) error=\(.activity_log.error | v)",
     (.named_prs // null | select(. != null) |
@@ -785,6 +825,8 @@ cmd_session() {
       --prs) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
         pr_words+=("$2"); shift 2; continue ;;
       --mark-dir) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        # An empty value (an unset $scratch) would skip step 0's check without a word.
+        [ -n "$2" ] || { echo "wrap.sh session --mark-dir: empty path; step 0's writer check needs a scratch directory" >&2; return 64; }
         mark_dir="$2"; shift 2; continue ;;
       --transcript) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
         transcript="$2"; shift 2; continue ;;
@@ -870,6 +912,15 @@ EOF_SESSION_TREPOS
     refs="$(_session_pr_refs "${pr_words[@]}")" || return 64
   fi
   if [ -n "$mark_dir" ]; then
+    # Mark files are scratch state: never $HOME itself and never inside a git work tree, where
+    # they would show as dirty files and step 3 could commit them. Judge the nearest existing
+    # ancestor, before anything is created.
+    key="$mark_dir"
+    while [ -n "$key" ] && [ "$key" != "/" ] && [ ! -d "$key" ]; do key="$(dirname "$key")"; done
+    if [ "$(_session_abs_path "$mark_dir")" = "$(_session_abs_path "$HOME")" ] \
+       || [ "$(git -C "$key" rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
+      echo "wrap.sh session --mark-dir: '$mark_dir' is \$HOME or inside a git work tree; use a scratch directory" >&2; return 64
+    fi
     mkdir -p "$mark_dir" 2>/dev/null && [ -d "$mark_dir" ] && [ -w "$mark_dir" ] \
       || { echo "wrap.sh session --mark-dir: '$mark_dir' is not a writable directory" >&2; return 64; }
     mark_dir="$(cd "$mark_dir" && pwd -P)"
