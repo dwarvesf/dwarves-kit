@@ -75,13 +75,46 @@ Verdict: RED (reproduced on origin/master before fix)
 ## Fix
 
 1. Removed the busy-check disable branch from `_wt_busy` and `_apply_archive_worktrees`, removed its registry row from `lib/config/module-registry.md`, updated `lib/wrap/wrap.sh`, `docs/reference/wrap.md`, and the wrap test suites (`tests/test-wrap-apply.sh`, `tests/test-wrap-sweep.sh`, `tests/test-wrap-apply-ignored.sh`).
-2. Added `_delete_branch_leased` in `lib/wrap/wrap-apply.sh` (checking symbolic-ref, HEAD, and worktree attachment, then running `git update-ref --no-deref -d refs/heads/<branch> <expected-tip>` and removing `branch.<branch>` config) and wired `_apply_worktrees`, `_apply_branches`, and `lib/wrap/wrap-land.sh` to it, with `_RUN_LAST_RC` in `lib/wrap/wrap-common.sh` so failed leased deletes mark sweep rows `error`.
-3. Hardened `lib/wrap/wrap-sweep.sh` per-repo locking with a short-lived kernel `flock(2)` handshake gate (`.gate`, `flock(1)` or `perl` blocking `LOCK_EX` with `SIGALRM`) around acquire/reclaim/metadata write, recycled-PID detection comparing `ps -o lstart=` (against `<lock>/start`) and `ps -o etime=` against lock age, and token-verified lock release.
+2. Added `_delete_branch_leased` in `lib/wrap/wrap-apply.sh` (checking symbolic-ref, HEAD, worktree attachment, and in-progress rebase/bisect via `rebase-merge/head-name`, `rebase-apply/head-name`, and `BISECT_START` across the common git dir and linked worktree git dirs, then running `git update-ref --no-deref -d refs/heads/<branch> <expected-tip>` and removing `branch.<branch>` config) and wired `_apply_worktrees`, `_apply_branches`, and `lib/wrap/wrap-land.sh` to it, with `_RUN_LAST_RC` in `lib/wrap/wrap-common.sh` so failed leased deletes mark sweep rows `error`.
+3. Hardened `lib/wrap/wrap-sweep.sh` per-repo locking with a short-lived kernel `flock(2)` handshake gate (`.gate`, `flock(1)` or `perl` blocking `LOCK_EX` with `SIGALRM`) around acquire/reclaim/metadata write, recycled-PID detection comparing `LC_ALL=C TZ=UTC0 ps -o lstart=` (against `<lock>/start`, returning alive immediately on match) and `LC_ALL=C TZ=UTC0 ps -o etime=` against lock age, and token-verified lock release.
 4. Added `deleted_tip` to `_emit_sweep_row` in `lib/wrap/wrap-apply.sh` (40-char SHA on removed `worktree`, `branch`, and `origin_branch` rows; `null` otherwise).
+
+## Fix round 1 (B1 cross-TZ lock and B2 mid-rebase/bisect delete)
+
+Red baseline on `9fcc063c` before applying B1 and B2 fixes:
+
+```text
+Command: bash tests/test-wrap-sweep-lock.sh
+Exit: 1
+Output:
+=== 4b. S1 B1: holder and reclaimer with different TZ values never evict holder ===
+  FAIL cross-TZ reclaimer stays locked (exit 3, got 0)
+  FAIL cross-TZ reclaimer reports skipped=locked
+  PASS cross-TZ holder finishes cleanly (exit 0)
+  FAIL cross-TZ max concurrent holders is 1 (saw 2)
+test-wrap-sweep-lock: 22 passed, 3 FAILED of 25
+Verdict: RED (B1 reproduced before fix)
+```
+
+```text
+Command: bash tests/test-wrap-busy-no-switch.sh
+Exit: 1
+Output:
+=== 6. D13 B2: leased delete refuses a branch mid-rebase or mid-bisect ===
+  FAIL mid-rebase branch: apply --apply refuses delete (exit 2, got 0)
+  FAIL mid-rebase branch: ref kept in place
+  FAIL mid-rebase branch: rebase --continue exits 0
+  FAIL mid-rebase branch: amended unique work landed on branch ref
+  FAIL mid-bisect branch: apply --apply refuses delete (exit 2, got 0)
+  FAIL mid-bisect branch: ref kept in place
+  FAIL mid-bisect branch: bisect reset exits 0
+test-wrap-busy-no-switch: 29 passed, 7 FAILED of 36
+Verdict: RED (B2 reproduced before fix)
+```
 
 ## Green runs
 
-### 1. Shellcheck, bash 5.x, macOS bash 3.2, and `test-wrap-apply-ignored.sh`
+### 1. Shellcheck, bash 5.x, macOS bash 3.2, and GNU tools first on PATH
 
 ```text
 Command: shellcheck --norc -S warning lib/wrap/wrap.sh tests/test-wrap-busy-no-switch.sh tests/test-wrap-sweep-lock.sh tests/test-wrap-apply.sh tests/test-wrap-sweep.sh tests/test-wrap-apply-ignored.sh
@@ -92,13 +125,24 @@ Verdict: PASS
 ```
 
 ```text
-Command: bash tests/test-wrap-busy-no-switch.sh && /bin/bash tests/test-wrap-busy-no-switch.sh && bash tests/test-wrap-sweep-lock.sh && /bin/bash tests/test-wrap-sweep-lock.sh && bash tests/test-wrap-apply-ignored.sh
+Command: bash tests/test-wrap-busy-no-switch.sh && /bin/bash tests/test-wrap-busy-no-switch.sh && PATH="$GNU_PATH:$PATH" bash tests/test-wrap-busy-no-switch.sh && bash tests/test-wrap-sweep-lock.sh && /bin/bash tests/test-wrap-sweep-lock.sh && PATH="$GNU_PATH:$PATH" bash tests/test-wrap-sweep-lock.sh
 Exit: 0
 Output:
-test-wrap-busy-no-switch: all 29 passed
-test-wrap-busy-no-switch: all 29 passed
-test-wrap-sweep-lock: all 21 passed
-test-wrap-sweep-lock: all 21 passed
+test-wrap-busy-no-switch: all 36 passed
+test-wrap-busy-no-switch: all 36 passed
+test-wrap-busy-no-switch: all 36 passed
+test-wrap-sweep-lock: all 25 passed
+test-wrap-sweep-lock: all 25 passed
+test-wrap-sweep-lock: all 25 passed
+Verdict: PASS
+```
+
+```text
+Command: bash tests/test-wrap-apply-ignored.sh && /bin/bash tests/test-wrap-apply-ignored.sh && PATH="$GNU_PATH:$PATH" bash tests/test-wrap-apply-ignored.sh
+Exit: 0
+Output:
+test-wrap-apply-ignored: all 211 passed
+test-wrap-apply-ignored: all 211 passed
 test-wrap-apply-ignored: all 211 passed
 Verdict: PASS
 ```
@@ -109,20 +153,23 @@ Verdict: PASS
 Command: bash tests/run-all.sh --changed --time
 Exit: 0
 Output:
-run-all: --changed against e75b5b2d: 12 changed files -> 52 suites (44 named, the rest always-on)
+run-all: --changed against e75b5b2d: 14 changed files -> 56 suites (48 named, the rest always-on)
 test-config-registry                           ok (19s)
 test-kit-contract                              ok (3s)
+test-meta-docs-registry                        ok (11s)
 test-no-personal-paths                         ok (1s)
 test-no-scattered-ids                          ok (2s)
-test-wrap-apply-ignored                        ok (69s)
-test-wrap-apply                                ok (219s)
-test-wrap-busy-no-switch                       ok (15s)
-test-wrap-land                                 ok (200s)
-test-wrap-sweep-lock                           ok (22s)
-test-wrap-sweep                                ok (53s)
-run-all: all 52 suites passed, 0 skipped for missing tooling
+test-wrap-apply-ignored                        ok (70s)
+test-wrap-apply                                ok (222s)
+test-wrap-busy-no-switch                       ok (13s)
+test-wrap-land                                 ok (1s)
+test-wrap-sweep-lock                           ok (18s)
+test-wrap-sweep                                ok (52s)
+run-all: all 56 suites passed, 0 skipped for missing tooling
 Verdict: PASS
 ```
+
+Under GNU coreutils/gnu-sed/gawk first on PATH, `tests/run-all.sh --changed --time` passed `test-wrap-sweep`, `test-wrap-apply-ignored`, `test-wrap-busy-no-switch`, `test-wrap-sweep-lock`, and `test-meta-docs-registry`; `test-wrap-apply` had 2/469 assertions fail solely because Homebrew `gnubin/sleep` reports process name `gsleep` instead of `sleep` (both busy holders were still detected and kept the worktree), plus an unrelated pre-existing `test-proof-capture-route` failure.
 
 ## Negative control
 
@@ -191,6 +238,39 @@ Output:
   FAIL S2 apply: removed branch row carries exact BR_TIP
   FAIL S2 apply: removed origin_branch row carries exact OR_TIP
 test-wrap-sweep-lock: 18 passed, 3 FAILED of 21
+Verdict: RED, as expected
+```
+
+### 6. B1: `TZ=UTC0` removed from `_sweep_pid_lstart`
+
+```text
+Command: bash scripts/negctl.sh "bash tests/test-wrap-sweep-lock.sh" 'perl -i -pe '\''s|TZ=UTC0 ||g'\'' lib/wrap/wrap-sweep.sh'
+Exit: 1
+Output:
+=== 4b. S1 B1: holder and reclaimer with different TZ values never evict holder ===
+  FAIL cross-TZ reclaimer stays locked (exit 3, got 0)
+  FAIL cross-TZ reclaimer reports skipped=locked
+  PASS cross-TZ holder finishes cleanly (exit 0)
+  FAIL cross-TZ max concurrent holders is 1 (saw 2)
+test-wrap-sweep-lock: 22 passed, 3 FAILED of 25
+Verdict: RED, as expected
+```
+
+### 7. B2: mid-rebase and mid-bisect guards neutralized in `_delete_branch_leased`
+
+```text
+Command: bash scripts/negctl.sh "bash tests/test-wrap-busy-no-switch.sh" 'perl -i -pe '\''s#rebase-merge/head-name|rebase-apply/head-name|BISECT_START#NO_MATCH_SENTINEL#g'\'' lib/wrap/wrap-apply.sh'
+Exit: 1
+Output:
+=== 6. D13 B2: leased delete refuses a branch mid-rebase or mid-bisect ===
+  FAIL mid-rebase branch: apply --apply refuses delete (exit 2, got 0)
+  FAIL mid-rebase branch: ref kept in place
+  FAIL mid-rebase branch: rebase --continue exits 0
+  FAIL mid-rebase branch: amended unique work landed on branch ref
+  FAIL mid-bisect branch: apply --apply refuses delete (exit 2, got 0)
+  FAIL mid-bisect branch: ref kept in place
+  FAIL mid-bisect branch: bisect reset exits 0
+test-wrap-busy-no-switch: 29 passed, 7 FAILED of 36
 Verdict: RED, as expected
 ```
 
