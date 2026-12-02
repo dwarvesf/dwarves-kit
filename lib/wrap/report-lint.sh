@@ -281,7 +281,7 @@ else
   # session does not build is REPORTED here and nowhere else; a board row is the operator's
   # call, never a side effect of the wrap.
   _v_idx=0
-  for _v_item in "${built_items[@]}"; do
+  for _v_item in ${built_items[@]+"${built_items[@]}"}; do
     _v_idx=$((_v_idx + 1))
     case "$_v_item" in
       REPORTED\ *)
