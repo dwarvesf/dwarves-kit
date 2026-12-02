@@ -41,6 +41,10 @@ KIT_MOD_BASE="integrations/claude-code"
 KIT_MODS="board-pane secrets-veil memory-lens loop-detective context-inspector"
 KIT_MOD_PARTS=".claude-plugin hooks src types LICENSE VENDORED.md"
 
+# Implementation playbooks referenced by agents/, commands/, hooks/, or lib/.
+# Out-of-place installs copy only these files instead of unreferenced playbooks.
+KIT_IMPL_PLAYBOOKS="cloudflare.md coding-hygiene.md exploratory-testing.md financial-data-handling.md frontend-design-engineering.md security.md test-case-design.md testing-strategy.md threat-modeling.md"
+
 # kit_drop_mod_dirs <path>... -- remove each path from env.CLAUDE_CODE_PLUGIN_DIRS in settings.json
 # (every other entry stays) and drop the key when it ends empty.
 kit_drop_mod_dirs() {
@@ -160,78 +164,85 @@ if [ "${1:-}" = "--uninstall" ]; then
     fi
   done
 
-  # Remove the hook links we created (and the dir if it is now empty). Only
-  # symlinks are removed, so an in-place clone (KIT_DIR == ~/.claude/dwarves-kit,
-  # where the scripts are real files) keeps its hooks; that layout is torn down by
-  # deleting the clone, per the message at the end of this block.
-  HOOKS_DEST="$CLAUDE_DIR/dwarves-kit/hooks"
-  if [ -L "$HOOKS_DEST" ]; then
-    rm "$HOOKS_DEST"
-    echo "[ok] Removed hooks symlink: $HOOKS_DEST"
-  elif [ -d "$HOOKS_DEST" ]; then
-    for HOOK_FILE in "$KIT_DIR/hooks/"*.sh; do
-      LINK="$HOOKS_DEST/$(basename "$HOOK_FILE")"
-      # symlinks (pre-SPEC-066) and copied files (SPEC-066) both belong to the kit
-      { [ -L "$LINK" ] || [ -f "$LINK" ]; } && rm "$LINK"
-    done
-    # Companion *.py/*.json files installed alongside a hooks/*.sh shim (see install,
-    # step 1b); hooks.json (the plugin manifest) is excluded, matching install.
-    for AUX_FILE in "$KIT_DIR/hooks/"*.py "$KIT_DIR/hooks/"*.json; do
-      [ -f "$AUX_FILE" ] || continue
-      [ "$(basename "$AUX_FILE")" = "hooks.json" ] && continue
-      LINK="$HOOKS_DEST/$(basename "$AUX_FILE")"
-      { [ -L "$LINK" ] || [ -f "$LINK" ]; } && rm "$LINK"
-    done
-    rmdir "$HOOKS_DEST" 2>/dev/null && echo "[ok] Removed hooks directory: $HOOKS_DEST"
+  # Detect an in-place install (checkout IS $CLAUDE_DIR/dwarves-kit, directly or via symlink).
+  # Uninstall only removes what install created outside the checkout; checkout files stay intact.
+  UNINSTALL_KIT_REAL="$(cd "$KIT_DIR" && pwd -P)"
+  UNINSTALL_DEST_REAL="$(cd "$CLAUDE_DIR/dwarves-kit" 2>/dev/null && pwd -P || true)"
+  UNINSTALL_IN_PLACE=0
+  if [ -n "$UNINSTALL_DEST_REAL" ] && [ "$UNINSTALL_KIT_REAL" = "$UNINSTALL_DEST_REAL" ]; then
+    UNINSTALL_IN_PLACE=1
   fi
 
-  # Remove the bin/ stable-entrypoint dir we deployed (SPEC-184).
-  BIN_DEST="$CLAUDE_DIR/dwarves-kit/bin"
-  if [ -L "$BIN_DEST" ]; then
-    rm "$BIN_DEST" && echo "[ok] Removed bin symlink: $BIN_DEST"
-  elif [ -d "$BIN_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
-    rm -rf "$BIN_DEST" && echo "[ok] Removed copied bin dir: $BIN_DEST"
-  fi
-
-  # Remove the lib we deployed (SPEC-045; symlink pre-066, real dir post-066).
-  LIB_DEST="$CLAUDE_DIR/dwarves-kit/lib"
-  if [ -L "$LIB_DEST" ]; then
-    rm "$LIB_DEST" && echo "[ok] Removed lib symlink: $LIB_DEST"
-  elif [ -d "$LIB_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
-    rm -rf "$LIB_DEST" && echo "[ok] Removed copied lib dir: $LIB_DEST"
-  fi
-
-  # Remove the docs/impl-playbook/ dir we deployed (review-team agent reference rules).
-  PLAYBOOK_DEST="$CLAUDE_DIR/dwarves-kit/docs/impl-playbook"
-  if [ -L "$PLAYBOOK_DEST" ]; then
-    rm "$PLAYBOOK_DEST" && echo "[ok] Removed docs/impl-playbook symlink: $PLAYBOOK_DEST"
-  elif [ -d "$PLAYBOOK_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
-    rm -rf "$PLAYBOOK_DEST" && echo "[ok] Removed copied docs/impl-playbook dir: $PLAYBOOK_DEST"
-  fi
-
-  # Remove the settings.json template we deployed (compat symlink or out-of-place copy).
-  SETTINGS_TEMPLATE_DEST="$CLAUDE_DIR/dwarves-kit/settings.json"
-  if [ -L "$SETTINGS_TEMPLATE_DEST" ]; then
-    rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed settings.json symlink: $SETTINGS_TEMPLATE_DEST"
-  elif [ -f "$SETTINGS_TEMPLATE_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
-    rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed copied settings.json template: $SETTINGS_TEMPLATE_DEST"
-  fi
-
-  # Remove the operate-contract files (SPEC-049 symlinks, or SPEC-066 copies recorded in
-  # the stamp's managed= list; a user's own file is never in the list and never removed).
-  UNMANAGED="$(grep '^managed=' "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" 2>/dev/null | cut -d= -f2- || true)"
-  for CONTRACT in AGENTS.md WORKFLOW.md docs/WORKFLOW.md; do
-    LINK="$CLAUDE_DIR/dwarves-kit/$CONTRACT"
-    if [ -L "$LINK" ]; then rm "$LINK" && echo "[ok] Removed $CONTRACT symlink: $LINK"
-    elif [ -f "$LINK" ] && printf '%s' " $UNMANAGED " | grep -q " $CONTRACT "; then
-      rm "$LINK" && echo "[ok] Removed kit-managed $CONTRACT: $LINK"
+  if [ "$UNINSTALL_IN_PLACE" -eq 1 ]; then
+    echo "[skip] In-place checkout ($KIT_DIR); keeping checkout hooks, lib, bin, docs, settings.json, and kit.toml"
+  else
+    # Remove the hook links/copies we created (and the dir if it is now empty).
+    HOOKS_DEST="$CLAUDE_DIR/dwarves-kit/hooks"
+    if [ -L "$HOOKS_DEST" ]; then
+      rm "$HOOKS_DEST"
+      echo "[ok] Removed hooks symlink: $HOOKS_DEST"
+    elif [ -d "$HOOKS_DEST" ]; then
+      for HOOK_FILE in "$KIT_DIR/hooks/"*.sh; do
+        [ -f "$HOOK_FILE" ] || continue
+        LINK="$HOOKS_DEST/$(basename "$HOOK_FILE")"
+        # symlinks (pre-SPEC-066) and copied files (SPEC-066) both belong to the kit
+        { [ -L "$LINK" ] || [ -f "$LINK" ]; } && rm "$LINK"
+      done
+      # Companion *.py/*.json files installed alongside a hooks/*.sh shim (see install,
+      # step 1b); hooks.json (the plugin manifest) is excluded, matching install.
+      for AUX_FILE in "$KIT_DIR/hooks/"*.py "$KIT_DIR/hooks/"*.json; do
+        [ -f "$AUX_FILE" ] || continue
+        [ "$(basename "$AUX_FILE")" = "hooks.json" ] && continue
+        LINK="$HOOKS_DEST/$(basename "$AUX_FILE")"
+        { [ -L "$LINK" ] || [ -f "$LINK" ]; } && rm "$LINK"
+      done
+      rmdir "$HOOKS_DEST" 2>/dev/null && echo "[ok] Removed hooks directory: $HOOKS_DEST" || true
     fi
-  done
-  [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ] && rm "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" && echo "[ok] Removed install stamp"
-  for CONTRACT in AGENTS.md WORKFLOW.md docs/WORKFLOW.md; do
-    LINK="$CLAUDE_DIR/dwarves-kit/$CONTRACT"
-    if [ -L "$LINK" ]; then rm "$LINK" && echo "[ok] Removed $CONTRACT symlink: $LINK"; fi
-  done
+
+    # Remove the bin/ stable-entrypoint dir we deployed (SPEC-184).
+    BIN_DEST="$CLAUDE_DIR/dwarves-kit/bin"
+    if [ -L "$BIN_DEST" ]; then
+      rm "$BIN_DEST" && echo "[ok] Removed bin symlink: $BIN_DEST"
+    elif [ -d "$BIN_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
+      rm -rf "$BIN_DEST" && echo "[ok] Removed copied bin dir: $BIN_DEST"
+    fi
+
+    # Remove the lib we deployed (SPEC-045; symlink pre-066, real dir post-066).
+    LIB_DEST="$CLAUDE_DIR/dwarves-kit/lib"
+    if [ -L "$LIB_DEST" ]; then
+      rm "$LIB_DEST" && echo "[ok] Removed lib symlink: $LIB_DEST"
+    elif [ -d "$LIB_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
+      rm -rf "$LIB_DEST" && echo "[ok] Removed copied lib dir: $LIB_DEST"
+    fi
+
+    # Remove the docs/impl-playbook/ dir we deployed (review-team agent reference rules).
+    PLAYBOOK_DEST="$CLAUDE_DIR/dwarves-kit/docs/impl-playbook"
+    if [ -L "$PLAYBOOK_DEST" ]; then
+      rm "$PLAYBOOK_DEST" && echo "[ok] Removed docs/impl-playbook symlink: $PLAYBOOK_DEST"
+    elif [ -d "$PLAYBOOK_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
+      rm -rf "$PLAYBOOK_DEST" && echo "[ok] Removed copied docs/impl-playbook dir: $PLAYBOOK_DEST"
+    fi
+
+    # Remove the settings.json template we deployed (compat symlink or out-of-place copy).
+    SETTINGS_TEMPLATE_DEST="$CLAUDE_DIR/dwarves-kit/settings.json"
+    if [ -L "$SETTINGS_TEMPLATE_DEST" ]; then
+      rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed settings.json symlink: $SETTINGS_TEMPLATE_DEST"
+    elif [ -f "$SETTINGS_TEMPLATE_DEST" ] && [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ]; then
+      rm "$SETTINGS_TEMPLATE_DEST" && echo "[ok] Removed copied settings.json template: $SETTINGS_TEMPLATE_DEST"
+    fi
+
+    # Remove the operate-contract files (SPEC-049 symlinks, or SPEC-066 copies recorded in
+    # the stamp's managed= list; a user's own file is never in the list and never removed).
+    UNMANAGED="$(grep '^managed=' "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" 2>/dev/null | cut -d= -f2- || true)"
+    for CONTRACT in AGENTS.md WORKFLOW.md docs/WORKFLOW.md; do
+      LINK="$CLAUDE_DIR/dwarves-kit/$CONTRACT"
+      if [ -L "$LINK" ]; then rm "$LINK" && echo "[ok] Removed $CONTRACT symlink: $LINK"
+      elif [ -f "$LINK" ] && printf '%s' " $UNMANAGED " | grep -q " $CONTRACT "; then
+        rm "$LINK" && echo "[ok] Removed kit-managed $CONTRACT: $LINK"
+      fi
+    done
+    [ -f "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" ] && rm "$CLAUDE_DIR/dwarves-kit/INSTALL-STAMP" && echo "[ok] Removed install stamp"
+  fi
 
   # Remove dwarves-kit hooks from settings.json
   if [ -f "$SETTINGS_FILE" ] && command -v jq >/dev/null 2>&1; then
@@ -271,7 +282,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     kit_drop_mod_dirs "${_mod_paths[@]}"
     echo "[ok] Removed the Claude Code mod paths from settings.json env.CLAUDE_CODE_PLUGIN_DIRS"
   fi
-  if [ "$(cd "$KIT_DIR" && pwd -P)" != "$(cd "$CLAUDE_DIR/dwarves-kit" 2>/dev/null && pwd -P || true)" ]; then
+  if [ "$UNINSTALL_IN_PLACE" -eq 0 ]; then
     for _m in $KIT_MODS; do
       if [ -d "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m" ]; then
         rm -rf "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE/$_m"
@@ -279,14 +290,14 @@ if [ "${1:-}" = "--uninstall" ]; then
       fi
     done
     rmdir "$CLAUDE_DIR/dwarves-kit/$KIT_MOD_BASE" "$CLAUDE_DIR/dwarves-kit/integrations" 2>/dev/null || true
+
+    # Remove the module manifest (ID-277 SG-04); only for out-of-place installs.
+    if [ -L "$CLAUDE_DIR/dwarves-kit/kit.toml" ] || [ -f "$CLAUDE_DIR/dwarves-kit/kit.toml" ]; then
+      rm "$CLAUDE_DIR/dwarves-kit/kit.toml"
+      echo "[ok] Removed module manifest: kit.toml"
+    fi
   fi
   unset _m _mod_paths
-
-  # Remove the module manifest (ID-277 SG-04); it is meaningless without an install.
-  if [ -f "$CLAUDE_DIR/dwarves-kit/kit.toml" ]; then
-    rm "$CLAUDE_DIR/dwarves-kit/kit.toml"
-    echo "[ok] Removed module manifest: kit.toml"
-  fi
 
   echo ""
   echo "=== Uninstall complete ==="
@@ -376,7 +387,16 @@ kit_toml_modules_section_true() {
 # `[gate]`, `[features]`, `[team]`) rides through unchanged, so the install copy is
 # the full schema, not just the old minimal manifest.
 kit_render_install_toml() {
-  local src="$1" dst="$2" tmp
+  local src="$1" dst="$2" tmp mode=""
+  if [ -f "$dst" ] && [ ! -L "$dst" ]; then
+    mode="$(stat -c '%a' "$dst" 2>/dev/null || stat -f '%Lp' "$dst" 2>/dev/null || true)"
+  elif [ -f "$src" ]; then
+    mode="$(stat -c '%a' "$src" 2>/dev/null || stat -f '%Lp' "$src" 2>/dev/null || true)"
+  fi
+  case "$mode" in
+    [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) ;;
+    *) mode="0644" ;;
+  esac
   tmp="$(mktemp "$(dirname "$dst")/.kit.toml.XXXXXX")"
   {
     echo "# --- Rendered by install.sh from the repo-root kit.toml + --with (SPEC-183). ---"
@@ -396,7 +416,7 @@ kit_render_install_toml() {
       }
       { print }
     ' "$src"
-  } > "$tmp" && mv -f "$tmp" "$dst"
+  } > "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
 }
 
 KIT_WITH_ARG=""
@@ -718,9 +738,10 @@ else
   # Patterns mirror the .gitignore build-output rules.
   (cd "$KIT_DIR" && tar -cf - \
     --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' \
-    --exclude='lib/*/rust/target' --exclude='lib/*/bin/*-rs' lib) \
+    --exclude='lib/*/rust/target' --exclude='lib/*/bin/*-rs' \
+    --exclude='lib/*/tests' --exclude='lib/*/*/tests' lib) \
     | tar -xpf - -C "$CLAUDE_DIR/dwarves-kit"
-  echo "[ok] Copied lib into $LIB_DEST (pinned, SPEC-066; build output skipped)"
+  echo "[ok] Copied lib into $LIB_DEST (pinned, SPEC-066; build output and module tests skipped)"
 fi
 
 # 1c-bis. Deploy bin/ -- the STABLE consumer entrypoint dir (SPEC-184). Consumers (an
@@ -791,8 +812,13 @@ else
   mkdir -p "$CLAUDE_DIR/dwarves-kit/docs"
   [ -L "$PLAYBOOK_DEST" ] && rm "$PLAYBOOK_DEST"
   [ -d "$PLAYBOOK_DEST" ] && [ ! -L "$PLAYBOOK_DEST" ] && rm -rf "$PLAYBOOK_DEST"
-  cp -R "$KIT_DIR/docs/impl-playbook" "$PLAYBOOK_DEST"
-  echo "[ok] Copied docs/impl-playbook into $PLAYBOOK_DEST (pinned, SPEC-066)"
+  mkdir -p "$PLAYBOOK_DEST"
+  for _pb in $KIT_IMPL_PLAYBOOKS; do
+    [ -f "$KIT_DIR/docs/impl-playbook/$_pb" ] || continue
+    cp "$KIT_DIR/docs/impl-playbook/$_pb" "$PLAYBOOK_DEST/$_pb"
+  done
+  unset _pb
+  echo "[ok] Copied referenced docs/impl-playbook files into $PLAYBOOK_DEST (pinned, SPEC-066)"
 fi
 
 # 1d-ter. Deploy root settings.json so lib/adopt.sh run from the installed path can wire
@@ -1255,22 +1281,29 @@ echo "  --no-mods to skip the Claude Code mods"
 echo "Hooks wired into settings.json:"
 printf '%s\n' $KIT_ENABLED_HOOK_NAMES | sort -u | while read -r h; do [ -n "$h" ] && echo "  [hook] $h"; done
 echo "Hooks directory (all shipped, not all wired): $KIT_DIR/hooks/"
-ls -1 "$KIT_DIR/hooks/"*.sh 2>/dev/null | while read f; do echo "  [hook] $(basename "$f")"; done
+for f in "$KIT_DIR/hooks/"*.sh; do
+  [ -e "$f" ] || continue
+  echo "  [hook] $(basename "$f")"
+done
 
 echo "Commands:"
-ls -1 "$CLAUDE_DIR/commands/"*.md 2>/dev/null | while read f; do
+for f in "$CLAUDE_DIR/commands/"*.md; do
+  [ -e "$f" ] || continue
   NAME=$(basename "$f" .md)
   echo "  /$NAME"
 done
 
 echo "Skills:"
-find -L "$CLAUDE_DIR/skills" -name "SKILL.md" 2>/dev/null | while read f; do
-  DIR=$(dirname "$f")
-  echo "  $(basename "$DIR")"
-done
+if [ -d "$CLAUDE_DIR/skills" ]; then
+  while IFS= read -r f; do
+    DIR=$(dirname "$f")
+    echo "  $(basename "$DIR")"
+  done < <(find -L "$CLAUDE_DIR/skills" -name "SKILL.md" 2>/dev/null || true)
+fi
 
 echo "Agents:"
-ls -1 "$CLAUDE_DIR/agents/"*.md 2>/dev/null | while read f; do
+for f in "$CLAUDE_DIR/agents/"*.md; do
+  [ -e "$f" ] || continue
   NAME=$(basename "$f" .md)
   echo "  $NAME"
 done
