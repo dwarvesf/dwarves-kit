@@ -155,6 +155,7 @@ _reservations() {
   [ -f "$RES_FILE" ] || return 0
   local cutoff; cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
   while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
     case "$line" in *"| RESERVE |"*) ;; *) continue;; esac
     # Anchored to end-of-line (review LOW #4): `repo=` is always the trailing field, so this
     # exact-suffix match stops repo `foo` from also matching a line for `foo-bar`.
@@ -175,7 +176,7 @@ _reservations() {
 _spent() {
   [ -f "$RES_FILE" ] || return 0
   REPO="$REPO" awk 'BEGIN{s=" repo="ENVIRON["REPO"];sl=length(s)}
-    {p=index($0,"| SPENT | spec="); if(!p||length($0)<sl||substr($0,length($0)-sl+1)!=s) next
+    {sub(/\r$/,""); p=index($0,"| SPENT | spec="); if(!p||length($0)<sl||substr($0,length($0)-sl+1)!=s) next
      n=substr($0,p+15,length($0)-sl-(p+15)+1); if(n~/^[0-9]+$/) printf "%03d\n",n+0}' "$RES_FILE"
 }
 
@@ -217,11 +218,12 @@ check() {
 _prune_reservations() {
   [ -f "$RES_FILE" ] || return 0
   local realized cutoff tmp
-  realized="$(_scan_numbers)"
+  realized="$(exec 9>&-; _scan_numbers)"
   cutoff=$(( $(now_epoch) - SPEC_RESERVE_TTL ))
   tmp="$RES_FILE.tmp.$$"
   local line iso num e keep is_res r key promoted=$'\n'
   while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
     keep=1
     is_res=0; case "$line" in *"| RESERVE |"*) is_res=1;; esac
     if [ "$is_res" = 1 ]; then
@@ -230,7 +232,7 @@ _prune_reservations() {
       r=""; case "$line" in *" repo="*) r="${line#* repo=}";; esac
       if [ "$r" = "$REPO" ] && [ -n "$num" ] && grep -qxE "0*$((10#$num))" <<< "$realized"; then
         key="spec=$(printf '%03d' "$((10#$num))") repo=$REPO"
-        if S="| SPENT | $key" awk 'BEGIN{s=ENVIRON["S"];l=length(s)} length($0)>=l&&substr($0,length($0)-l+1)==s{f=1;exit} END{exit !f}' "$RES_FILE"; then
+        if S="| SPENT | $key" awk 'BEGIN{s=ENVIRON["S"];l=length(s)} {sub(/\r$/,"")} length($0)>=l&&substr($0,length($0)-l+1)==s{f=1;exit} END{exit !f}' "$RES_FILE"; then
           keep=0
         else
           case "$promoted" in
@@ -253,16 +255,23 @@ _prune_reservations() {
 reserve() {
   command -v goal_lock >/dev/null 2>&1 || { echo "REFUSED: spec-next reserve: goal-lock.sh missing" >&2; return 1; }
   mkdir -p "$(dirname "$RES_FILE")" 2>/dev/null || true
-  goal_lock "$RES_LOCK" || return 1
+  if [ -d "$RES_LOCK" ]; then
+    local _op; _op="$(cat "$RES_LOCK/owner" 2>/dev/null || true)"; _op="${_op%$'\r'}"; _op="${_op%%.*}"
+    case "$_op" in
+      ''|*[!0-9]*) rm -f "$RES_LOCK/owner" 2>/dev/null || true; rmdir "$RES_LOCK" 2>/dev/null || true ;;
+      *) kill -0 "$_op" 2>/dev/null || { rm -f "$RES_LOCK/owner" 2>/dev/null || true; rmdir "$RES_LOCK" 2>/dev/null || true; } ;;
+    esac
+  fi
+  GOAL_LOCK_TIMEOUT="${GOAL_LOCK_TIMEOUT:-60}" goal_lock "$RES_LOCK" || return 1
   trap 'exec 9>&- 2>/dev/null || true' EXIT
   trap 'exec 9>&- 2>/dev/null || true; exit 130' INT
   trap 'exec 9>&- 2>/dev/null || true; exit 143' TERM
   local n
-  n="$(next 9>&-)"
-  if [ -s "$RES_FILE" ] && [ -n "$(tail -c 1 "$RES_FILE")" ]; then printf '\n' >> "$RES_FILE"; fi
+  n="$(exec 9>&-; next)"
+  if [ -s "$RES_FILE" ] && [ -n "$(exec 9>&-; tail -c 1 "$RES_FILE")" ]; then printf '\n' >> "$RES_FILE"; fi
   printf '%s | RESERVE | num=%s repo=%s\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$REPO" >> "$RES_FILE"
-  _prune_reservations 9>&-
+    "$(exec 9>&-; date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$REPO" >> "$RES_FILE"
+  _prune_reservations
   exec 9>&- 2>/dev/null || true
   trap - EXIT INT TERM
   printf '%s\n' "$n"

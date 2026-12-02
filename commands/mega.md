@@ -539,9 +539,10 @@ no new binary or `lib/` file. Full depth + a worked dry-run: the skill's
 5. **Spec-number block reserve + release.** Reserve via `bash lib/spec/spec-next.sh reserve`
    (the spec-numbering kernel-flock reservations ledger, the same mechanism the wavefront dispatch
    already uses at Step 4). This kit has no separate `release` verb: an unrealized reservation
-   still expires after the TTL, but once a number is realized in a spec file, branch, or commit
-   it becomes a permanent `SPENT` record and does not come back on its own (to reclaim one burnt
-   by mistake, delete its `| SPENT | spec=<NNN> repo=<REPO>` line from `spec-reservations.log`).
+   still expires after the TTL, and a number becomes a permanent `SPENT` record once it is
+   realized in a spec file, branch, or commit and seen by a later `reserve`, after which it does
+   not come back on its own (to reclaim one burnt by mistake, delete its
+   `| SPENT | spec=<NNN> repo=<REPO>` line from `spec-reservations.log`).
 6. **Provenance per sub-goal.** Every consolidated sub-goal records `from: <mega-A>/SG-<N> +
    <mega-B>/SG-<M>` on its roadmap line and in its goal file. Done imports keep their own
    single origin + PR.

@@ -307,14 +307,14 @@ eq "T17 no ledger written while the lock was held" "$([ -f "$RES" ] && echo wrot
 kill -9 "$LIVEPID" 2>/dev/null || true; wait "$LIVEPID" 2>/dev/null || true
 
 # ============================================================
-echo "=== T18: a directory at the lock path is refused safely (never deleted) ==="
+echo "=== T18: a non-empty directory at the lock path is refused safely (never deleted) ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"
-mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"; : > "$RES.lock/owner"
+mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"; : > "$RES.lock/keep"
 OUT18="$(cd "$R" && GOAL_LOCK_TIMEOUT=1 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>&1; echo "rc=$?")"
 expect "T18 directory at lock path is refused with cannot open" "cannot open" "$OUT18"
 expect "T18 reserve exits nonzero" "rc=1" "$OUT18"
-eq "T18 the directory at lock path is untouched" "$([ -d "$RES.lock" ] && [ -e "$RES.lock/owner" ] && echo held || echo gone)" "held"
+eq "T18 the directory at lock path is untouched" "$([ -d "$RES.lock" ] && [ -e "$RES.lock/keep" ] && echo held || echo gone)" "held"
 
 # ============================================================
 echo "=== T19: reserve takes NO arguments (--help must not mint a number) ==="

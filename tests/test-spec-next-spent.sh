@@ -502,6 +502,7 @@ CHK14_AFTER="$(sn_run "$R" "$RES" check 006 2>&1; echo "rc=$?")"
 expect "T14 deleting the named SPENT line frees 006" "rc=0" "$CHK14_AFTER"
 MEGA14="$(sed -n '535,552p' "$KIT_DIR/commands/mega.md")"
 expect "T14 commands/mega.md documents permanent SPENT behavior" "SPENT" "$MEGA14"
+expect "T14 commands/mega.md states SPENT happens when seen by a later reserve" "seen by a later" "$MEGA14"
 expect "T14 commands/mega.md documents reclaiming from spec-reservations.log" "spec-reservations.log" "$MEGA14"
 
 # ============================================================
@@ -621,6 +622,92 @@ eq "T17 reserve succeeds immediately after holder SIGKILL (006)" "$N17" "006"
 if [ "$N17" = "006" ] && [ "$T17_ELAPSED" -lt 3 ]; then ok "T17 recovery after SIGKILL was immediate (${T17_ELAPSED}s < 3s)"; else bad "T17 recovery after SIGKILL failed or spun (got='$N17', ${T17_ELAPSED}s)"; fi
 eq "T17 lock path is a regular file (never a mkdir dir)" "$([ -f "$RES17.lock" ] && [ ! -d "$RES17.lock" ] && echo file || echo other)" "file"
 eq "T17 lock is unheld after reserve completes" "$(lock_state "$RES17.lock")" "free"
+
+# ============================================================
+echo "=== T18: stale old-code mkdir-lock dir migration (B1) ==="
+# ============================================================
+R18="$(mk_repo 005 t18)"
+# Dead owner pid inside mkdir lock dir -> reclaimed and reserve succeeds.
+RES18A="$SANDBOX/t18a.log"
+sleep 0.05 & DEAD18=$!; wait "$DEAD18" 2>/dev/null || true
+mkdir -p "$RES18A.lock"
+printf '%s.1.1700000000' "$DEAD18" > "$RES18A.lock/owner"
+N18A="$(sn_run "$R18" "$RES18A" reserve 2>/dev/null)"
+eq "T18a stale mkdir lock dir with dead owner is reclaimed (006)" "$N18A" "006"
+eq "T18a lock path migrated to regular file" "$([ -f "$RES18A.lock" ] && [ ! -d "$RES18A.lock" ] && echo file || echo other)" "file"
+# Empty mkdir lock dir (killed between mkdir and owner write) -> reclaimed and reserve succeeds.
+RES18B="$SANDBOX/t18b.log"
+mkdir -p "$RES18B.lock"
+N18B="$(sn_run "$R18" "$RES18B" reserve 2>/dev/null)"
+eq "T18b empty stale mkdir lock dir is reclaimed (006)" "$N18B" "006"
+# Live owner pid inside mkdir lock dir -> refused fail-closed, directory untouched.
+RES18C="$SANDBOX/t18c.log"
+mkdir -p "$RES18C.lock"
+printf '%s.1.1700000000' "$$" > "$RES18C.lock/owner"
+OUT18C="$(cd "$R18" && GOAL_LOCK_TIMEOUT=1 SPEC_RESERVE_FILE="$RES18C" "$RUN_BASH" "$SN" reserve 2>&1; echo "rc=$?")"
+expect "T18c mkdir lock dir with live owner refuses cleanly" "rc=1" "$OUT18C"
+eq "T18c live-owner mkdir lock dir is untouched" "$([ -d "$RES18C.lock" ] && [ -f "$RES18C.lock/owner" ] && echo held || echo gone)" "held"
+eq "T18c no ledger written when live old-code lock dir is present" "$([ -f "$RES18C" ] && echo wrote || echo none)" "none"
+
+# ============================================================
+echo "=== T19: CRLF SPENT and RESERVE lines still count (R1) ==="
+# ============================================================
+R19="$(mk_repo 005 t19)"; RES19="$SANDBOX/t19.log"; KEY19="$(key "$R19")"
+NOW19="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+{
+  printf '2026-01-01T00:00:00Z | SPENT | spec=010 repo=%s\r\n' "$KEY19"
+  printf '%s | RESERVE | num=011 repo=%s\r\n' "$NOW19" "$KEY19"
+} > "$RES19"
+CHK19A="$(sn_run "$R19" "$RES19" check 010 2>&1; echo "rc=$?")"
+expect "T19 CRLF SPENT 010 reads as TAKEN" "rc=1" "$CHK19A"
+CHK19B="$(sn_run "$R19" "$RES19" check 011 2>&1; echo "rc=$?")"
+expect "T19 CRLF live RESERVE 011 reads as TAKEN" "rc=1" "$CHK19B"
+NEXT19="$(sn_run "$R19" "$RES19" next 2>/dev/null)"
+eq "T19 next advances past CRLF SPENT 010 and RESERVE 011 (012)" "$NEXT19" "012"
+# Realizing 010 with an LF RESERVE while SPENT 010 has CRLF must not duplicate SPENT 010.
+: > "$R19/docs/specs/SPEC-010-dup.md"
+printf '%s | RESERVE | num=010 repo=%s\n' "$NOW19" "$KEY19" >> "$RES19"
+N19="$(sn_run "$R19" "$RES19" reserve 2>/dev/null)"
+eq "T19 reserve after CRLF ledger returns 012" "$N19" "012"
+eq "T19 CRLF SPENT 010 is not duplicated on promotion" "$(count "| SPENT | spec=010 repo=${KEY19}" "$RES19")" "1"
+
+# ============================================================
+echo "=== T20: SIGKILLed reserve mid-scan frees lock at once (R2) ==="
+# ============================================================
+R20="$(mk_repo 005 t20)"; RES20="$SANDBOX/t20.log"; READY20="$SANDBOX/t20.ready"; SLEEPER20="$SANDBOX/t20.sleeper"
+SLOW_BIN20="$SANDBOX/t20-bin"; mkdir -p "$SLOW_BIN20"
+cat > "$SLOW_BIN20/gh" <<EOF
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  "auth status") exit 0 ;;
+esac
+case "\$*" in
+  *"repo view"*) echo "acme/r" ;;
+  *"pr list"*)
+    printf '%s\n' "\$\$" > "$SLEEPER20"
+    : > "$READY20"
+    sleep 8
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$SLOW_BIN20/gh"
+(cd "$R20" && exec env PATH="$SLOW_BIN20:$PATH" SPEC_NEXT_NO_PR_SCAN=0 SPEC_RESERVE_FILE="$RES20" "$RUN_BASH" "$SN" reserve) >"$SANDBOX/t20.out" 2>"$SANDBOX/t20.err" &
+RPID20=$!; BG_PIDS+=("$RPID20")
+_i20=0; while [ ! -e "$READY20" ] && [ "$_i20" -lt 100 ]; do sleep 0.05; _i20=$((_i20 + 1)); done
+if [ -f "$SLEEPER20" ]; then BG_PIDS+=("$(cat "$SLEEPER20")"); fi
+kill -9 "$RPID20" 2>/dev/null || true
+wait "$RPID20" 2>/dev/null || true
+T20_START="$(date -u +%s)"
+N20="$(cd "$R20" && GOAL_LOCK_TIMEOUT=2 SPEC_NEXT_NO_PR_SCAN=1 SPEC_RESERVE_FILE="$RES20" "$RUN_BASH" "$SN" reserve 2>/dev/null)"
+T20_ELAPSED=$(( $(date -u +%s) - T20_START ))
+eq "T20 next reserve succeeds after SIGKILL mid-scan (006)" "$N20" "006"
+if [ "$N20" = "006" ] && [ "$T20_ELAPSED" -lt 2 ]; then
+  ok "T20 lock freed immediately on SIGKILL despite live orphaned child (${T20_ELAPSED}s < 2s)"
+else
+  bad "T20 orphaned child held lock after SIGKILL (got='$N20', ${T20_ELAPSED}s)"
+fi
+if [ -f "$SLEEPER20" ]; then kill -9 "$(cat "$SLEEPER20")" 2>/dev/null || true; fi
 
 echo ""
 echo "=== Results ==="
