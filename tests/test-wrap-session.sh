@@ -12,7 +12,7 @@ jqok() { printf '%s' "$2" | jq -e "$3" >/dev/null 2>&1; chk "$1" "$?"; }
 echo "=== usage and invalid repos ==="
 # ===========================================================================
 out="$("$WRAP" session 2>&1)"; rc=$?
-chk "session with no arguments exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "session with no arguments exits 64" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 chk_has "session usage names --json" "$out" "session --json"
 out="$("$WRAP" session --json "$TMPD/no-such-repo" 2>/dev/null)"; rc=$?
 chk "an invalid repo still exits 0 with JSON" "$rc"
@@ -53,7 +53,7 @@ jqok "handoff state is structured" "$out" '(.repos[0].handoffs.lines|type) == "a
 jqok "the own open PR carries its check totals and gate" "$out" '.repos[0].pull_requests.open_own[0].number == 7 and .repos[0].pull_requests.open_own[0].checks.total == 2 and .repos[0].pull_requests.open_own[0].gate == "OK"'
 jqok "the sweep JSON seam is used unchanged" "$out" '.repos[0].sweep.format == "json" and .repos[0].sweep.document.schema == "wrap-sweep/1" and .repos[0].sweep.document.summary.would_remove == 3'
 jqok "the top summary aggregates PRs and sweep rows" "$out" '.summary.repos == 1 and .summary.open_own_prs == 1 and .summary.sweep_would_remove == 3 and .summary.sweep_rows == 6'
-chk "the gather changes neither checkout state nor worktree inventory" "$([ "$before" = "$after" ]; echo $?)"
+chk "the gather changes neither checkout state nor worktree inventory" "$([ "$before" = "$after" ] && echo 0 || echo 1)"
 chk_no "the gather does not print human lines on stdout" "$out" "SKIP worktree"
 
 # ===========================================================================
@@ -103,9 +103,9 @@ jqok "with wrap sweep present the gather reads its JSON (run with --no-fetch)" "
 nosweep="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1; printf '#!/bin/sh\nexit 64\n' > "$nosweep"; chmod +x "$nosweep"
 out_ns="$(WRAP_SESSION_WRAP_BIN="$nosweep" "$WRAP" session --json "$clone" 2>/dev/null)"; rm -f "$nosweep"
 jqok "without wrap sweep the row falls back to read-only inventory text" "$out_ns" '.repos[0].sweep.format == "text" and .repos[0].sweep.document == null and (.repos[0].sweep.text|type) == "string" and (.repos[0].sweep.text | contains("read-only; no fetch"))'
-chk "the fallback gather changes no ref" "$([ "$refs_before" = "$refs_after" ]; echo $?)"
-chk "the fallback gather neither creates nor removes FETCH_HEAD" "$([ "$fh_before" = "$fh_after" ]; echo $?)"
-chk "the fallback gather does not refresh the index" "$([ "$index_before" = "$index_after" ]; echo $?)"
+chk "the fallback gather changes no ref" "$([ "$refs_before" = "$refs_after" ] && echo 0 || echo 1)"
+chk "the fallback gather neither creates nor removes FETCH_HEAD" "$([ "$fh_before" = "$fh_after" ] && echo 0 || echo 1)"
+chk "the fallback gather does not refresh the index" "$([ "$index_before" = "$index_after" ] && echo 0 || echo 1)"
 out="$(WRAP_SESSION_WRAP_BIN="$fake" GH_STUB_UNAUTH=1 "$WRAP" session --json "$clone" 2>/dev/null)"; rc=$?
 chk "an unauthenticated gh still exits 0" "$rc"
 jqok "gh degradation is a field, not a failure" "$out" '.repos[0].pull_requests.gh_state == "unauthenticated" and .repos[0].pull_requests.open_own == []'
@@ -142,7 +142,7 @@ jqok "writers reports the lock on its own worktree row" "$out" '([.worktrees[] |
 chk "writers text fallback exits 0" "$trc"
 json_rows="$(printf '%s' "$out" | jq '.worktrees | length' 2>/dev/null)"
 text_rows="$(printf '%s\n' "$text" | grep -c '^writer path=')"
-chk "writers text fallback carries every worktree row" "$([ "$json_rows" = "$text_rows" ]; echo $?)"
+chk "writers text fallback carries every worktree row" "$([ "$json_rows" = "$text_rows" ] && echo 0 || echo 1)"
 chk_has "writers text fallback carries the lock fact" "$text" "index_lock_present=true"
 chk_has "writers text fallback carries the per-row reflog fact" "$text" "reflog_newer_than_since=false"
 
@@ -217,14 +217,14 @@ mkdir -p "$kitcp"
 cp -R "$KIT_DIR/lib" "$KIT_DIR/bin" "$kitcp/"
 rm -f "$kitcp/lib/board/states.tsv"
 out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>"$TMPD/states.err")"; rc=$?
-chk "a missing states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ]; echo $?)"
+chk "a missing states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ] && echo 0 || echo 1)"
 chk_has "a missing states.tsv is named on stderr" "$(cat "$TMPD/states.err")" "lib/board/states.tsv"
-chk "a missing states.tsv prints no JSON document" "$([ -z "$out" ]; echo $?)"
+chk "a missing states.tsv prints no JSON document" "$([ -z "$out" ] && echo 0 || echo 1)"
 printf '# every state was commented out\n' > "$kitcp/lib/board/states.tsv"
 out="$(WRAP_SESSION_WRAP_BIN="$fake" "$kitcp/bin/wrap" session --json "$clone" 2>"$TMPD/states.err")"; rc=$?
-chk "a comment-only states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ]; echo $?)"
+chk "a comment-only states.tsv makes session exit non-zero" "$([ "$rc" -ne 0 ] && echo 0 || echo 1)"
 chk_has "a comment-only states.tsv is named on stderr" "$(cat "$TMPD/states.err")" "lib/board/states.tsv"
-chk "a comment-only states.tsv prints no JSON document" "$([ -z "$out" ]; echo $?)"
+chk "a comment-only states.tsv prints no JSON document" "$([ -z "$out" ] && echo 0 || echo 1)"
 printf 'a.b\tactive\t-\nexecuting\tactive\tshipped\nshipped\tterminal\t-\n' > "$kitcp/lib/board/states.tsv"
 cat > "$clone/_meta/BACKLOG.md" <<'BOARD'
 | ID | Title | State |
@@ -280,7 +280,7 @@ echo "=== --prs: every named PR, one batched GraphQL call, live state ==="
 : > "$GQL_STUB_CALLS"
 out="$(GQL_STUB_JSON="$gql_doc" GQL_STUB_RC=1 gather --json --prs "acme/ops#6190,acme/ops#7" --prs https://github.com/acme/dots/pull/1051 --prs acme/ops#999 --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
 chk "a gather with --prs exits 0 even when gh exits 1 on a partial error" "$rc"
-chk "four distinct refs across two repos cost exactly one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ]; echo $?)"
+chk "four distinct refs across two repos cost exactly one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ] && echo 0 || echo 1)"
 q="$(cat "$GQL_STUB_CALLS")"
 chk_has "the query aliases the first repo" "$q" 'r0: repository(owner: "acme", name: "ops")'
 chk_has "the query aliases the second repo" "$q" 'r1: repository(owner: "acme", name: "dots")'
@@ -300,11 +300,11 @@ jqok "a failed read keeps the ref as a row with an error" "$out" '.named_prs.row
 out="$(GH_STUB_UNAUTH=1 GQL_STUB_JSON="$gql_doc" gather --json --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
 chk "an unauthenticated gh still exits 0" "$rc"
 jqok "unauthenticated gh is a field on every named row" "$out" '.named_prs.gh_state == "unauthenticated" and .named_prs.rows[0].error == "gh unauthenticated"'
-chk "an unauthenticated gh makes no GraphQL call" "$([ ! -s "$GQL_STUB_CALLS" ]; echo $?)"
+chk "an unauthenticated gh makes no GraphQL call" "$([ ! -s "$GQL_STUB_CALLS" ] && echo 0 || echo 1)"
 
 for bad in 'acme/ops' 'acme/ops#x' 'ac"me/ops#1' 'acme/ops#1) { x }' '../x#1'; do
   out="$(gather --json --prs "$bad" "$clone" 2>&1)"; rc=$?
-  chk "a malformed ref '$bad' is refused with exit 64" "$([ "$rc" -eq 64 ]; echo $?)"
+  chk "a malformed ref '$bad' is refused with exit 64" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 done
 chk_has "the refusal names the expected shape" "$out" "is not owner/name#n"
 
@@ -347,7 +347,7 @@ chk_no "keep sweep rows are only counted" "$sum" "fresh branch, no own commits"
 txt="$(GH_STUB_PR_7="$open7" gather --text "$clone" 2>/dev/null)"
 chk_has "--text on the gather is the summary view" "$txt" "wrap-session/1 generated_at="
 out="$(gather --json --summary "$clone" 2>&1)"; rc=$?
-chk "--json with --summary is refused" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "--json with --summary is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 
 # ===========================================================================
 echo "=== --mark-dir: step 0's writer check rides the gather ==="
@@ -358,7 +358,7 @@ out="$(gather --json --mark-dir "$marks" --since "$since" --self "$TMPD/wt-prs-c
 chk "a gather with --mark-dir exits 0" "$rc"
 key="$(cd "$clone" && pwd -P | sed 's#^/##; s#/#-#g')"
 marks="$(cd "$marks" && pwd -P)"
-chk "the mark file is written under a slash-free repo key" "$([ -f "$marks/writers-$key.json" ]; echo $?)"
+chk "the mark file is written under a slash-free repo key" "$([ -f "$marks/writers-$key.json" ] && echo 0 || echo 1)"
 jqok "the repo row carries the writer facts and the mark path" "$out" ".repos[0].writers.schema == \"wrap-writers/1\" and .repos[0].writers.writer_mark.write == \"$marks/writers-$key.json\" and .repos[0].writers.since == $since"
 chk "the written mark passes the later --check-mark" "$("$WRAP" session --writers --check-mark "$marks/writers-$key.json" --self "$TMPD/wt-prs-clean" "$clone" 2>/dev/null | jq -e '.writer_mark.valid == true' >/dev/null; echo $?)"
 gda="$(git -C "$clone" rev-parse --path-format=absolute --git-dir)"
@@ -369,9 +369,9 @@ chk_has "foreign activity shows in the summary" "$sum" "writers foreign_activity
 chk_has "the foreign worktree is named" "$sum" "foreign $TMPD_P/clone-prs branch=main index_lock=true"
 chk_has "the header counts repos with foreign activity" "$sum" "foreign_activity_repos=1"
 out="$(gather --json --mark "$TMPD/x.json" "$clone" 2>&1)"; rc=$?
-chk "--mark on the gather is refused (it belongs to --writers)" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "--mark on the gather is refused (it belongs to --writers)" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 out="$("$WRAP" session --writers --prs acme/ops#1 "$clone" 2>&1)"; rc=$?
-chk "--prs on --writers is refused" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "--prs on --writers is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 
 # ===========================================================================
 echo "=== --transcript: the script reads repos, PR URLs and the opening epoch ==="
@@ -395,7 +395,7 @@ jqok "a cwd, an Edit path and a removed worktree all resolve to one main checkou
 jqok "PR URLs come from the lead and subagent transcripts" "$out" '.transcript.prs == ["acme/ops#6190","acme/ops#7","acme/dots#1051"] and .transcript.subagent_transcripts == 1'
 jqok "a PR a create or merge command names is acted, a quoted URL only mentioned" "$out" '.transcript.acted_prs == ["acme/ops#6190","acme/ops#7"] and ([.named_prs.rows[] | {(.ref): .session}] | add) == {"acme/ops#6190":"acted","acme/ops#7":"acted","acme/dots#1051":"mentioned"}'
 jqok "the transcript PRs are read live with the named ones" "$out" '[.named_prs.rows[].ref] == ["acme/ops#6190","acme/ops#7","acme/dots#1051"] and .named_prs.rows[2].state == "MERGED"'
-chk "transcript PRs and --prs still cost one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ]; echo $?)"
+chk "transcript PRs and --prs still cost one GraphQL call" "$([ "$(wc -l < "$GQL_STUB_CALLS" | tr -d ' ')" = 1 ] && echo 0 || echo 1)"
 out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" --prs acme/ops#7 --since 1700000000 "$clone" 2>/dev/null)"
 jqok "an explicit --since wins and a named repo is not gathered twice" "$out" '.since == 1700000000 and (.repos | length) == 1 and ([.named_prs.rows[].ref] | index("acme/ops#7")) != null'
 sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tfile" 2>/dev/null)"
@@ -405,13 +405,13 @@ chk_has "the summary names the transcript facts" "$sum" "transcript started_at_e
 printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$TMPD" > "$TMPD/fsmon.sh"; chmod +x "$TMPD/fsmon.sh"
 git -C "$clone" config core.fsmonitor "$TMPD/fsmon.sh"
 gather --json "$clone" >/dev/null 2>&1
-chk "control: a planted core.fsmonitor fires on a plain gather" "$([ -e "$TMPD/fsmonitor-ran" ]; echo $?)"
+chk "control: a planted core.fsmonitor fires on a plain gather" "$([ -e "$TMPD/fsmonitor-ran" ] && echo 0 || echo 1)"
 rm -f "$TMPD/fsmonitor-ran"
 GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" >/dev/null 2>&1
-chk "a planted core.fsmonitor never fires for a transcript-named repo" "$([ ! -e "$TMPD/fsmonitor-ran" ]; echo $?)"
+chk "a planted core.fsmonitor never fires for a transcript-named repo" "$([ ! -e "$TMPD/fsmonitor-ran" ] && echo 0 || echo 1)"
 git -C "$clone" config --unset core.fsmonitor
 out="$(gather --json --transcript "$TMPD/no-such.jsonl" "$clone" 2>&1)"; rc=$?
-chk "a missing transcript file is refused" "$([ "$rc" -eq 64 ]; echo $?)"
+chk "a missing transcript file is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
