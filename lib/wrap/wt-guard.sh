@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# wt-guard.sh -- shared worktree-removal safety guard; sourced by wrap, wt.sh, orchestrate.sh, and board-writeback.sh.
+# wt-guard.sh -- shared worktree-removal safety guard; sourced by wrap, wt.sh, and orchestrate.sh.
 # Keeps unique ignored paths, uncommitted edits, hidden index flags, and initialized submodules from being destroyed
 # by `git worktree remove --force`. Safe under both `set -uo pipefail` and `set -euo pipefail`, and bash 3.2+.
 

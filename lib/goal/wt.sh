@@ -93,7 +93,6 @@ case "$verb" in
         exit 1
       fi
     fi
-    bash "$LIB/goal/goal-registry.sh" release "$slug" 2>/dev/null || true
     # -f -f: a single --force no-ops on a locked worktree, and the `git branch -D` below then
     # fails with "used by worktree", which reads as a second unrelated problem.
     if [ -d "$wt" ]; then
@@ -102,6 +101,7 @@ case "$verb" in
         exit 1
       fi
     fi
+    bash "$LIB/goal/goal-registry.sh" release "$slug" 2>/dev/null || true
     git branch -D "$br" >/dev/null
     # Leased to the tip that was judged: an origin branch that moved on (a newer PR from the same head) stays.
     git push origin --force-with-lease="refs/heads/$br:$tip" ":refs/heads/$br" >/dev/null 2>&1 || true

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# test-worktree-removers-ignored.sh -- wt.sh, orchestrate.sh, and board-writeback.sh keep unique ignored/uncommitted work before removing a worktree.
-# modules under test: lib/wrap/wt-guard.sh lib/wrap/wrap-common.sh lib/wrap/wrap-apply.sh lib/goal/wt.sh lib/queue/orchestrate.sh lib/adapters/hermes/board-writeback.sh
+# test-worktree-removers-ignored.sh -- wt.sh and orchestrate.sh keep unique ignored/uncommitted work before removing a worktree.
+# modules under test: lib/wrap/wt-guard.sh lib/wrap/wrap-common.sh lib/wrap/wrap-apply.sh lib/goal/wt.sh lib/queue/orchestrate.sh
 set -uo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WT_SH="$KIT_DIR/lib/goal/wt.sh"
 ORCH_SH="$KIT_DIR/lib/queue/orchestrate.sh"
-WB_SH="$KIT_DIR/lib/adapters/hermes/board-writeback.sh"
 
 PASS=0; FAIL=0; TOTAL=0
 chk() {
@@ -232,10 +231,14 @@ chk "wt node_modules: closes cleanly (rc 0)" "$rc"
 chk_not "wt node_modules: worktree removed" test -e "$WT_DIR"
 chk_not "wt node_modules: local branch deleted" git -C "$WT_CLONE" show-ref --verify --quiet refs/heads/feat/x
 
-# A9: clean worktree -> closes cleanly
+# A9: clean worktree -> closes cleanly and releases its registry claim
 mk_wt_case clean
-out="$(run_wt_close)"; rc=$?
+REG_CLEAN="$SANDBOX/reg-clean"; mkdir -p "$REG_CLEAN"
+( cd "$WT_CLONE" && GOAL_REGISTRY_DIR="$REG_CLEAN" bash "$KIT_DIR/lib/goal/goal-registry.sh" claim x normal 'lib/**' >/dev/null 2>&1 )
+chk_cmd "wt clean: setup claim exists" test -f "$REG_CLEAN/x.goal"
+out="$(GOAL_REGISTRY_DIR="$REG_CLEAN" run_wt_close)"; rc=$?
 chk "wt clean: closes cleanly (rc 0)" "$rc"
+chk_not "wt clean: registry claim released" test -e "$REG_CLEAN/x.goal"
 chk_not "wt clean: worktree removed" test -e "$WT_DIR"
 chk_not "wt clean: local branch deleted" git -C "$WT_CLONE" show-ref --verify --quiet refs/heads/feat/x
 chk_not "wt clean: origin branch deleted" git -C "$WT_BARE" show-ref --verify --quiet refs/heads/feat/x
@@ -289,6 +292,29 @@ out="$(PATH="$GIT_RACE_BIN:$PATH" RACE_CNT="$RACE_CNT" RACE_WT="$WT_DIR" run_wt_
 chk_cmd "wt race: refuses (nonzero)" test "$rc" -ne 0
 chk_has "wt race: says status changed before removal" "$out" "status changed before removal"
 wt_kept "wt race" "$WT_DIR/.env"
+
+# A12: failed git worktree remove keeps the registry claim, worktree, and branches
+GIT_RMFAIL_BIN="$SANDBOX/git-rmfail-bin"
+mkdir -p "$GIT_RMFAIL_BIN"
+cat > "$GIT_RMFAIL_BIN/git" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "worktree" ] && [ "\${2:-}" = "remove" ]; then
+  echo "fatal: simulated worktree remove failure" >&2
+  exit 1
+fi
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$GIT_RMFAIL_BIN/git"
+
+mk_wt_case rmfail
+REG_RMFAIL="$SANDBOX/reg-rmfail"; mkdir -p "$REG_RMFAIL"
+( cd "$WT_CLONE" && GOAL_REGISTRY_DIR="$REG_RMFAIL" bash "$KIT_DIR/lib/goal/goal-registry.sh" claim x normal 'lib/**' >/dev/null 2>&1 )
+chk_cmd "wt rmfail: setup claim exists" test -f "$REG_RMFAIL/x.goal"
+out="$(PATH="$GIT_RMFAIL_BIN:$PATH" GOAL_REGISTRY_DIR="$REG_RMFAIL" run_wt_close)"; rc=$?
+chk_cmd "wt rmfail: refuses (nonzero)" test "$rc" -ne 0
+chk_has "wt rmfail: says worktree remove failed" "$out" "worktree remove failed"
+chk_cmd "wt rmfail: registry claim survives" test -f "$REG_RMFAIL/x.goal"
+wt_kept "wt rmfail" "$WT_DIR/a.txt"
 
 # ===========================================================================
 echo "=== B. lib/queue/orchestrate.sh (_wave_worktree) ==="
@@ -405,121 +431,12 @@ chk_has "wave status-fail: says git status failed" "$out" "git status failed"
 chk_cmd "wave status-fail: worktree kept on old branch" test "$(git -C "$WAVE_WT" rev-parse --abbrev-ref HEAD)" = "other/branch"
 
 # ===========================================================================
-echo "=== C. lib/adapters/hermes/board-writeback.sh (lines 494 and 529) ==="
-# ===========================================================================
-mk_wb_case() { # mk_wb_case <name> [hook-type] [hook-body]
-  local name="$1" htype="${2:-}" hbody="${3:-}"
-  local seed="$SANDBOX/wb-seed-$name" bare="$SANDBOX/wb-bare-$name.git" repo="$SANDBOX/wb-repo-$name" hooks="$SANDBOX/wb-hooks-$name"
-  mkdir -p "$seed/_meta" "$repo" "$hooks"
-  git -C "$seed" init -q
-  git -C "$seed" symbolic-ref HEAD refs/heads/master
-  printf '.env\nnotes/\nnode_modules/\n.claude/rules/\n' > "$seed/.gitignore"
-  cat > "$seed/_meta/BACKLOG.md" <<'EOF'
-# Backlog
-
-## Active queue
-
-| ID | Item | Notes & source | Status |
-|---|---|---|---|
-| ID-001 | First item | notes | queued |
-EOF
-  git -C "$seed" add -A
-  git -C "$seed" commit -q -m "chore: init backlog"
-  git clone -q --bare "$seed" "$bare"
-  git -C "$repo" init -q
-  git -C "$repo" remote add origin "$bare"
-  git -C "$repo" fetch -q origin
-  git -C "$repo" checkout -q -b master origin/master
-  if [ -n "$htype" ]; then
-    printf '#!/usr/bin/env bash\n%s\n' "$hbody" > "$hooks/$htype"
-    chmod +x "$hooks/$htype"
-    git -C "$repo" config core.hooksPath "$hooks"
-  fi
-  WB_REPO="$(cd "$repo" && pwd -P)"
-  WB_BACKLOG="$WB_REPO/_meta/BACKLOG.md"
-  WB_CS="$(jq -nc --arg rr "$WB_REPO" --arg bf "$WB_BACKLOG" \
-    '{origin:"wb:ID-001",repo:"wb",id:"ID-001",hermes_id:"t_1",board:"wb",backlog_file:$bf,repo_root:$rr,current_status:"queued",target_status:"claimed",hermes_status:"ready",row_hash:"abc"}')"
-}
-wb_find_wt() {
-  git -C "$WB_REPO" worktree list --porcelain | awk '$1=="worktree"{print $2}' | grep 'board-writeback-wt' | head -1
-}
-
-# C1: post-commit cleanup (line 529) with unique ignored .env -> refuses removal, keeps .env, still emits snapshot line
-mk_wb_case post-env post-checkout 'printf "WB_SECRET=1\n" > .env'
-wb_out_file="$SANDBOX/wb-c1.out"; wb_err_file="$SANDBOX/wb-c1.err"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply > "$wb_out_file" 2> "$wb_err_file"; rc=$?
-chk "wb post-env: exits 0 (commit+PR+snapshot complete)" "$rc"
-chk_has "wb post-env: stderr refuses removal naming .env" "$(cat "$wb_err_file")" "1 ignored paths would be lost, first .env"
-chk_cmd "wb post-env: stdout still emits snapshot upsert line" jq -e '.op == "writeback" and .origin == "wb:ID-001"' "$wb_out_file" >/dev/null 2>&1
-kept_wt="$(wb_find_wt)"
-chk_cmd "wb post-env: scratch worktree kept" test -d "${kept_wt:-/nonexistent}"
-chk_cmd "wb post-env: .env intact" grep -qx 'WB_SECRET=1' "${kept_wt:-/nonexistent}/.env"
-
-# C2: post-commit cleanup (line 529) with ignored dir -> refuses removal
-mk_wb_case post-dir post-checkout 'mkdir -p notes && printf "keep\n" > notes/memo.txt'
-wb_err_file="$SANDBOX/wb-c2.err"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply >/dev/null 2> "$wb_err_file"; rc=$?
-chk_has "wb post-dir: stderr refuses removal naming notes" "$(cat "$wb_err_file")" "1 ignored paths would be lost, first notes"
-kept_wt="$(wb_find_wt)"
-chk_cmd "wb post-dir: notes/memo.txt kept" test -f "${kept_wt:-/nonexistent}/notes/memo.txt"
-
-# C3: post-commit cleanup (line 529) with regenerable node_modules only -> removes cleanly
-mk_wb_case post-nm post-checkout 'mkdir -p node_modules/pkg && printf "x\n" > node_modules/pkg/index.js'
-wb_err_file="$SANDBOX/wb-c3.err"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply >/dev/null 2> "$wb_err_file"; rc=$?
-chk "wb post-nm: exits 0" "$rc"
-chk_cmd "wb post-nm: scratch worktree removed" test -z "$(wb_find_wt)"
-
-# C4: post-commit cleanup (line 529) differing .claude copy refuses; identical copy removes
-mk_wb_case post-cldiff post-checkout 'mkdir -p .claude/rules && printf "local\n" > .claude/rules/r.md'
-mkdir -p "$WB_REPO/.claude/rules"
-printf 'main\n' > "$WB_REPO/.claude/rules/r.md"
-wb_err_file="$SANDBOX/wb-c4a.err"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply >/dev/null 2> "$wb_err_file"; rc=$?
-chk_has "wb post-cldiff: refuses naming .claude/rules" "$(cat "$wb_err_file")" "1 ignored paths would be lost, first .claude/rules"
-kept_wt="$(wb_find_wt)"
-chk_cmd "wb post-cldiff: differing .claude file kept" grep -qx 'local' "${kept_wt:-/nonexistent}/.claude/rules/r.md"
-
-mk_wb_case post-clsame post-checkout 'mkdir -p .claude/rules && printf "shared\n" > .claude/rules/r.md'
-mkdir -p "$WB_REPO/.claude/rules"
-printf 'shared\n' > "$WB_REPO/.claude/rules/r.md"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply >/dev/null 2>/dev/null; rc=$?
-chk "wb post-clsame: exits 0" "$rc"
-chk_cmd "wb post-clsame: identical .claude copy removed cleanly" test -z "$(wb_find_wt)"
-
-# C5: commit-failure cleanup (line 494) with unique ignored .env -> refuses removal, names .env, keeps .env
-mk_wb_case cfail-env pre-commit 'printf "FAIL_ENV=1\n" > .env; exit 1'
-wb_err_file="$SANDBOX/wb-c5.err"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply >/dev/null 2> "$wb_err_file"; rc=$?
-chk "wb cfail-env: exits 0 (handled error)" "$rc"
-chk_has "wb cfail-env: stderr refuses removal naming .env" "$(cat "$wb_err_file")" "1 ignored paths would be lost, first .env"
-kept_wt="$(wb_find_wt)"
-chk_cmd "wb cfail-env: scratch worktree kept" test -d "${kept_wt:-/nonexistent}"
-chk_cmd "wb cfail-env: .env intact" grep -qx 'FAIL_ENV=1' "${kept_wt:-/nonexistent}/.env"
-
-# C6: commit-failure cleanup (line 494) with NO unique files -> resets BACKLOG edit and removes scratch worktree
-mk_wb_case cfail-clean pre-commit 'exit 1'
-wb_err_file="$SANDBOX/wb-c6.err"
-printf '%s\n' "$WB_CS" | GH_BIN="$SANDBOX/stub/gh" bash "$WB_SH" apply >/dev/null 2> "$wb_err_file"; rc=$?
-chk "wb cfail-clean: exits 0" "$rc"
-chk_cmd "wb cfail-clean: scratch worktree removed cleanly" test -z "$(wb_find_wt)"
-
-# C7: direct _wb_remove_worktree on failed git status -> refuses (nonzero)
-mk_wb_case wb-stfail
-STF_WT="$SANDBOX/wb-stfail-wt"
-git -C "$WB_REPO" worktree add -q -b chore/stfail "$STF_WT" HEAD >/dev/null 2>&1
-out="$(PATH="$GIT_FAIL_BIN:$PATH" bash -c 'source "$1"; _wb_remove_worktree "$2" "$3"' _ "$WB_SH" "$WB_REPO" "$STF_WT" 2>&1)"; rc=$?
-chk_cmd "wb status-fail: _wb_remove_worktree refuses (nonzero)" test "$rc" -ne 0
-chk_has "wb status-fail: says git status failed" "$out" "git status failed"
-chk_cmd "wb status-fail: worktree kept" test -d "$STF_WT"
-
-# ===========================================================================
-echo "=== D. Shared helper reuse (one copy in lib/wrap/wt-guard.sh) ==="
+echo "=== C. Shared helper reuse (one copy in lib/wrap/wt-guard.sh) ==="
 # ===========================================================================
 chk_cmd "shared helper file exists" test -f "$KIT_DIR/lib/wrap/wt-guard.sh"
 def_count="$(grep -rl '^_wt_ignored_guard()' "$KIT_DIR/lib/" 2>/dev/null | wc -l | tr -d ' ')"
 chk_cmd "exactly one _wt_ignored_guard definition in lib/" test "$def_count" = 1
-for caller in lib/wrap/wrap-common.sh lib/goal/wt.sh lib/queue/orchestrate.sh lib/adapters/hermes/board-writeback.sh; do
+for caller in lib/wrap/wrap-common.sh lib/goal/wt.sh lib/queue/orchestrate.sh; do
   chk_cmd "$caller references wt-guard.sh" grep -q 'wt-guard\.sh' "$KIT_DIR/$caller"
 done
 
