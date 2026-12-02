@@ -43,7 +43,7 @@ Then, when `config.before` names a skill, invoke it ahead of step 0 while the un
 
 ## Landing pass
 
-Run these steps once per repo, in order. Before every write step (steps 1, 2, 3, 4, 6, 7, and 8, plus any seam or distill write into the repo), re-check live against that mark:
+Run these steps once per repo, in order. A repo `--transcript` added that the session only read (no `acted` PR, commit, or edit there by the digest or the miner) is facts only: no pull, tidy, board flip, or activity line there. Before every write step (steps 1, 2, 3, 4, 6, 7, and 8, plus any seam or distill write into the repo), re-check live against that mark:
 
 ```bash
 bin/wrap session --writers --check-mark "$writers_mark" [--self <session-worktree>]... <repo>
@@ -80,7 +80,7 @@ The after seam invokes the configured `wrap.after` skill after landing. Empty is
 
 When any write step ran, run one final read-only gather over the same repos before drafting: `bin/wrap session --summary <repo>...`. `Left alone` uses that final gather, never memory or the start snapshot. When no write ran (a dry run, or nothing to land), the start gather is the final state; do not gather again.
 
-**Needs-you check, before writing `NOTHING`.** Walk the digest's replies and the miner's open owner actions, newest first. List every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. An action a later reply, the miner, or a gather row shows done is closed; leave it out. A choice the session or a worker made itself is not an owner action. Every other one goes under `Needs you`. When the newest mention leaves it open but you cannot prove it still is, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing.
+**Needs-you check, before writing `NOTHING`.** Walk the digest's replies and the miner's open owner actions, newest first; a self-wrap has neither, so it walks its own replies and asks this session. List every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. An action a later reply, the miner, or a gather row shows done is closed; leave it out. A choice the session or a worker made itself is not an owner action. Every other one goes under `Needs you`. When the newest mention leaves it open but you cannot prove it still is, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing.
 
 Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. Never read the lint's source; when it cannot run, say so in one `SKIPPED` FYI row. The shape is:
 
