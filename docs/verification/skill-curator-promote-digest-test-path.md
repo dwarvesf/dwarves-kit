@@ -34,6 +34,8 @@ test-promote-digest: 16 passed, 1 FAILED
 Result: RED as expected, proves the check bites
 ```
 
+Verdict: RED
+
 ## Green run (nightly PATH, after the fix)
 
 ```text
