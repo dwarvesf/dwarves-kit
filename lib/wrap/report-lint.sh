@@ -78,21 +78,64 @@ sweep_report=0
 first_h2="$(printf '%s\n' "$input" | grep -m1 '^## ' || true)"
 case "$first_h2" in '## Follow-through:'*) follow_report=1 ;; esac
 case "$first_h2" in '## Harvest sweep:'*) sweep_report=1 ;; esac
+# Every report that is not one of the two known other shapes is held to the first wrap report's
+# rules (the line budget, the walked NOTHING, the bullet cap), so a drifted heading (`## wrap:`,
+# `## Wrap <slug>`, an extra heading above it, or none) cannot switch them off.
+wrap_report=1
+[ "$follow_report" = 1 ] || [ "$sweep_report" = 1 ] && wrap_report=0
+
 
 # PR numbers named by `Needs you` items that open with REVIEW, space-separated, filled by the
 # walk below. A full-lane build in a follow-through report must name one of them.
 review_prs=" "
 
-# Walk the report. `in_block` is on between the `Needs you` header and the next bold section
-# header, so only that section is judged; a `What happened` sentence may say anything.
 findings=0
 warns=0
+# The line budget: a first wrap report fits about one screen, so its non-blank lines, tables
+# and fences included, stay at or under REPORT_MAX_LINES (commands/wrap.md states the same 40).
+REPORT_MAX_LINES=40
+report_lines="$(printf '%s\n' "$input" | grep -c '[^[:space:]]')"
+if [ "$wrap_report" = 1 ] && [ "$report_lines" -gt "$REPORT_MAX_LINES" ]; then
+  echo "line 0: the report has ${report_lines} non-blank lines; the budget is ${REPORT_MAX_LINES}. Cut repeated facts and merge rows" >&2
+  findings=$((findings + 1))
+fi
+# One fact per bullet: a bullet or a lettered item outside a code fence is at most
+# BULLET_MAX_CHARS characters, so the line budget cannot be dodged by packing one line. A
+# character cap, not a sentence count: a lettered marker (`a. `) and abbreviations (`e.g. `)
+# would count as sentences, and the Needs-you template `a. <what>. <why>. <command>.` with a
+# real command fits in 400.
+BULLET_MAX_CHARS=400
+if [ "$wrap_report" = 1 ]; then
+  _b_fence=0; _b_lineno=0
+  while IFS= read -r _b_line; do
+    _b_lineno=$((_b_lineno + 1))
+    case "$_b_line" in '```'*) _b_fence=$((1 - _b_fence)); continue ;; esac
+    [ "$_b_fence" = 1 ] && continue
+    case "$_b_line" in '- '*|[a-z].\ *) ;; *) continue ;; esac
+    _b_line="${_b_line%$'\r'}"
+    if [ "${#_b_line}" -gt "$BULLET_MAX_CHARS" ]; then
+      echo "line ${_b_lineno}: one bullet is ${#_b_line} characters; the cap is ${BULLET_MAX_CHARS}, one fact per bullet" >&2
+      findings=$((findings + 1))
+    fi
+  done <<< "$input"
+fi
+# Walk the report. `in_block` is on between the `Needs you` header and the next bold section
+# header, so only that section is judged; a `What happened` sentence may say anything.
 lineno=0
 in_block=0
 while IFS= read -r line; do
   lineno=$((lineno + 1))
   case "$line" in
-    *'**Needs you:**'*) in_block=1; continue ;;
+    *'**Needs you:**'*)
+      # A first wrap report's NOTHING names what the needs-you walk read, so an unwalked
+      # NOTHING cannot pass: `NOTHING (walked: digest 4 replies, miner 2 actions)`.
+      if [ "$wrap_report" = 1 ] && printf '%s' "$line" | grep -q 'NOTHING' \
+         && ! printf '%s' "$line" | grep -qE 'NOTHING \(walked: [^)]*[0-9][^)]*\)'; then
+        echo "line ${lineno}: Needs you says NOTHING without naming the walk; write NOTHING (walked: digest <n> replies, miner <m> actions)" >&2
+        echo "  ${line}" >&2
+        findings=$((findings + 1))
+      fi
+      in_block=1; continue ;;
   esac
   [ "$in_block" = 1 ] || continue
   # Any other bold section header closes the block.
@@ -505,11 +548,11 @@ while IFS= read -r _p_line; do
   case "$_p_line" in '```'*) _p_fence=$((1 - _p_fence)); continue ;; esac
   [ "$_p_fence" = 1 ] && continue
   case "$_p_line" in
-    *'**Needs you:**'*) _p_sect=needs; continue ;;
-    '**What happened**'*) _p_sect=what; continue ;;
-    '**Left alone:**'*) _p_sect=left; continue ;;
-    '**FYI:**'*) _p_sect=fyi; continue ;;
-    '**Built:**'*) _p_sect=built ;;
+    *'**Needs you:**'*) _p_sect="needs"; continue ;;
+    '**What happened**'*) _p_sect="what"; continue ;;
+    '**Left alone:**'*) _p_sect="left"; continue ;;
+    '**FYI:**'*) _p_sect="fyi"; continue ;;
+    '**Built:**'*) _p_sect="built" ;;
     '**'*'**'*) _p_sect=""; continue ;;
   esac
   _p_text=""

@@ -420,11 +420,11 @@ EOF_SESSION_PRS
 
   me="$(gh api user --jq .login 2>/dev/null)"
   merged_raw="$(gh pr list --repo "$url" --state merged --limit 20 \
-    --json number,title,headRefName,mergedAt,mergeCommit,author 2>/dev/null)" # merged-ok: recent merged PRs are deploy-report facts, never a deletion proof
+    --json number,title,headRefName,mergedAt,mergeCommit,author,mergedBy 2>/dev/null)" # merged-ok: recent merged PRs are deploy-report facts, never a deletion proof
   if [ -n "$merged_raw" ] && [ -n "$me" ]; then
     merged="$(printf '%s' "$merged_raw" | jq -c --arg me "$me" \
       '[.[] | select((.author.login // "") | ascii_downcase == ($me | ascii_downcase))]
-       | .[0:5] | map({number,title,headRefName,mergedAt,merge_sha:(.mergeCommit.oid // null)})' 2>/dev/null)" # merged-ok: recent merged PR fields are deploy-report facts, never a deletion proof
+       | .[0:5] | map({number,title,headRefName,mergedAt,merge_sha:(.mergeCommit.oid // null),author:(.author.login // null),merged_by:(.mergedBy.login // null)})' 2>/dev/null)" # merged-ok: recent merged PR fields are deploy-report facts, never a deletion proof
   fi
   [ -n "$merged" ] || merged='[]'
   merged="$(printf '%s' "$merged" | jq -c --arg slug "$slug" \
@@ -557,6 +557,223 @@ _session_config_json() {
       build_lanes:$build_lanes,drain_staged:$drain_staged,follow_mode:$follow_mode,follow_lanes:$follow_lanes}}'
 }
 
+# _session_transcript_json <transcript> -- the landing facts a script can read from a session
+# transcript and its subagent transcripts, so the lead never mines one: the start epoch (first
+# timestamp), every GitHub PR URL, and the main checkout of every repo the session worked in (each
+# cwd, each Edit/Write path, each `git -C` or `cd` target). A path that no longer exists walks up to
+# its nearest existing parent, so a removed worktree still names its repo.
+_session_transcript_json() {
+  local t="$1" start prs acted paths p d main repos_json clean lead_clean skipped bare raw
+  local dir slug n branch ref url
+  local -a tfiles=("$t")
+  for p in "${t%.jsonl}"/subagents/*.jsonl; do [ -f "$p" ] && tfiles+=("$p"); done
+  # Parse line by line, so one truncated line (a live self-wrap, a crashed worker) costs only that
+  # line; the count of lines that are not a JSON object is reported, never dropped in silence.
+  clean="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"; lead_clean="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+  jq -cR 'select(length > 0) | (fromjson? | select(type == "object")) // {"__bad":true}' "$t" > "$lead_clean" 2>/dev/null
+  for p in "${tfiles[@]:1}"; do
+    jq -cR 'select(length > 0) | (fromjson? | select(type == "object")) // {"__bad":true}' "$p" 2>/dev/null
+  done | cat "$lead_clean" - > "$clean"
+  skipped="$(jq -s '[.[] | select(.__bad == true)] | length' "$clean" 2>/dev/null)"
+  case "$skipped" in ''|*[!0-9]*) skipped=0 ;; esac
+  start="$(jq -r 'select(.timestamp != null) | .timestamp' "$lead_clean" 2>/dev/null | head -n 1 \
+    | jq -R 'sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch empty' 2>/dev/null)"
+  case "$start" in ''|*[!0-9]*) start=null ;; esac
+  prs="$(cat "${tfiles[@]}" 2>/dev/null | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
+    | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | head -n 50 | _session_lines_json)"
+  [ -n "$prs" ] || prs='[]'
+  # The PRs this session acted on: a URL in a PR-writing command or its output (gh pr create, merge,
+  # ready, close; wrap land, ship, merge), or `gh pr merge|ready|close [<n>] [--repo <owner/name>]`.
+  # A merge with no URL and no --repo resolves against the origin of the repo it ran in (its last
+  # `cd` target, else the record's cwd), and one with no number against that record's git branch.
+  # Every other URL was only mentioned, and a report never credits the session with it.
+  raw="$(jq -rn '
+      def abs($cwd): gsub("^[\"'"'"']|[\"'"'"']$"; "") | if startswith("/") or startswith("~/") then . elif . == "-" or . == "" or $cwd == "" then "" else $cwd + "/" + . end;
+      [inputs | select(.__bad != true) | . as $r | .message.content[]? | select(type == "object")
+        | . + {_cwd:($r.cwd // ""), _branch:($r.gitBranch // "")}] as $b
+      | [$b[] | select(.type == "tool_use" and .name == "Bash")
+          | select((.input.command // "") | test("gh +pr +(create|merge|ready|close)|wrap +(land|ship|merge)"))] as $acts
+      | ($acts | map(.id)) as $ids
+      | ($acts[] | .input.command),
+        ($b[] | select(.type == "tool_result" and (.tool_use_id as $t | $ids | index($t))) | .content | tostring),
+        ($acts[] | (.input.command // "") as $c | ._cwd as $cwd | ._branch as $br | select($c | test("gh +pr +(merge|ready|close)"))
+          | select($c | test("https://github\\.com/[^ ]+/pull/[0-9]+") | not)
+          | ([$c | scan("(?:--repo|-R)[ =]+([A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+)") | .[0]] | first // "") as $repo
+          | ([$c | scan("gh +pr +(?:merge|ready|close) +([0-9]+)") | .[0]] | first // "") as $n
+          | ([$c | sub("gh +pr +(?:merge|ready|close)[\\s\\S]*$"; "") | scan("\\bcd\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") | .[0]] | reduce .[] as $t ($cwd; . as $acc | $t | abs($acc))) as $dir
+          | if $repo != "" and $n != "" then "https://github.com/\($repo)/pull/\($n)"
+            else "\u0001BARE\u001f\($dir)\u001f\($repo)\u001f\($n)\u001f\($br)" end)
+    ' "$clean" 2>/dev/null)"
+  bare="$(printf '%s\n' "$raw" | grep -a "$(printf '^\001BARE')" | cut -c2-)"
+  unknown="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+  acted="$( { printf '%s\n' "$raw" | grep -av "$(printf '^\001BARE')"
+      # \037 (unit separator), not a tab: IFS would fold a run of tabs and shift empty fields.
+      # A relative `cd` target is already joined onto its record's cwd; a target that does not
+      # land in a git repo with a GitHub origin is UNKNOWN, never credited to another repo.
+      while IFS="$(printf '\037')" read -r _ dir slug n branch; do
+        [ -n "$dir$slug$n$branch" ] || continue
+        if [ -z "$slug" ]; then
+          d="$(printf '%s' "$dir" | sed "s#^~/#$HOME/#")"
+          case "$d" in /*) ;; *) d="" ;; esac
+          while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+          main=""
+          [ -n "$d" ] && [ "$d" != "/" ] && main="$(_session_main_checkout "$d" 2>/dev/null)"
+          [ -n "$main" ] && slug="$(_session_repo_slug "$(git -C "$main" remote get-url origin 2>/dev/null)" 2>/dev/null)"
+        fi
+        if [ -z "$slug" ]; then
+          printf 'gh pr merge %s in %s\n' "${n:-branch ${branch:-?}}" "${dir:-an unknown directory}" >> "$unknown"
+          continue
+        fi
+        if [ -z "$n" ] && [ -n "$branch" ] && [ "$(_gh_state)" = ok ]; then
+          n="$(gh pr list --repo "$slug" --head "$branch" --state all --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null)" # merged-ok: names the PR a branch-only merge acted on, read live after; never a deletion proof
+        fi
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        printf 'https://github.com/%s/pull/%s\n' "$slug" "$n"
+      done <<EOF_SESSION_BARE
+$bare
+EOF_SESSION_BARE
+    } | grep -Eo 'https://github\.com/[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+/pull/[0-9]+' \
+    | sed -E 's#^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)$#\1/\2\#\3#' | awk '!seen[$0]++' | _session_lines_json)"
+  [ -n "$acted" ] || acted='[]'
+  prs="$(jq -cn --argjson a "$acted" --argjson p "$prs" '$a + [$p[] | select(. as $x | $a | index($x) | not)]')"
+  paths="$(jq -r '
+      def abs($cwd): gsub("^[\"'"'"']|[\"'"'"']$"; "") | if startswith("/") or startswith("~/") then . elif . == "-" or . == "" or $cwd == "" then "" else $cwd + "/" + . end;
+      select(.__bad != true) | (.cwd // "") as $cwd |
+      (select($cwd != "") | $cwd),
+      (.message.content[]? | select(type == "object" and .type == "tool_use") | .input
+        | ((.file_path // .notebook_path // empty | abs($cwd)),
+           ((.command // "") | [scan("(git\\s+-C|\\bcd)\\s+(\"[^\"]+\"|'"'"'[^'"'"']+'"'"'|[^\\s;&|)]+)") ] | reduce .[] as $m ({acc:$cwd, out:[]}; . as $st | ($m[1] | abs($st.acc)) as $d | if ($m[0] | startswith("cd")) then {acc:$d, out:($st.out + [$d])} else .out += [$d] end) | .out[])))
+    ' "$clean" 2>/dev/null | tr -d "\"'" | sed "s#^~/#$HOME/#" | grep '^/' | awk '!seen[$0]++')"
+  unresolved="$(_session_lines_json < "$unknown")"; [ -n "$unresolved" ] || unresolved='[]'
+  rm -f "$clean" "$lead_clean" "$unknown"
+  repos_json="$(while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      d="$p"
+      while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
+      [ -d "$d" ] && [ "$d" != "/" ] && [ "$d" != "$HOME" ] || continue
+      main="$(_session_main_checkout "$d" 2>/dev/null)" || continue
+      # Only a checkout the current user owns; another user's repo is never gathered from transcript text.
+      [ -n "$main" ] && [ "$main" != "$HOME" ] && [ -O "$main" ] && printf '%s\n' "$main"
+    done <<EOF_SESSION_TPATHS | awk '!seen[$0]++' | _session_lines_json
+$paths
+EOF_SESSION_TPATHS
+)"
+  [ -n "$repos_json" ] || repos_json='[]'
+  jq -cn --arg path "$t" --argjson start "$start" --argjson prs "$prs" --argjson repos "$repos_json" \
+    --argjson subagents "$(( ${#tfiles[@]} - 1 ))" --argjson acted "$acted" --argjson skipped "$skipped" \
+    --argjson unresolved "$unresolved" \
+    '{path:$path,started_at_epoch:$start,subagent_transcripts:$subagents,skipped_lines:$skipped,prs:$prs,acted_prs:$acted,unresolved_merges:$unresolved,repos:$repos}'
+}
+
+# _session_pr_refs <word>... -- every PR ref as `owner/name#n`, one per line, deduplicated.
+# Accepts `owner/name#n` and `https://github.com/owner/name/pull/n`, comma or space separated.
+# A ref that matches neither shape is an error: it never reaches the GraphQL query text.
+_session_pr_refs() {
+  local word ref owner name n
+  for word in "$@"; do
+    for ref in $(printf '%s' "$word" | tr ',' ' '); do
+      case "$ref" in
+        https://github.com/*/pull/*) ref="${ref#https://github.com/}"; n="${ref##*/pull/}"; n="${n%%[/?#]*}"; ref="${ref%%/pull/*}#$n" ;;
+      esac
+      owner="${ref%%/*}"; name="${ref#*/}"; name="${name%%#*}"; n="${ref##*#}"
+      if ! printf '%s' "$ref" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+#[0-9]+$'; then
+        echo "wrap.sh session --prs: '$ref' is not owner/name#n" >&2; return 64
+      fi
+      printf '%s/%s#%s\n' "$owner" "$name" "$n"
+    done
+  done | awk '!seen[$0]++'
+}
+
+# _session_named_prs_json <refs-lines> -- every named PR read live in ONE batched GraphQL call,
+# so the report never states a PR state cached in a transcript. A ref GitHub cannot resolve
+# stays a row with its error; no ref is dropped.
+_session_named_prs_json() {
+  local refs="$1" ghs query out rows now
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ghs="$(_gh_state)"
+  if [ "$ghs" != "ok" ]; then
+    rows="$(printf '%s\n' "$refs" | jq -R --arg e "gh $ghs" 'select(length > 0) | {ref:., error:$e}' | jq -s .)"
+    jq -cn --arg state "$ghs" --arg now "$now" --argjson rows "$rows" '{gh_state:$state,read_at:$now,error:"gh \($state)",rows:$rows}'
+    return 0
+  fi
+  # One alias per repo (r<i>) and per PR (p<n>); refs are validated, so the text is safe to inline.
+  query="$(printf '%s\n' "$refs" | awk -F'[/#]' 'NF == 3 {
+      key = $1 "/" $2
+      if (!(key in idx)) { idx[key] = n++; order[idx[key]] = key }
+      prs[idx[key]] = prs[idx[key]] sprintf(" p%s: pullRequest(number: %s) { ...F }", $3, $3)
+    }
+    END {
+      printf "query {"
+      for (i = 0; i < n; i++) { split(order[i], on, "/"); printf " r%d: repository(owner: \"%s\", name: \"%s\") {%s }", i, on[1], on[2], prs[i] }
+      printf " } fragment F on PullRequest { number title url state merged mergedAt mergeCommit { oid statusCheckRollup { state } } headRefName baseRefName isDraft author { login } mergedBy { login } }\n" # merged-ok: a live PR merge state read as a report fact, never a deletion proof
+    }')"
+  # gh exits non-zero on a partial GraphQL error but still prints the data, so stdout is read either way.
+  out="$(gh api graphql -f query="$query" 2>/dev/null)"
+  printf '%s' "$out" | jq -e 'type == "object"' >/dev/null 2>&1 || out='{}'
+  rows="$(printf '%s\n' "$refs" | awk -F'[/#]' 'NF == 3 {
+      key = $1 "/" $2
+      if (!(key in idx)) idx[key] = n++
+      printf "%s\tr%d\tp%s\n", $0, idx[key], $3
+    }' | jq -R --argjson doc "$out" '
+      split("\t") as [$ref, $r, $p]
+      | ($doc.data[$r][$p] // null) as $pr
+      | if $pr == null then
+          {ref:$ref, error:(([$doc.errors[]? | select((.path // []) | index($r)) | .message] | first)
+            // (if ($doc.data // null) == null then "graphql read failed" else "not found" end))}
+        else
+          {ref:$ref, number:$pr.number, title:$pr.title, url:$pr.url, state:$pr.state, merged:$pr.merged,
+           merged_at:$pr.mergedAt, merge_sha:($pr.mergeCommit.oid // null), # merged-ok: a live PR merge state read as a report fact, never a deletion proof
+           merge_checks:($pr.mergeCommit.statusCheckRollup.state // null), head_branch:$pr.headRefName,
+           base_branch:$pr.baseRefName, draft:$pr.isDraft, author:($pr.author.login // null), merged_by:($pr.mergedBy.login // null), error:null}
+        end' | jq -s .)"
+  [ -n "$rows" ] || rows='[]'
+  jq -cn --arg now "$now" --argjson rows "$rows" '{gh_state:"ok",read_at:$now,error:null,rows:$rows}'
+}
+
+# _session_summary_text <json> -- the compact view of one wrap-session/1 document: every field
+# commands/wrap.md reads, one fact per line, so the report never re-reads the JSON.
+_session_summary_text() {
+  printf '%s' "$1" | jq -r '
+    def v: if . == null then "-" else tostring end;
+    def sha: if . == null then "-" else .[0:12] end;
+    "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
+    "config " + (.config | to_entries | map("\(.key)=\(.value | v)") | join(" ")),
+    (.transcript // null | select(. != null) |
+      "transcript started_at_epoch=\(.started_at_epoch | v) subagent_transcripts=\(.subagent_transcripts) skipped_lines=\(.skipped_lines) repos=\(.repos | join(",") | if . == "" then "-" else . end) prs=\(.prs | length) unresolved_merges=\(.unresolved_merges | length) acted_prs=\(.acted_prs | join(",") | if . == "" then "-" else . end)"),
+    "writer_since=\(.since | v)",
+    "activity_log configured=\(.activity_log.configured) target=\(.activity_log.resolved | v) writable=\(.activity_log.writable) error=\(.activity_log.error | v)",
+    (.named_prs // null | select(. != null) |
+      "named_prs read_at=\(.read_at) gh=\(.gh_state) error=\(.error | v)",
+      (.rows[] | if .error then "  pr \(.ref) ERROR \(.error)"
+        else "  pr \(.ref)\(if .session then " session=\(.session)" else "" end) state=\(.state) merged=\(.merged) merged_at=\(.merged_at | v) merge=\(.merge_sha | sha) merge_checks=\(.merge_checks | v) head=\(.head_branch | v) draft=\(.draft) author=\(.author | v) merged_by=\(.merged_by | v) \"\(.title)\"" end)), # merged-ok: a live PR merge state printed as a report fact, never a deletion proof
+    (.repos[] |
+      if .is_repo != true then "repo \(.path) NOT A REPO: \(.error | v)" else
+        "repo \(.path) slug=\(.github_slug | v) default=\(.default_branch | v) branch=\(.checkout.branch | v) ahead=\(.checkout.ahead | v) behind=\(.checkout.behind | v) dirty=\(.checkout.dirty_files | length) index_lock=\(.checkout.index_lock.present) fetch=\"\(.fetch_error | v)\"",
+        (.writers // null | select(. != null) |
+          "  writers foreign_activity=\(.foreign_activity) mark=\(.writer_mark.write | v) mark_error=\(.writer_mark.error | v)",
+          (.worktrees[] | select(.foreign_activity) | "    foreign \(.path) branch=\(.branch | v) index_lock=\(.index_lock.present) reflog_newer=\(.reflog.newer_than_since | v)")),
+        (.checkout.dirty_files[] | "  dirty \(.)"),
+        (.checkout.worktrees[] | "  worktree \(.path) branch=\(.branch // "detached")"),
+        (if .board.present then
+          "  board file=\(.board.file) wrapper=\(.board.wrapper | v) open_rows=\(.board.rows | length)",
+          (.board.rows[] | "    row \(.id) \(.state) \(.title[0:90])")
+        else "  board none" end),
+        "  handoffs exit=\(.handoffs.exit_code) error=\(.handoffs.error | v)",
+        (.handoffs.lines[] | "    \(.)"),
+        "  prs gh=\(.pull_requests.gh_state) error=\(.pull_requests.error | v) dispatch_workflows=\((.pull_requests.dispatch_workflows // []) | join(",") | if . == "" then "-" else . end)",
+        (.pull_requests.open_own[]? | "    open #\(.number) gate=\"\(.gate)\" draft=\(.isDraft // false) checks=\(.checks.total // 0)/pending \(.checks.pending // 0)/failed \(.checks.failed // 0) head=\(.headRefName | v) \"\(.title // "")\"",
+          ((.checks.latest // [])[] | select(((.conclusion // "") | ascii_upcase) as $c | $c != "SUCCESS" and $c != "SKIPPED" and $c != "NEUTRAL") | "      check \(.name) \(.status // "-") \(.conclusion // "pending")")),
+        (.pull_requests as $p | $p.merged_recent[]? | . as $m
+          | ([$p.deploys[]? | select(.pr == $m.number)][0] // {}) as $d
+          | "    merged #\(.number) at=\(.mergedAt | v) merge=\(.merge_sha | sha) deploy=\($d.state // "-") author=\(.author | v) merged_by=\(.merged_by | v) head=\(.headRefName | v) \"\(.title // "")\""), # merged-ok: a live PR merge state printed as a report fact, never a deletion proof
+        (.sweep | if .format == "json" then
+            (.document.repos[]? |
+              "  sweep " + ((.rows // []) | group_by(.verdict) | map("\(.[0].verdict)=\(length)") | join(" ") | if . == "" then "rows=0" else . end) + (if .error then " error=\"\(.error)\"" else "" end),
+              ((.rows // [])[] | select(.verdict != "keep") | "    \(.verdict) \(.kind) \(.branch // .path | v) \(.reason)"))
+          else "  sweep text-fallback (read-only, no fetch): see --json" end)
+      end)' 2>/dev/null
+}
+
 # _session_repo_json <repo> -- one repo object. Every child read degrades into a field,
 # never into extra stdout, so the final document stays machine-readable.
 _session_repo_json() {
@@ -605,17 +822,28 @@ _session_repo_json() {
 cmd_session() {
   local json=0 follow="" arg count=0 start end duration tmp repos config activity
   local writers=0 writers_text=0 since_json=null start_epoch writers_out check_mark="" write_mark=""
+  local summary=0 mark_dir="" refs="" named='null' repo_out wjson key out transcript="" tjson='null' since_given=0
   local wusage="usage: wrap.sh session --writers [--since <epoch>] [--check-mark <state>] [--mark <state>] [--self <worktree>]... [--text] <repo>"
-  local -a repos_args=() selfs=()
+  local gusage="usage: wrap.sh session --json|--summary [--transcript <jsonl>] [--prs owner/name#n,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes|all] <repo> [<repo>...]"
+  local -a repos_args=() selfs=() pr_words=()
   while [ $# -gt 0 ]; do
     arg="$1"
     case "$arg" in
       --json) json=1 ;;
+      --summary) summary=1 ;;
       --writers) writers=1 ;;
       --text) writers_text=1 ;;
+      --prs) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        pr_words+=("$2"); shift 2; continue ;;
+      --mark-dir) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        # An empty value (an unset $scratch) would skip step 0's check without a word.
+        [ -n "$2" ] || { echo "wrap.sh session --mark-dir: empty path; step 0's writer check needs a scratch directory" >&2; return 64; }
+        mark_dir="$2"; shift 2; continue ;;
+      --transcript) [ $# -ge 2 ] || { echo "$gusage" >&2; return 64; }
+        transcript="$2"; shift 2; continue ;;
       --since) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
         case "$2" in ''|*[!0-9]*) echo "wrap.sh session --since: epoch must be a whole number" >&2; return 64 ;; esac
-        since_json="$2"; shift 2; continue ;;
+        since_json="$2"; since_given=1; shift 2; continue ;;
       --self) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
         selfs+=("$2"); shift 2; continue ;;
       --mark) [ $# -ge 2 ] || { echo "$wusage" >&2; return 64; }
@@ -635,6 +863,9 @@ cmd_session() {
 
   if [ "$writers" = 1 ]; then
     [ "$count" -eq 1 ] || { echo "$wusage" >&2; return 64; }
+    if [ "${#pr_words[@]}" -gt 0 ] || [ -n "$mark_dir" ] || [ "$summary" = 1 ] || [ -n "$transcript" ]; then
+      echo "wrap.sh session --writers: --prs, --mark-dir, --transcript and --summary belong to the gather" >&2; return 64
+    fi
     if [ "$since_json" = "null" ]; then
       case "${WRAP_SESSION_START:-}" in ''|*[!0-9]*) ;; *) since_json="$WRAP_SESSION_START" ;; esac
     fi
@@ -654,28 +885,112 @@ cmd_session() {
     return 0
   fi
 
-  [ "$json" = 1 ] && [ "$count" -ge 1 ] || { echo "usage: wrap.sh session --json [--follow-mode lanes|all] <repo> [<repo>...]" >&2; return 64; }
+  # On the gather, `--text` (the writers text switch) asks for the summary view.
+  [ "$writers_text" = 1 ] && summary=1
+  if [ "$json" = 1 ] && [ "$summary" = 1 ]; then
+    echo "wrap.sh session: --json and --summary are two views of one gather; pick one" >&2; return 64
+  fi
+  # --transcript adds the session's own repos, PR URLs and start epoch, read by the script.
+  if [ -n "$transcript" ]; then
+    [ -f "$transcript" ] || { echo "wrap.sh session --transcript: '$transcript' is not a file" >&2; return 64; }
+    # Repos named by transcript text get read-only git with no repo-configured program: env config
+    # outranks every repo config file, so a planted core.fsmonitor or hooksPath never runs.
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
+    tjson="$(_session_transcript_json "$transcript")"
+    [ -n "$tjson" ] || tjson='null'
+    # A repo named on the command line is not gathered twice: compare symlink-free paths.
+    key=""
+    for arg in ${repos_args[@]+"${repos_args[@]}"}; do key="$key"$'\n'"$(_session_abs_path "$arg")"; done
+    while IFS= read -r arg; do
+      [ -n "$arg" ] || continue
+      case "$key"$'\n' in *$'\n'"$arg"$'\n'*) ;; *) repos_args+=("$arg"); key="$key"$'\n'"$arg" ;; esac
+    done <<EOF_SESSION_TREPOS
+$(printf '%s' "$tjson" | jq -r '.repos[]?' 2>/dev/null)
+EOF_SESSION_TREPOS
+    pr_words+=("$(printf '%s' "$tjson" | jq -r '.prs | join(",")' 2>/dev/null)")
+    if [ "$since_given" = 0 ]; then
+      arg="$(printf '%s' "$tjson" | jq -r '.started_at_epoch // empty' 2>/dev/null)"
+      case "$arg" in ''|*[!0-9]*) ;; *) since_json="$arg" ;; esac
+    fi
+    count="${#repos_args[@]}"
+  fi
+  { [ "$json" = 1 ] || [ "$summary" = 1 ]; } && [ "$count" -ge 1 ] || { echo "$gusage" >&2; return 64; }
+  if [ -n "$write_mark" ] || [ -n "$check_mark" ]; then
+    echo "wrap.sh session: --mark and --check-mark belong to --writers; the gather takes --mark-dir" >&2; return 64
+  fi
+  if [ "${#pr_words[@]}" -gt 0 ]; then
+    refs="$(_session_pr_refs "${pr_words[@]}")" || return 64
+  fi
+  if [ -n "$mark_dir" ]; then
+    # Mark files are scratch state: never $HOME itself and never inside a git work tree, where
+    # they would show as dirty files and step 3 could commit them. Judge the nearest existing
+    # ancestor, before anything is created.
+    key="$mark_dir"
+    while [ -n "$key" ] && [ "$key" != "/" ] && [ ! -d "$key" ]; do key="$(dirname "$key")"; done
+    if [ "$(_session_abs_path "$mark_dir")" = "$(_session_abs_path "$HOME")" ] \
+       || [ "$(git -C "$key" rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; then
+      echo "wrap.sh session --mark-dir: '$mark_dir' is \$HOME or inside a git work tree; use a scratch directory" >&2; return 64
+    fi
+    mkdir -p "$mark_dir" 2>/dev/null && [ -d "$mark_dir" ] && [ -w "$mark_dir" ] \
+      || { echo "wrap.sh session --mark-dir: '$mark_dir' is not a writable directory" >&2; return 64; }
+    mark_dir="$(cd "$mark_dir" && pwd -P)"
+    if [ "$since_json" = "null" ]; then
+      case "${WRAP_SESSION_START:-}" in ''|*[!0-9]*) ;; *) since_json="$WRAP_SESSION_START" ;; esac
+    fi
+  fi
 
   start_epoch="$(date +%s)"; start=$(( start_epoch * 1000 ))
   tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   _session_open_states >/dev/null || { rm -f "$tmp"; return 1; }
-  for arg in "${repos_args[@]}"; do _session_repo_json "$arg" >> "$tmp" || { rm -f "$tmp"; return 1; }; done
+  for arg in "${repos_args[@]}"; do
+    # With --mark-dir, step 0's writer check and mark ride the same call, taken before the
+    # repo is read: one mark file per repo, keyed by its slash-free path.
+    wjson=""
+    if [ -n "$mark_dir" ]; then
+      key="$(_session_abs_path "$arg" | sed 's#^/##; s#/#-#g')"
+      if [ "${#selfs[@]}" -eq 0 ]; then
+        wjson="$(_session_writers_json "$arg" "$since_json" "" "$mark_dir/writers-$key.json")"
+      else
+        wjson="$(_session_writers_json "$arg" "$since_json" "" "$mark_dir/writers-$key.json" "${selfs[@]}")"
+      fi
+    fi
+    repo_out="$(_session_repo_json "$arg")" || { rm -f "$tmp"; return 1; }
+    if [ -n "$wjson" ]; then
+      printf '%s' "$repo_out" | jq -c --argjson w "$wjson" '. + {writers:$w}' >> "$tmp"
+    else
+      printf '%s\n' "$repo_out" >> "$tmp"
+    fi
+  done
   repos="$(jq -s . "$tmp" 2>/dev/null)"; [ -n "$repos" ] || repos='[]'
   rm -f "$tmp"
+  [ -n "$refs" ] && named="$(_session_named_prs_json "$refs")"
+  [ -n "$named" ] || named='null'
+  if [ "$named" != null ] && [ "$tjson" != null ]; then
+    named="$(printf '%s' "$named" | jq -c --argjson t "$tjson" '.rows |= map(.ref as $r
+      | . + {session:(if ($t.acted_prs | index($r)) then "acted" elif ($t.prs | index($r)) then "mentioned" else "named" end)})')"
+  fi
   config="$(_session_config_json "$follow")"
   activity="$(_session_activity_json)"
   end=$(( $(date +%s) * 1000 )); duration=$(( end - start ))
 
-  jq -cn --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson started_epoch "$start_epoch" \
-    --argjson duration_ms "$duration" \
+  out="$(jq -cn --arg started_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson started_epoch "$start_epoch" \
+    --argjson duration_ms "$duration" --argjson named "$named" --argjson transcript "$tjson" --argjson since "$since_json" \
     --argjson repos "$repos" --argjson config "$config" --argjson activity "$activity" \
     '{schema:"wrap-session/1",generated_at:$started_at,generated_at_epoch:$started_epoch,duration_ms:$duration_ms,
-      config:$config.wrap,activity_log:$activity,repos:$repos,
+      config:$config.wrap,activity_log:$activity,transcript:$transcript,since:$since,named_prs:$named,repos:$repos,
       summary:{repos:($repos|length),
         invalid_repos:([$repos[] | select(.is_repo != true)] | length),
         open_own_prs:([$repos[].pull_requests.open_own[]?] | length),
         pending_prs:([$repos[].pull_requests.open_own[]? | select((.checks.pending // 0) > 0)] | length),
+        named_prs:(($named.rows // []) | length),
+        foreign_activity_repos:([$repos[] | select(.writers.foreign_activity == true)] | length),
         sweep_would_remove:([$repos[].sweep.document.summary.would_remove? // 0] | add // 0),
-        sweep_rows:([$repos[].sweep.document.repos[]?.rows[]?] | length)}}'
+        sweep_rows:([$repos[].sweep.document.repos[]?.rows[]?] | length)}}')"
+  if [ "$summary" = 1 ]; then
+    _session_summary_text "$out"
+  else
+    printf '%s\n' "$out"
+  fi
   return 0
 }
