@@ -398,6 +398,16 @@ out="$(GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" --prs acme/o
 jqok "an explicit --since wins and a named repo is not gathered twice" "$out" '.since == 1700000000 and (.repos | length) == 1 and ([.named_prs.rows[].ref] | index("acme/ops#7")) != null'
 sum="$(GQL_STUB_JSON="$gql_doc" gather --summary --transcript "$tfile" 2>/dev/null)"
 chk_has "the summary names the transcript facts" "$sum" "transcript started_at_epoch=$want_epoch subagent_transcripts=1 repos=$clone_p prs=2"
+# A repo named only by transcript text runs no repo-configured program. The control run (the
+# same repo named on the command line, no --transcript) proves the planted hook does fire.
+printf '#!/bin/sh\ntouch "%s/fsmonitor-ran"\nexit 1\n' "$TMPD" > "$TMPD/fsmon.sh"; chmod +x "$TMPD/fsmon.sh"
+git -C "$clone" config core.fsmonitor "$TMPD/fsmon.sh"
+gather --json "$clone" >/dev/null 2>&1
+chk "control: a planted core.fsmonitor fires on a plain gather" "$([ -e "$TMPD/fsmonitor-ran" ]; echo $?)"
+rm -f "$TMPD/fsmonitor-ran"
+GQL_STUB_JSON="$gql_doc" gather --json --transcript "$tfile" >/dev/null 2>&1
+chk "a planted core.fsmonitor never fires for a transcript-named repo" "$([ ! -e "$TMPD/fsmonitor-ran" ]; echo $?)"
+git -C "$clone" config --unset core.fsmonitor
 out="$(gather --json --transcript "$TMPD/no-such.jsonl" "$clone" 2>&1)"; rc=$?
 chk "a missing transcript file is refused" "$([ "$rc" -eq 64 ]; echo $?)"
 

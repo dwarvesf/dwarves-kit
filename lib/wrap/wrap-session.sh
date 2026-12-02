@@ -584,7 +584,8 @@ _session_transcript_json() {
       while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
       [ -d "$d" ] && [ "$d" != "/" ] && [ "$d" != "$HOME" ] || continue
       main="$(_session_main_checkout "$d" 2>/dev/null)" || continue
-      [ -n "$main" ] && [ "$main" != "$HOME" ] && printf '%s\n' "$main"
+      # Only a checkout the current user owns; another user's repo is never gathered from transcript text.
+      [ -n "$main" ] && [ "$main" != "$HOME" ] && [ -O "$main" ] && printf '%s\n' "$main"
     done <<EOF_SESSION_TPATHS | awk '!seen[$0]++' | _session_lines_json
 $paths
 EOF_SESSION_TPATHS
@@ -821,6 +822,10 @@ cmd_session() {
   # --transcript adds the session's own repos, PR URLs and start epoch, read by the script.
   if [ -n "$transcript" ]; then
     [ -f "$transcript" ] || { echo "wrap.sh session --transcript: '$transcript' is not a file" >&2; return 64; }
+    # Repos named by transcript text get read-only git with no repo-configured program: env config
+    # outranks every repo config file, so a planted core.fsmonitor or hooksPath never runs.
+    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
     tjson="$(_session_transcript_json "$transcript")"
     [ -n "$tjson" ] || tjson='null'
     # A repo named on the command line is not gathered twice: compare symlink-free paths.
