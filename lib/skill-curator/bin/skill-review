@@ -11,8 +11,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "${1:-list}" in
   list)    promote_list ;;
-  promote) promote_one "${2:-}" "${3:-}" ;;
+  promote) promote_one "${2:-}" "${3:-}" "${4:-}" ;;
   reject)  promote_reject "${2:-}" ;;
   auto)    promote_auto ;;
-  *) echo "usage: skill-review {list|promote <slug> [--force]|reject <slug>|auto}" >&2; exit 2 ;;
+  *) echo "usage: skill-review {list|promote <slug> <digest> [--force]|reject <slug>|auto}" >&2; exit 2 ;;
 esac

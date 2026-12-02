@@ -19,7 +19,7 @@ _is_reserved() { case "$1" in _rejected|_replaced|_archive) return 0;; *) return
 
 # A slug names exactly one draft dir: not empty, not reserved, no path separator, not . or ..
 _valid_slug() {
-  case "$1" in ""|.|..|*/*) return 1;; esac
+  case "$1" in ""|.*|*/*) return 1;; esac
   _is_reserved "$1" && return 1
   return 0
 }
@@ -29,25 +29,55 @@ _desc_of() {  # read `description:` from a SKILL.md frontmatter, else ""
   sed -n 's/^description:[[:space:]]*//p' "$f" | head -1
 }
 
+_sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi | cut -c1-64; }
+_draft_digest() {
+  [ -d "$1" ] || return 1
+  ( cd "$1" || exit 1; local p h
+    LC_ALL=C find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r p; do
+      case "$p" in ./*) ;; *) exit 1;; esac
+      if [ -L "$p" ]; then h="$(readlink "$p")"; case "$h" in /*|*..*) exit 1;; esac; printf 'L\t%s\t%s\n' "$p" "$h"
+      elif [ -f "$p" ]; then h="$(_sha < "$p")" && [ "${#h}" -eq 64 ] || exit 1; [ -x "$p" ] && h="x$h"; printf 'F\t%s\t%s\n' "$p" "$h"
+      elif [ -d "$p" ]; then printf 'D\t%s\n' "$p"; else exit 1; fi
+    done ) | _sha | cut -c1-12
+}
+_put_back() {
+  local priv="$1" src="$2" hold="$3" slug="$4" base alt n=1
+  if [ ! -e "$src" ] && [ ! -L "$src" ]; then mv "$priv" "$src" 2>/dev/null || true
+  else base="$SKILL_CURATOR_PROPOSALS_DIR/${slug}-prior-$(date +%Y%m%d-%H%M%S)"; alt="$base"
+    while [ -e "$alt" ] || [ -L "$alt" ]; do alt="${base}-$((n++))"; done; mv "$priv" "$alt" 2>/dev/null || true; fi
+  rmdir "$hold" 2>/dev/null || true
+}
+
 promote_list() {
   [ -d "$SKILL_CURATOR_PROPOSALS_DIR" ] || { echo "(no staged drafts)"; return 0; }
   local found=0 d slug
   for d in "$SKILL_CURATOR_PROPOSALS_DIR"/*/; do
-    [ -d "$d" ] || continue
+    d="${d%/}"; [ ! -L "$d" ] && [ -d "$d" ] || continue
     slug="$(basename "$d")"; _is_reserved "$slug" && continue
     [ -f "$d/SKILL.md" ] || continue
     found=1
-    printf '%s\t%s\n' "$slug" "$(_desc_of "$d/SKILL.md")"
+    printf '%s\t%s\t%s\n' "$slug" "$(_draft_digest "$d" || echo unreadable)" "$(_desc_of "$d/SKILL.md")"
   done
   [ "$found" = 1 ] || echo "(no staged drafts)"
 }
 
 promote_one() {
-  local slug="${1:-}" force=0; [ "${2:-}" = "--force" ] && force=1
+  local slug="${1:-}" want="${2:-}" force=0 rc=0; [ "${3:-}" = "--force" ] && force=1
   [ -n "$slug" ] || { echo "promote: need a slug" >&2; return 2; }
   _valid_slug "$slug" || { echo "promote: invalid slug '$slug'" >&2; return 2; }
-  local src="$SKILL_CURATOR_PROPOSALS_DIR/$slug" dest="$SKILL_CURATOR_SKILLS_DIR/$slug"
-  [ -d "$src" ] && [ -f "$src/SKILL.md" ] || { echo "promote: no draft '$slug'" >&2; return 2; }
+  case "$want" in ""|--force|*[!0-9a-f]*) echo "promote: REFUSED '$slug', digest required" >&2; return 4 ;; esac
+  local staged="$SKILL_CURATOR_PROPOSALS_DIR/$slug" dest="$SKILL_CURATOR_SKILLS_DIR/$slug" hold="" src=""
+  [ ! -L "$staged" ] && [ -d "$staged" ] && [ -f "$staged/SKILL.md" ] || { echo "promote: no draft '$slug'" >&2; return 2; }
+  hold="$(mktemp -d "$SKILL_CURATOR_PROPOSALS_DIR/.promote.XXXXXX" 2>/dev/null)" || { echo "promote: move failed" >&2; return 5; }
+  src="$hold/$slug"; mv "$staged" "$src" 2>/dev/null || { rmdir "$hold" 2>/dev/null || true; echo "promote: move failed" >&2; return 5; }
+  _promote_checked "$slug" "$want" "$force" "$src" "$dest" || rc=$?
+  if [ "$rc" -ne 0 ] && [ -d "$src" ]; then _put_back "$src" "$staged" "$hold" "$slug"; else rmdir "$hold" 2>/dev/null || true; fi
+  return "$rc"
+}
+_promote_checked() {
+  local slug="$1" want="$2" force="$3" src="$4" dest="$5" got=""
+  got="$(_draft_digest "$src")" || got=""
+  if [ "${#want}" -ne 12 ] || [ "$got" != "$want" ]; then echo "promote: REFUSED '$slug', digest mismatch" >&2; return 4; fi
 
   if contains_secret "$(cat "$src/SKILL.md" 2>/dev/null)"; then
     echo "promote: REFUSED '$slug' , SKILL.md contains a secret-shaped string; scrub it first" >&2
@@ -92,14 +122,14 @@ promote_reject() {
 # SKILL.md-body edit. 02's reviewer does not emit this yet; the predicate is the safe gate for when
 # it does.
 auto_promote_eligible() {
-  local slug="${1:-}" f="$SKILL_CURATOR_PROPOSALS_DIR/${1:-}/SKILL.md"
+  local slug="${1:-}" f="${2:-$SKILL_CURATOR_PROPOSALS_DIR/${1:-}}/SKILL.md"
   [ -f "$f" ] || return 1
   local kind umb path
   kind="$(sed -n 's/^cc-si-kind:[[:space:]]*//p' "$f" | head -1)"
   umb="$(sed -n 's/^cc-si-umbrella:[[:space:]]*//p' "$f" | head -1)"
   path="$(sed -n 's/^cc-si-path:[[:space:]]*//p' "$f" | head -1)"
   [ "$kind" = "references-add" ] || return 1
-  [ -n "$umb" ] && [ -d "$SKILL_CURATOR_SKILLS_DIR/$umb" ] || return 1     # umbrella must already exist
+  _valid_slug "$umb" && [ -d "$SKILL_CURATOR_SKILLS_DIR/$umb" ] || return 1     # umbrella must already exist
   case "$path" in references/*.md) : ;; *) return 1;; esac        # references-only, no traversal
   case "$path" in *..*) return 1;; esac
   contains_secret "$(cat "$f" 2>/dev/null)" && return 1
@@ -108,16 +138,21 @@ auto_promote_eligible() {
 
 promote_auto() {
   [ "$(cfg auto_promote false)" = "true" ] || { echo "auto-promote: disabled (auto_promote=false)"; return 0; }
-  local d slug umb path n=0
-  for d in "$SKILL_CURATOR_PROPOSALS_DIR"/*/; do
-    [ -d "$d" ] || continue; slug="$(basename "$d")"; _is_reserved "$slug" && continue
-    auto_promote_eligible "$slug" || continue
+  local staged d slug umb path hold="" dig="" n=0
+  for staged in "$SKILL_CURATOR_PROPOSALS_DIR"/*/; do
+    staged="${staged%/}"; [ ! -L "$staged" ] && [ -d "$staged" ] && [ -f "$staged/SKILL.md" ] || continue
+    slug="$(basename "$staged")"; _is_reserved "$slug" && continue
+    hold="$(mktemp -d "$SKILL_CURATOR_PROPOSALS_DIR/.promote.XXXXXX" 2>/dev/null)" || continue
+    d="$hold/$slug"; mv "$staged" "$d" 2>/dev/null || { rmdir "$hold" 2>/dev/null || true; continue; }
+    if ! auto_promote_eligible "$slug" "$d" || ! dig="$(_draft_digest "$d")"; then _put_back "$d" "$staged" "$hold" "$slug"; continue; fi
     umb="$(sed -n 's/^cc-si-umbrella:[[:space:]]*//p' "$d/SKILL.md" | head -1)"
     path="$(sed -n 's/^cc-si-path:[[:space:]]*//p' "$d/SKILL.md" | head -1)"
-    mkdir -p "$SKILL_CURATOR_SKILLS_DIR/$umb/$(dirname "$path")" 2>/dev/null || continue
-    cp "$d/SKILL.md" "$SKILL_CURATOR_SKILLS_DIR/$umb/$path" 2>/dev/null && {
-      promote_reject "$slug" >/dev/null    # clear the draft once absorbed
-      echo "auto-promote: $slug -> skills/$umb/$path"; si_log "auto-promote: $slug -> $umb/$path"; n=$((n+1)); }
+    mkdir -p "$SKILL_CURATOR_SKILLS_DIR/$umb/$(dirname "$path")" 2>/dev/null || { _put_back "$d" "$staged" "$hold" "$slug"; continue; }
+    if cp "$d/SKILL.md" "$SKILL_CURATOR_SKILLS_DIR/$umb/$path" 2>/dev/null; then
+      mkdir -p "$SKILL_CURATOR_PROPOSALS_DIR/_rejected" 2>/dev/null || true
+      mv "$d" "$SKILL_CURATOR_PROPOSALS_DIR/_rejected/${slug}-$(date +%Y%m%d-%H%M%S)-$$" 2>/dev/null || true; rmdir "$hold" 2>/dev/null || true
+      echo "auto-promote: $slug -> skills/$umb/$path"; si_log "auto-promote: $slug ($dig) -> $umb/$path"; n=$((n+1))
+    else _put_back "$d" "$staged" "$hold" "$slug"; fi
   done
   echo "auto-promote: $n promoted"
 }

@@ -12,6 +12,7 @@ no(){ echo "  FAIL: $*" >&2; fail=$((fail+1)); }
 export SKILL_CURATOR_STATE_DIR="$TMP/state" SKILL_CURATOR_PROPOSALS_DIR="$TMP/proposals" SKILL_CURATOR_SKILLS_DIR="$TMP/skills"
 
 mkdraft(){ mkdir -p "$SKILL_CURATOR_PROPOSALS_DIR/$1"; printf '%s\n' "$2" > "$SKILL_CURATOR_PROPOSALS_DIR/$1/SKILL.md"; }
+dig_of(){ "$CLI" list | awk -F'\t' -v s="$1" '$1==s{print $2; exit}'; }
 GOOD='---
 name: deploy-via-wrangler
 description: deploy a worker
@@ -29,23 +30,23 @@ lst="$("$CLI" list)"   # capture first: `producer | grep -q` would SIGPIPE the p
 if grep -q '^deploy-via-wrangler' <<<"$lst" && grep -q '^other-skill' <<<"$lst"; then ok "list shows both"; else no "list wrong: $lst"; fi
 
 echo "[2] promote moves proposals/<slug> -> skills/<slug>, proposal gone"
-"$CLI" promote deploy-via-wrangler >/dev/null
+"$CLI" promote deploy-via-wrangler "$(dig_of deploy-via-wrangler)" >/dev/null
 if [[ -f "$SKILL_CURATOR_SKILLS_DIR/deploy-via-wrangler/SKILL.md" && ! -d "$SKILL_CURATOR_PROPOSALS_DIR/deploy-via-wrangler" ]]; then ok "promoted + proposal removed"; else no "promote did not move"; fi
 
 echo "[3] promote refuses to overwrite a live skill without --force"
 mkdraft deploy-via-wrangler "$GOOD"     # stage again; skills/ already has it
-"$CLI" promote deploy-via-wrangler >/dev/null 2>&1; rc=$?
+"$CLI" promote deploy-via-wrangler "$(dig_of deploy-via-wrangler)" >/dev/null 2>&1; rc=$?
 if [[ $rc -eq 4 && -d "$SKILL_CURATOR_PROPOSALS_DIR/deploy-via-wrangler" ]]; then ok "refused overwrite (rc=4), draft still staged"; else no "did not refuse overwrite (rc=$rc)"; fi
 
 echo "[4] promote --force replaces but backs up the old (never rm)"
 printf 'LIVE-MARKER\n' >> "$SKILL_CURATOR_SKILLS_DIR/deploy-via-wrangler/SKILL.md"
-"$CLI" promote deploy-via-wrangler --force >/dev/null 2>&1
+"$CLI" promote deploy-via-wrangler "$(dig_of deploy-via-wrangler)" --force >/dev/null 2>&1
 if [[ -f "$SKILL_CURATOR_SKILLS_DIR/deploy-via-wrangler/SKILL.md" ]] && ! grep -q LIVE-MARKER "$SKILL_CURATOR_SKILLS_DIR/deploy-via-wrangler/SKILL.md" && [[ -n "$(find "$SKILL_CURATOR_PROPOSALS_DIR/_replaced" -name SKILL.md 2>/dev/null)" ]] && grep -rq LIVE-MARKER "$SKILL_CURATOR_PROPOSALS_DIR/_replaced" 2>/dev/null; then
   ok "force replaced; old skill backed up to _replaced/"; else no "force/backup wrong"; fi
 
 echo "[5] promote refuses a draft that still contains a secret"
 mkdraft secret-draft "$SECRET"
-"$CLI" promote secret-draft >/dev/null 2>&1; rc=$?
+"$CLI" promote secret-draft "$(dig_of secret-draft)" >/dev/null 2>&1; rc=$?
 if [[ $rc -eq 3 && ! -d "$SKILL_CURATOR_SKILLS_DIR/secret-draft" && -d "$SKILL_CURATOR_PROPOSALS_DIR/secret-draft" ]]; then ok "secret draft refused (rc=3), not promoted"; else no "secret promote not refused (rc=$rc)"; fi
 
 echo "[6] reject moves to _rejected/ (recoverable, not deleted)"
@@ -76,7 +77,7 @@ mkdir -p "$SKILL_CURATOR_PROPOSALS_DIR" "$SKILL_CURATOR_SKILLS_DIR/forced"
 printf 'LIVE-KEEP\n' > "$SKILL_CURATOR_SKILLS_DIR/forced/SKILL.md"
 : > "$SKILL_CURATOR_PROPOSALS_DIR/_replaced"      # a file where the backup dir must go: mkdir/mv fail
 mkdraft forced "$GOOD"
-"$CLI" promote forced --force >/dev/null 2>&1; rc=$?
+"$CLI" promote forced "$(dig_of forced)" --force >/dev/null 2>&1; rc=$?
 if [[ $rc -ne 0 && ! -e "$SKILL_CURATOR_SKILLS_DIR/forced/forced" ]] \
    && grep -q LIVE-KEEP "$SKILL_CURATOR_SKILLS_DIR/forced/SKILL.md" && [[ -f "$SKILL_CURATOR_PROPOSALS_DIR/forced/SKILL.md" ]]; then
   ok "failed backup aborted (rc=$rc), live skill intact, draft still staged"; else no "failed backup did not abort cleanly (rc=$rc)"; fi
