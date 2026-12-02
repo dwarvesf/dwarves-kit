@@ -41,9 +41,10 @@ KIT_MOD_BASE="integrations/claude-code"
 KIT_MODS="board-pane secrets-veil memory-lens loop-detective context-inspector"
 KIT_MOD_PARTS=".claude-plugin hooks src types LICENSE VENDORED.md"
 
-# Implementation playbooks referenced by agents/, commands/, hooks/, or lib/.
+# Implementation playbooks referenced by agents/, commands/, hooks/, or lib/,
+# plus sibling playbooks they point to (threat-modeling.md -> red-team-engagement.md).
 # Out-of-place installs copy only these files instead of unreferenced playbooks.
-KIT_IMPL_PLAYBOOKS="cloudflare.md coding-hygiene.md exploratory-testing.md financial-data-handling.md frontend-design-engineering.md security.md test-case-design.md testing-strategy.md threat-modeling.md"
+KIT_IMPL_PLAYBOOKS="cloudflare.md coding-hygiene.md exploratory-testing.md financial-data-handling.md frontend-design-engineering.md red-team-engagement.md security.md test-case-design.md testing-strategy.md threat-modeling.md"
 
 # kit_drop_mod_dirs <path>... -- remove each path from env.CLAUDE_CODE_PLUGIN_DIRS in settings.json
 # (every other entry stays) and drop the key when it ends empty.
@@ -164,12 +165,11 @@ if [ "${1:-}" = "--uninstall" ]; then
     fi
   done
 
-  # Detect an in-place install (checkout IS $CLAUDE_DIR/dwarves-kit, directly or via symlink).
+  # Detect an in-place install (checkout IS $CLAUDE_DIR/dwarves-kit, directly, via symlink,
+  # or through a case-variant path on case-insensitive filesystems). Compare by inode (-ef).
   # Uninstall only removes what install created outside the checkout; checkout files stay intact.
-  UNINSTALL_KIT_REAL="$(cd "$KIT_DIR" && pwd -P)"
-  UNINSTALL_DEST_REAL="$(cd "$CLAUDE_DIR/dwarves-kit" 2>/dev/null && pwd -P || true)"
   UNINSTALL_IN_PLACE=0
-  if [ -n "$UNINSTALL_DEST_REAL" ] && [ "$UNINSTALL_KIT_REAL" = "$UNINSTALL_DEST_REAL" ]; then
+  if [ -e "$CLAUDE_DIR/dwarves-kit" ] && [ "$KIT_DIR" -ef "$CLAUDE_DIR/dwarves-kit" ]; then
     UNINSTALL_IN_PLACE=1
   fi
 

@@ -159,6 +159,40 @@ else
   bad "symlinked in-place uninstall removes outside command and agent"
 fi
 
+# Case-variant in-place path on case-insensitive filesystems (e.g. macOS APFS)
+mkdir -p "$SB/case-probe"
+if [ -d "$SB/CASE-PROBE" ] && [ "$SB/case-probe" -ef "$SB/CASE-PROBE" ]; then
+  S1D="$SB/case1d-case-variant"
+  mkdir -p "$S1D/claude"
+  make_checkout_fixture "$S1D/claude/dwarves-kit"
+  cp "$S1D/claude/dwarves-kit/kit.toml" "$S1D/kit.toml.orig"
+
+  run_in_sandbox "$S1D" "$S1D/claude/dwarves-kit" --no-mods >/dev/null 2>&1 || true
+  if run_in_sandbox "$S1D" "$S1D/CLAUDE/dwarves-kit" --uninstall >/dev/null 2>&1; then
+    ok "case-variant in-place --uninstall exits 0"
+  else
+    bad "case-variant in-place --uninstall exits 0"
+  fi
+
+  if [ -f "$S1D/claude/dwarves-kit/hooks/safety-gate.sh" ] \
+    && [ -f "$S1D/claude/dwarves-kit/hooks/helper.py" ] \
+    && [ -f "$S1D/claude/dwarves-kit/hooks/rules.json" ] \
+    && [ -f "$S1D/claude/dwarves-kit/kit.toml" ] \
+    && cmp -s "$S1D/kit.toml.orig" "$S1D/claude/dwarves-kit/kit.toml"; then
+    ok "case-variant in-place uninstall keeps checkout hooks and kit.toml intact"
+  else
+    bad "case-variant in-place uninstall keeps checkout hooks and kit.toml intact"
+  fi
+
+  if [ ! -e "$S1D/claude/commands/demo.md" ] && [ ! -e "$S1D/claude/agents/demo.md" ]; then
+    ok "case-variant in-place uninstall removes outside command and agent"
+  else
+    bad "case-variant in-place uninstall removes outside command and agent"
+  fi
+else
+  printf '  SKIP  case-variant in-place uninstall (case-sensitive filesystem)\n'
+fi
+
 # Positive control: out-of-place uninstall still deletes the installed copies
 S1C="$SB/case1c-oop"
 make_checkout_fixture "$S1C/checkout"
@@ -305,6 +339,25 @@ echo "== 5. Out-of-place installs copy only referenced impl-playbooks =="
 EXPECTED_PB="$(grep -rohE 'docs/impl-playbook/[A-Za-z0-9._-]+\.md' \
   "$KIT_DIR/agents" "$KIT_DIR/commands" "$KIT_DIR/hooks" "$KIT_DIR/lib" 2>/dev/null \
   | sed 's|docs/impl-playbook/||' | sort -u)"
+# Follow playbook-to-playbook links transitively: any kept playbook that names
+# a sibling playbook requires that sibling to ship too (bounded fixpoint).
+_pb_pass=0
+while [ "$_pb_pass" -lt 10 ]; do
+  _pb_pass=$((_pb_pass + 1))
+  _pb_next="$(
+    {
+      printf '%s\n' "$EXPECTED_PB"
+      while IFS= read -r _pbf; do
+        [ -n "$_pbf" ] && [ -f "$KIT_DIR/docs/impl-playbook/$_pbf" ] || continue
+        grep -ohE '[A-Za-z0-9._-]+\.md' "$KIT_DIR/docs/impl-playbook/$_pbf" 2>/dev/null || true
+      done <<<"$EXPECTED_PB"
+    } | while IFS= read -r _pbn; do
+      [ -n "$_pbn" ] && [ -f "$KIT_DIR/docs/impl-playbook/$_pbn" ] && printf '%s\n' "$_pbn"
+    done | sort -u
+  )"
+  [ "$_pb_next" = "$EXPECTED_PB" ] && break
+  EXPECTED_PB="$_pb_next"
+done
 INSTALLED_PB="$(find "$S3/claude/dwarves-kit/docs/impl-playbook" -maxdepth 1 -type f -exec basename {} \; 2>/dev/null | sort)"
 if [ "$INSTALLED_PB" = "$EXPECTED_PB" ]; then
   ok "out-of-place install copies exactly the referenced impl-playbooks"
