@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # wrap-session.sh -- the session verb: one read-only gather for commands/wrap.md.
 # Sourced by lib/wrap/wrap.sh. stdout is exactly one JSON document; diagnostics stay on stderr.
 
@@ -608,13 +609,13 @@ _session_transcript_json() {
   unknown="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
   acted="$( { printf '%s\n' "$raw" | grep -av "$(printf '^\001BARE')"
       # \037 (unit separator), not a tab: IFS would fold a run of tabs and shift empty fields.
-      # A relative `cd` target is already joined onto its record's cwd; a target that does not
+      # A relative cd target is already joined onto the record cwd; a target that does not
       # land in a git repo with a GitHub origin is UNKNOWN, never credited to another repo.
       while IFS="$(printf '\037')" read -r _ dir slug n branch; do
         [ -n "$dir$slug$n$branch" ] || continue
         if [ -z "$slug" ]; then
           d="$(printf '%s' "$dir" | sed "s#^~/#$HOME/#")"
-          case "$d" in /*) ;; *) d="" ;; esac
+          case "$d" in (/*) ;; (*) d="" ;; esac
           while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
           main=""
           [ -n "$d" ] && [ "$d" != "/" ] && main="$(_session_main_checkout "$d" 2>/dev/null)"
@@ -627,7 +628,7 @@ _session_transcript_json() {
         if [ -z "$n" ] && [ -n "$branch" ] && [ "$(_gh_state)" = ok ]; then
           n="$(gh pr list --repo "$slug" --head "$branch" --state all --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null)" # merged-ok: names the PR a branch-only merge acted on, read live after; never a deletion proof
         fi
-        case "$n" in ''|*[!0-9]*) continue ;; esac
+        case "$n" in (''|*[!0-9]*) continue ;; esac
         printf 'https://github.com/%s/pull/%s\n' "$slug" "$n"
       done <<EOF_SESSION_BARE
 $bare
@@ -652,7 +653,7 @@ EOF_SESSION_BARE
       while [ -n "$d" ] && [ "$d" != "/" ] && [ ! -d "$d" ]; do d="$(dirname "$d")"; done
       [ -d "$d" ] && [ "$d" != "/" ] && [ "$d" != "$HOME" ] || continue
       main="$(_session_main_checkout "$d" 2>/dev/null)" || continue
-      # Only a checkout the current user owns; another user's repo is never gathered from transcript text.
+      # Only a checkout owned by the current user; a repo owned by another user is never gathered from transcript text.
       [ -n "$main" ] && [ "$main" != "$HOME" ] && [ -O "$main" ] && printf '%s\n' "$main"
     done <<EOF_SESSION_TPATHS | awk '!seen[$0]++' | _session_lines_json
 $paths
@@ -733,7 +734,8 @@ _session_named_prs_json() {
 # _session_summary_text <json> -- the compact view of one wrap-session/1 document: every field
 # commands/wrap.md reads, one fact per line, so the report never re-reads the JSON.
 _session_summary_text() {
-  printf '%s' "$1" | jq -r '
+  local prog
+  IFS= read -r -d '' prog <<'EOF_SESSION_SUMMARY_JQ' || true
     def v: if . == null then "-" else tostring end;
     def sha: if . == null then "-" else .[0:12] end;
     "wrap-session/1 generated_at=\(.generated_at) epoch=\(.generated_at_epoch) repos=\(.summary.repos) open_own_prs=\(.summary.open_own_prs) pending_prs=\(.summary.pending_prs) named_prs=\(.summary.named_prs) foreign_activity_repos=\(.summary.foreign_activity_repos)",
@@ -771,7 +773,9 @@ _session_summary_text() {
               "  sweep " + ((.rows // []) | group_by(.verdict) | map("\(.[0].verdict)=\(length)") | join(" ") | if . == "" then "rows=0" else . end) + (if .error then " error=\"\(.error)\"" else "" end),
               ((.rows // [])[] | select(.verdict != "keep") | "    \(.verdict) \(.kind) \(.branch // .path | v) \(.reason)"))
           else "  sweep text-fallback (read-only, no fetch): see --json" end)
-      end)' 2>/dev/null
+      end)
+EOF_SESSION_SUMMARY_JQ
+  printf '%s' "$1" | jq -r "$prog" 2>/dev/null
 }
 
 # _session_repo_json <repo> -- one repo object. Every child read degrades into a field,
