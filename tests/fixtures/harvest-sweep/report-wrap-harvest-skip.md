@@ -1,6 +1,6 @@
 ## Wrap: landing with the sweep owning distill
 
-✅ **Needs you:** NOTHING
+✅ **Needs you:** NOTHING (walked: digest 2 replies, miner 0 actions)
 
 **Built:** SKIPPED: distill runs in the harvest sweep
 

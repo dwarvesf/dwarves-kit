@@ -2,8 +2,8 @@
 # test-spec-reserve.sh -- SPEC-128: atomic wavefront SPEC-number reservation.
 #
 # Proves the CONCURRENCY case SPEC-064 did not: a parallel wave that each calls `next` before
-# any branch/spec exists all get the SAME number. `reserve` claims a number under a portable
-# mkdir-mutex + a reservations ledger folded into the scan, so N concurrent claims yield N
+# any branch/spec exists all get the SAME number. `reserve` claims a number under a kernel
+# flock (lib/goal/goal-lock.sh) + a reservations ledger folded into the scan, so N concurrent claims yield N
 # DISTINCT numbers. Includes the required negative control (the OLD `next` path DOES collide),
 # the SPEC-064 contract regression, reconciliation (realized + expired), repo-scope, lock
 # crash-safety, and the orchestrate.sh reserve-inject wiring.
@@ -14,11 +14,22 @@ set -uo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SN="$KIT_DIR/lib/spec/spec-next.sh"
+LOCK_LIB="$KIT_DIR/lib/goal/goal-lock.sh"
+PERL_BIN="$(command -v perl || true)"
 # Hermetic host state: the operator config and the XDG dirs point at a scratch dir, so a runner's real
 # ~/.config and ~/.local/state (written by suites running beside this one) never reach the run.
 PIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/kit-spec-reserve-pin.XXXXXX")" || exit 1
 export KIT_CONFIG_OPERATOR="$PIN_DIR/operator" XDG_CONFIG_HOME="$PIN_DIR/config" XDG_STATE_HOME="$PIN_DIR/state" XDG_CACHE_HOME="$PIN_DIR/cache"
-trap 'rm -rf "$PIN_DIR"' EXIT
+BG_PIDS=()
+_cleanup_pin() {
+  local p
+  for p in "${BG_PIDS[@]+"${BG_PIDS[@]}"}"; do
+    kill -9 "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  done
+  rm -rf "$PIN_DIR"
+}
+trap _cleanup_pin EXIT
 # Hermetic by default: no test here needs the real open-PR gh scan, and leaving it on made
 # T21/T22 reach real `gh` (slow, and a false pass/fail on a machine without `gh` auth).
 export SPEC_NEXT_NO_PR_SCAN=1
@@ -31,6 +42,31 @@ expect() { if { trap '' PIPE; printf '%s' "$3" 2>/dev/null || :; } | grep -q "$2
 # grep -c prints "0" AND exits 1 on no match, so `grep -c || echo 0` double-prints. This
 # returns a single clean integer whether or not the file exists / the pattern matches.
 count() { local c; c="$(grep -c "$1" "$2" 2>/dev/null)"; printf '%s' "${c:-0}"; }
+lock_state() {
+  local lf="$1"
+  [ -d "$lf" ] && { echo "held-dir"; return 0; }
+  [ -e "$lf" ] || { echo "free"; return 0; }
+  if (
+    # shellcheck source=lib/goal/goal-lock.sh
+    source "$LOCK_LIB"
+    GOAL_LOCK_TIMEOUT=0 goal_lock "$lf" 2>/dev/null
+  ); then echo "free"; else echo "held"; fi
+}
+hold_flock() {
+  local lf="$1" ready="$2"
+  mkdir -p "$(dirname "$lf")"
+  "$PERL_BIN" -MFcntl=:flock -e '
+    open(my $f, ">>", $ARGV[0]) or exit 2;
+    flock($f, LOCK_EX|LOCK_NB) or exit 3;
+    open(my $r, ">", $ARGV[1]) or exit 4;
+    close($r);
+    sleep 30;
+  ' "$lf" "$ready" &
+  HOLD_PID=$!
+  BG_PIDS+=("$HOLD_PID")
+  local i=0
+  while [ ! -e "$ready" ] && [ "$i" -lt 80 ]; do sleep 0.05; i=$((i + 1)); done
+}
 
 # A temp git repo whose only spec is SPEC-005 => next free is 006. `cd` into it so spec-next's
 # `git rev-parse --show-toplevel` resolves here; SPEC_RESERVE_FILE isolates the ledger.
@@ -58,7 +94,7 @@ expect "T1 line is repo-scoped + carries num" "num=006 repo=$(key "$R")$" "$(cat
 echo "=== T2: 20 parallel reserve -> 20 distinct (atomic claim, CORE) ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"; ACC="$R/acc"; : > "$ACC"
-( cd "$R"
+( cd "$R" || exit 1
   for _ in $(seq 1 20); do ( SPEC_RESERVE_FILE="$RES" bash "$SN" reserve >> "$ACC" 2>/dev/null ) & done
   wait )
 T2_TOTAL="$(grep -c . "$ACC" | tr -d ' ')"
@@ -81,7 +117,7 @@ eq "T3 next advances past the reservation (007)" "$NEXT" "007"
 echo "=== T4: NEGATIVE CONTROL -- 20 parallel next (old path) DOES collide ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"; ACC="$R/acc"; : > "$ACC"    # empty ledger: `next` has no reservation
-( cd "$R"
+( cd "$R" || exit 1
   for _ in $(seq 1 20); do ( SPEC_RESERVE_FILE="$RES" bash "$SN" next >> "$ACC" 2>/dev/null ) & done
   wait )
 NC_TOTAL="$(grep -c . "$ACC" | tr -d ' ')"
@@ -111,7 +147,7 @@ eq "T5 no ledger file created by next/check (contract untouched)" "$([ -f "$RES"
 echo "=== T6: reconcile -- a REALIZED reservation (now a branch) stops counting ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"
-N6="$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve)"   # 006 reserved
+(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve >/dev/null)   # 006 reserved
 # Realize it: create a branch carrying SPEC-006 (the worker made its branch).
 git -C "$R" branch "feat/SPEC-006-done" >/dev/null 2>&1
 # Next reserve must prune the now-redundant 006 line and still not double-count it.
@@ -144,15 +180,14 @@ N8B="$(cd "$RB" && SPEC_RESERVE_FILE="$RES" bash "$SN" next)"          # repo B 
 eq "T8 repo B's next ignores repo A's reservations (006)" "$N8B" "006"
 
 # ============================================================
-echo "=== T9: stale LOCK dir older than TTL is reclaimed ==="
+echo "=== T9: leftover unheld lock file does not block reserve ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"
-mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"          # simulate a dead holder's leftover lock
-# Backdate the lock dir well past the TTL so the reclaim path fires.
+mkdir -p "$(dirname "$RES")"; : > "$RES.lock"             # leftover lock file with no live holder
 touch -t 200001010000 "$RES.lock" 2>/dev/null || true
 N9="$(cd "$R" && SPEC_RESERVE_TTL=1 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null)"
-eq "T9 reserve reclaims a stale lock and still claims (006)" "$N9" "006"
-eq "T9 lock released after reserve" "$([ -d "$RES.lock" ] && echo held || echo free)" "free"
+eq "T9 reserve acquires an unheld leftover lock file and claims (006)" "$N9" "006"
+eq "T9 lock released after reserve" "$(lock_state "$RES.lock")" "free"
 
 # ============================================================
 echo "=== T10: orchestrate _wave_reserve_spec wiring (mock spec-next) ==="
@@ -222,64 +257,64 @@ echo "=== T14: a normal reserve FREES the lock (no held lock, no owner leak) ===
 R="$(mk_repo)"; RES="$R/res.log"
 N14="$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve)"
 eq "T14 normal reserve returns a number" "$N14" "006"
-eq "T14 lock dir freed after a normal reserve" "$([ -d "$RES.lock" ] && echo held || echo free)" "free"
-eq "T14 no owner file left behind" "$([ -e "$RES.lock/owner" ] && echo leak || echo clean)" "clean"
+eq "T14 lock released after a normal reserve" "$(lock_state "$RES.lock")" "free"
+eq "T14 no mkdir lock dir or owner file left behind" "$([ -d "$RES.lock" ] || [ -e "$RES.lock/owner" ] && echo leak || echo clean)" "clean"
 
 # ============================================================
-echo "=== T15: a FRESH (non-stale) foreign lock is RESPECTED, not stolen ==="
+echo "=== T15: a held foreign kernel flock is RESPECTED, not stolen ==="
 # ============================================================
-# This is the direct guard for the mutex fail-open the macOS CI masked: if lock-mtime reads
-# garbage (Linux `stat -f %m` = --file-system format), a FRESH lock looks older-than-TTL and
-# gets reclaimed -> the number is stolen. With correct mtime the fresh lock is respected, so a
-# bounded reserve times out (empty, nonzero) and the foreign lock is still held.
 R="$(mk_repo)"; RES="$R/res.log"
-mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"; printf 'foreign.owner.token' > "$RES.lock/owner"   # current mtime, foreign owner
-OUT15="$(cd "$R" && SPEC_RESERVE_MAX_TRIES=3 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null; echo "rc=$?")"
-if { trap '' PIPE; printf '%s' "$OUT15" 2>/dev/null || :; } | grep -qE '^[0-9]{3}$'; then bad "T15 reserve STOLE a fresh foreign lock (fail-open: $OUT15)"; else ok "T15 reserve did not steal a fresh foreign lock"; fi
+hold_flock "$RES.lock" "$R/t15.ready"
+OUT15="$(cd "$R" && GOAL_LOCK_TIMEOUT=1 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null; echo "rc=$?")"
+if { trap '' PIPE; printf '%s' "$OUT15" 2>/dev/null || :; } | grep -qE '^[0-9]{3}$'; then bad "T15 reserve STOLE a held foreign flock (fail-open: $OUT15)"; else ok "T15 reserve did not steal a held foreign flock"; fi
 expect "T15 bounded reserve fails loudly rather than fail-open" "rc=1" "$OUT15"
-eq "T15 the fresh foreign lock is still held" "$([ -d "$RES.lock" ] && echo held || echo free)" "held"
-eq "T15 the foreign owner token is untouched" "$(cat "$RES.lock/owner" 2>/dev/null)" "foreign.owner.token"
+eq "T15 the foreign flock is still held" "$(lock_state "$RES.lock")" "held"
+eq "T15 no ledger written while foreign flock held" "$([ -f "$RES" ] && echo wrote || echo none)" "none"
+kill -9 "$HOLD_PID" 2>/dev/null || true; wait "$HOLD_PID" 2>/dev/null || true
 
 # ============================================================
-echo "=== T16: a lock held by a DEAD pid is reclaimed at once (no 24h TTL wait) ==="
+echo "=== T16: a holder killed with SIGKILL releases the kernel lock at once ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"
-sleep 0.1 & DEADPID=$!; wait "$DEADPID" 2>/dev/null   # a pid that is now certainly gone
-mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"
-printf '%s.1.%s' "$DEADPID" "$(date -u +%s)" > "$RES.lock/owner"   # fresh mtime, dead owner
+hold_flock "$RES.lock" "$R/t16.ready"
+kill -9 "$HOLD_PID" 2>/dev/null || true; wait "$HOLD_PID" 2>/dev/null || true
 T16_START="$(date -u +%s)"
 N16="$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null)"
 T16_ELAPSED=$(( $(date -u +%s) - T16_START ))
-eq "T16 reserve reclaims a dead holder's lock and claims (006)" "$N16" "006"
-if [ "$T16_ELAPSED" -lt 3 ]; then ok "T16 reclaim was immediate (${T16_ELAPSED}s < 3s)"; else bad "T16 reclaim spun (${T16_ELAPSED}s >= 3s)"; fi
+eq "T16 reserve acquires after holder SIGKILL and claims (006)" "$N16" "006"
+if [ "$N16" = "006" ] && [ "$T16_ELAPSED" -lt 3 ]; then ok "T16 recovery was immediate (${T16_ELAPSED}s < 3s)"; else bad "T16 recovery spun or failed (${T16_ELAPSED}s)"; fi
 eq "T16 the ledger gained exactly one RESERVE line" "$(count '| RESERVE |' "$RES")" "1"
-eq "T16 lock released after reserve" "$([ -d "$RES.lock" ] && echo held || echo free)" "free"
+eq "T16 lock released after reserve" "$(lock_state "$RES.lock")" "free"
 
 # ============================================================
-echo "=== T17: a lock held by a LIVE pid is NOT stolen ==="
+echo "=== T17: a live goal_lock holder is NOT stolen ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"
-sleep 30 & LIVEPID=$!
-mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"
-STAMP17="$LIVEPID.1.$(date -u +%s)"
-printf '%s' "$STAMP17" > "$RES.lock/owner"
-OUT17="$(cd "$R" && SPEC_RESERVE_MAX_TRIES=5 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>&1; echo "rc=$?")"
-expect "T17 reserve fails loudly rather than stealing a live holder's lock" "could not acquire lock" "$OUT17"
+(
+  # shellcheck source=lib/goal/goal-lock.sh
+  source "$LOCK_LIB"
+  goal_lock "$RES.lock" || exit 2
+  : > "$R/t17.ready"
+  sleep 30
+) &
+LIVEPID=$!; BG_PIDS+=("$LIVEPID")
+_i17=0; while [ ! -e "$R/t17.ready" ] && [ "$_i17" -lt 80 ]; do sleep 0.05; _i17=$((_i17 + 1)); done
+OUT17="$(cd "$R" && GOAL_LOCK_TIMEOUT=1 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>&1; echo "rc=$?")"
+expect "T17 reserve fails loudly rather than stealing a live holder's lock" "could not lock" "$OUT17"
 expect "T17 reserve exits nonzero" "rc=1" "$OUT17"
-eq "T17 the live holder's lock is still held" "$([ -d "$RES.lock" ] && echo held || echo free)" "held"
-eq "T17 the live owner stamp is untouched" "$(cat "$RES.lock/owner" 2>/dev/null)" "$STAMP17"
+eq "T17 the live holder's lock is still held" "$(lock_state "$RES.lock")" "held"
 eq "T17 no ledger written while the lock was held" "$([ -f "$RES" ] && echo wrote || echo none)" "none"
-kill "$LIVEPID" 2>/dev/null || true; wait "$LIVEPID" 2>/dev/null || true
+kill -9 "$LIVEPID" 2>/dev/null || true; wait "$LIVEPID" 2>/dev/null || true
 
 # ============================================================
-echo "=== T18: an UNREADABLE owner + fresh mtime still falls back to the TTL wait ==="
+echo "=== T18: a non-empty directory at the lock path is refused safely (never deleted) ==="
 # ============================================================
 R="$(mk_repo)"; RES="$R/res.log"
-mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"; : > "$RES.lock/owner"   # empty owner, current mtime
-OUT18="$(cd "$R" && SPEC_RESERVE_MAX_TRIES=5 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>&1; echo "rc=$?")"
-expect "T18 an unparseable owner keeps the TTL path (waits, then fails)" "could not acquire lock" "$OUT18"
+mkdir -p "$(dirname "$RES")"; mkdir "$RES.lock"; : > "$RES.lock/keep"
+OUT18="$(cd "$R" && GOAL_LOCK_TIMEOUT=1 SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>&1; echo "rc=$?")"
+expect "T18 directory at lock path is refused with cannot open" "cannot open" "$OUT18"
 expect "T18 reserve exits nonzero" "rc=1" "$OUT18"
-eq "T18 the lock is still held" "$([ -d "$RES.lock" ] && echo held || echo free)" "held"
+eq "T18 the directory at lock path is untouched" "$([ -d "$RES.lock" ] && [ -e "$RES.lock/keep" ] && echo held || echo gone)" "held"
 
 # ============================================================
 echo "=== T19: reserve takes NO arguments (--help must not mint a number) ==="
@@ -393,8 +428,7 @@ eq "T25 first reserve on an empty repo prints 001 and exits 0" "$N25A" "$(printf
 N25B="$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" reserve 2>/dev/null; echo "rc=$?")"
 eq "T25 second reserve sees the first claim and prints 002" "$N25B" "$(printf '002\nrc=0')"
 eq "T25 next on the empty repo reads the ledger (003)" "$(cd "$R" && SPEC_RESERVE_FILE="$RES" bash "$SN" next 2>/dev/null)" "003"
-LOCKED=0; [ -d "$RES.lock" ] && LOCKED=1
-eq "T25 the lock is released after the empty-repo reserve" "$LOCKED" "0"
+eq "T25 the lock is released after the empty-repo reserve" "$(lock_state "$RES.lock")" "free"
 
 echo ""
 echo "=== Results ==="
