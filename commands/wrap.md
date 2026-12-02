@@ -156,7 +156,7 @@ A full-lane worker reserves the spec number, writes and commits the spec with gr
 4. Inside this background follow-through, `gh pr checks <n> --watch` may wait for checks; it never holds the first report. Merge only through the PR gate as `bin/wrap merge --apply --pr <n> <repo>` (a stopped repo adds `--no-pull`): it merges only an own PR. A SKIP or TREE MISMATCH leaves it OPEN.
 5. Tidy through the own-scope dry run, then apply; a stopped repo adds `--no-pull`.
 
-Print the second report only when follow-through ran, in the same grammar under `### Step 10: follow-through:`. It has no `**Seam:**` line. Its `Needs you` lists only new review items or blockers. Record `bash lib/gate/gate-ledger.sh record <rid> wrap-follow ran` and close `bash lib/gate/gate-ledger.sh outcome <rid> wrap-follow end`.
+Print the second report only when follow-through ran, in the same grammar under `## Follow-through: <session slug>`. It has no `**Seam:**` line. Its `Needs you` lists only new review items or blockers. Record `bash lib/gate/gate-ledger.sh record <rid> wrap-follow ran` and close `bash lib/gate/gate-ledger.sh outcome <rid> wrap-follow end`.
 
 ## What this command does NOT do
 

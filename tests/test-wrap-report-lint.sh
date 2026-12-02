@@ -38,12 +38,23 @@ for _h in '1s/^## Wrap:/## wrap:/' '1s/^## Wrap: t/## Wrap t/' '1s/^/## Summary\
 done
 out="$(_report '✅ **Needs you:** NOTHING' | sed '1s/^## Wrap:/## wrap:/' | bash "$LINT" 2>&1)"; rc=$?
 chk "a lower-case heading still owes the walked NOTHING" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
-# One fact per bullet: a bullet holds at most 3 sentences.
+# One fact per bullet: a bullet or lettered item is at most 400 characters.
 out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' "$(for i in $(seq 1 60); do printf 'Fact %s. ' "$i"; done)" | bash "$LINT" 2>&1)"; rc=$?
 chk "one bullet packing 60 sentences fails" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
-chk_has "the bullet finding names the cap" "$out" "one bullet holds 60 sentences; the cap is 3"
+chk_has "the bullet finding names the cap" "$out" "characters; the cap is 400, one fact per bullet"
 out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' 'One fact. Its proof quotes output. The PR is #7.' | bash "$LINT" 2>&1)"; rc=$?
 chk "a bullet of 3 sentences passes" "$rc"
+# The Needs-you template with a long real command, and abbreviations, stay under the cap.
+tmpl='a. RUN gh auth refresh. The token expired and only you hold the 2FA device, e.g. on your phone. Run gh auth refresh -h github.com -s repo,workflow,read:org, then bin/wrap session --summary --transcript ~/.claude/projects/-Users-x-workspace-org-repo/0123abcd-4567-89ef-0123-456789abcdef.jsonl --mark-dir /tmp/wrap-scratch.'
+out="$(_report "🔴 **Needs you:**
+$tmpl" | bash "$LINT" 2>&1)"; rc=$?
+chk "the Needs-you template with a ${#tmpl}-character real command passes the lint" "$rc"
+out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' 'Pruned stale refs, e.g. feat/x, feat/y, etc. in two repos. All green. Proof: 4 removed, 0 kept.' | bash "$LINT" 2>&1)"; rc=$?
+chk "a bullet with abbreviations and four short sentences passes" "$rc"
+out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' "$(printf 'x%.0s' $(seq 1 401))" | bash "$LINT" 2>&1)"; rc=$?
+chk "a 403-character bullet fails the cap" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
+out="$(_report '✅ **Needs you:** NOTHING (walked: digest 3 replies, miner 1 action)' "$(printf 'x%.0s' $(seq 1 398))" | bash "$LINT" 2>&1)"; rc=$?
+chk "a 400-character bullet passes the cap" "$rc"
 
 # The needs-you walk: a first wrap report's NOTHING names what was walked.
 out="$(_report '✅ **Needs you:** NOTHING' | bash "$LINT" 2>&1)"; rc=$?

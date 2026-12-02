@@ -99,9 +99,12 @@ if [ "$wrap_report" = 1 ] && [ "$report_lines" -gt "$REPORT_MAX_LINES" ]; then
   echo "line 0: the report has ${report_lines} non-blank lines; the budget is ${REPORT_MAX_LINES}. Cut repeated facts and merge rows" >&2
   findings=$((findings + 1))
 fi
-# One fact per bullet: a bullet or a lettered item outside a code fence holds at most
-# BULLET_MAX_SENTENCES sentences, so the line budget cannot be dodged by packing one line.
-BULLET_MAX_SENTENCES=3
+# One fact per bullet: a bullet or a lettered item outside a code fence is at most
+# BULLET_MAX_CHARS characters, so the line budget cannot be dodged by packing one line. A
+# character cap, not a sentence count: a lettered marker (`a. `) and abbreviations (`e.g. `)
+# would count as sentences, and the Needs-you template `a. <what>. <why>. <command>.` with a
+# real command fits in 400.
+BULLET_MAX_CHARS=400
 if [ "$wrap_report" = 1 ]; then
   _b_fence=0; _b_lineno=0
   while IFS= read -r _b_line; do
@@ -109,9 +112,9 @@ if [ "$wrap_report" = 1 ]; then
     case "$_b_line" in '```'*) _b_fence=$((1 - _b_fence)); continue ;; esac
     [ "$_b_fence" = 1 ] && continue
     case "$_b_line" in '- '*|[a-z].\ *) ;; *) continue ;; esac
-    _b_n="$(printf '%s\n' "$_b_line" | grep -oE '[.!?]([[:space:]]|$)' | wc -l | tr -d ' ')"
-    if [ "$_b_n" -gt "$BULLET_MAX_SENTENCES" ]; then
-      echo "line ${_b_lineno}: one bullet holds ${_b_n} sentences; the cap is ${BULLET_MAX_SENTENCES}, one fact per bullet" >&2
+    _b_line="${_b_line%$'\r'}"
+    if [ "${#_b_line}" -gt "$BULLET_MAX_CHARS" ]; then
+      echo "line ${_b_lineno}: one bullet is ${#_b_line} characters; the cap is ${BULLET_MAX_CHARS}, one fact per bullet" >&2
       findings=$((findings + 1))
     fi
   done <<< "$input"

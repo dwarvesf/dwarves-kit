@@ -243,6 +243,33 @@ test-wrap-ci: all 214 passed
 Verdict: PASS
 ```
 
+### Review round 4 fixes (after `9328d65f`)
+
+- HIGH, `lib/wrap/report-lint.sh`: the per-bullet sentence count is gone. It counted the `a. ` marker and abbreviations, so the Needs-you template `a. <what>. <why>. <command>.` failed every report with an owner item. A bullet or lettered item outside a code fence is now capped at 400 characters. The template with a real 321-character command fits.
+- LOW, `commands/wrap.md`: the second report's heading is now `## Follow-through: <session slug>`, the shape the lint exempts. The old text named `### Step 10: follow-through:`. Only the heading text changed; the report rules did not.
+
+```text
+Command: bash tests/test-wrap-report-lint.sh  (in a git archive copy of 9328d65f with the new suite)
+Exit: 1
+Output:
+  FAIL the bullet finding names the cap
+  FAIL the Needs-you template with a 321-character real command passes the lint
+  FAIL a bullet with abbreviations and four short sentences passes
+  FAIL a 403-character bullet fails the cap
+test-wrap-report-lint: 180 passed, 4 FAILED of 184
+Verdict: RED, as expected
+```
+
+```text
+Command: bash tests/test-wrap-report-lint.sh; bash tests/test-harvest-sweep.sh; bash tests/test-meta-spec-depth.sh
+Exit: 0
+Output:
+test-wrap-report-lint: all 184 passed
+All harvest sweep tests passed.
+All meta tests passed.
+Verdict: PASS
+```
+
 ## Not proven locally
 
 - The full suite (`bash tests/run-all.sh`) did not run locally: the host was loaded. CI's `--changed` run passed.
