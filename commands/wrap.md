@@ -12,26 +12,26 @@ Run after `/kit:ship`, at session end, or when the operator asks to land work. N
 
 The distill half is the candidate scan, both seams, steps 7a-7c, and the drain. It is on unless the operator root config sets `wrap.distill = false`; `harvest` hands it to the harvest sweep only when `<state>/sweep/installed` exists and `harvest.enable` is true. With distill off, skip those distill steps by name and report `SKIPPED: distill off`. The retro is landing, not distill, and still runs when its ledger condition is met. Harvest mode reports `SKIPPED: distill runs in the harvest sweep`; in phase 1 the sweep reports candidates and builds none. Read `harvest_sweep.py --status` for the newest report. When the knob resolves as true but the marker is absent, the FYI row says `not installed on this host`. An explicit one-shot distill means the sweep will also see this session.
 
-**Wrapping another session.** Never scan the wrapper's empty context. Resolve it with `bin/session recall --name`, list worker transcripts with `bin/session recall --subagents`, confirm the target with `bin/session recall --tail <id>` and check its hint against `git` or `gh`, collect the target and pickup transcript paths, dispatch one read-only Sonnet miner, and use only its candidate list and landing facts. The lead never reads a transcript into its own context.
+**Wrapping another session.** Never scan the wrapper's empty context. Use the transcript path the operator or the dispatch gives; when you have only a name, resolve it with `bin/session recall --name`; when you have only an id prefix, confirm it with `bin/session recall --tail <id>`. Then make ONE digest call: `bin/session recall --replies <transcript>`, every turn's prompt and final reply. In the SAME turn as the start gather, dispatch one read-only Sonnet miner in the foreground (`run_in_background: false`, so its answer is the tool result; never poll, sleep, or list agents for it) over the transcript and its worker transcripts (list them with `bin/session recall --subagents` inside the miner's brief, not as a lead call). The miner returns only: the distill candidates (the candidate scan below, each with its evidence), the landing facts (PRs this session opened or merged, board rows and items it changed, work it handed to another agent), and the owner actions still open at the end. Use only its lists and the digest. The lead never reads a transcript into its own context.
 
 ## Start gather
 
-Bracket timing: `bash lib/gate/gate-ledger.sh outcome <rid> wrap start`. Resolve each main checkout once from a worktree with `git -C <cwd> rev-parse --path-format=absolute --git-common-dir` minus `/.git`. Before the gather reads a repo, pass one `--self` for every worktree the target session owns: its EnterWorktree, every `agent-*` subagent worktree, and every `wrap start` worktree. Record the writer mark then, under a slash-free repo key:
+Bracket timing: `bash lib/gate/gate-ledger.sh outcome <rid> wrap start`. Resolve each main checkout once from a worktree with `git -C <cwd> rev-parse --path-format=absolute --git-common-dir` minus `/.git`. Pass one `--self` for every worktree the target session owns: its EnterWorktree, every `agent-*` subagent worktree, and every `wrap start` worktree. Then run the whole gather as ONE call:
 
 ```bash
-writers_mark="$scratch/writers-<repo-key>.json"
-bin/wrap session --writers --since <session-start-epoch> --mark "$writers_mark" [--self <session-worktree>]... <repo>
+bin/wrap session --summary [--transcript <transcript>] --mark-dir "$scratch" [--since <epoch>] [--prs <owner/name#n>,...] [--self <session-worktree>]... [--follow-mode lanes|all] [<repo>...]
 ```
 
-This first run is step 0's check for activity before the wrap: its `foreign_activity` (an `index.lock`, or a reflog row newer than the session start in any worktree except the session's own, the main checkout included) stops the repo exactly as the landing pass describes. Use the target session's real start epoch; without one, use the time this wrap started.
+- `--transcript` (always, when wrapping another session; a self-wrap whose transcript path is unknown passes its repos and `--since`) makes the script read the target transcript and its subagent transcripts, so you never do. It adds every repo the session worked in (each cwd, Edit or Write path, `git -C` or `cd` target, resolved to its main checkout), every GitHub PR URL, and the session start epoch (the first timestamp, the writer-check threshold unless you pass `--since`). Never look for repo paths, PR numbers or the start time yourself. Name a `<repo>` or a `--prs` ref only when the digest names one the `transcript` line lacks.
+- `--prs` and the transcript's PRs are read live, in one batched GitHub call: state, merged, mergedAt, merge commit, its check state, head branch. A PR's state in the report comes from this read, never from the transcript. A named PR whose repo has no local checkout needs none: its live row is the fact. Each transcript PR row carries `session=acted` (a PR-writing command named it: `gh pr create`, `merge`, `wrap land`) or `session=mentioned` (only quoted). `Shipped` credits the session only with `acted` rows and the PRs the miner says it opened or merged; a `mentioned` PR is context, never this session's work.
+- `--mark-dir` is step 0's check for activity before the wrap, taken per repo before the repo is read. It records each writer mark as `writers_mark="$scratch/writers-<repo-key>.json"`, the repo's absolute path without its leading slash and with `/` as `-`; the `writers` line prints the path. Its `foreign_activity` (an `index.lock`, or a reflog row newer than the session start in any worktree except the session's own, the main checkout included) stops the repo exactly as the landing pass describes. The `--transcript` start epoch is the target session's real start; without a transcript, pass `--since` with the time this wrap started.
+- `--summary` prints every field this command reads, one fact per line. Read it once. `--json` prints the same gather as one `wrap-session/1` document for a tool; never re-read either with `jq`.
 
-Then run the start gather, saving the JSON:
+The gather holds config knobs, activity-log state, the named PRs, and per repo the checkout, dirty files, worktrees, writer facts, active board rows, handoffs, own open PRs with check totals and gates, recent merge deploy state, and the sweep report. Treat it as facts, not as proof of intent. Rows this session did not touch stay untouched.
 
-```bash
-bin/wrap session --json [--follow-mode lanes|all] <repo>... > "$scratch/session.json"
-```
+**What the gather replaces.** Run none of these when the gather covers the fact: `git status`, `git log`, `git for-each-ref` or any other git read; `wrap scan` or a `wrap apply` dry run (the summary's `sweep` lines carry its verdicts); a grep, `rg`, `jq`, Glob or Read over the transcript or to find a repo; a re-read of the gather; `gh pr view` or `gh run list` one PR at a time (put the PR in `--prs`); a `--help` call. The target is 10 lead calls per wrap: this file, the digest, the gather with the miner beside it, the one step 7b lookup, one `flick-7b`, and only the writes a decision needs.
 
-The document is `wrap-session/1`: config knobs, activity-log state, and per repo the checkout, dirty files, worktrees, reflog and index-lock facts, active board rows, handoffs, own open PRs with check totals and gates, recent merge deploy state, and the sweep report. Treat it as facts, not as proof of intent. Rows this session did not touch stay untouched. Save the target session's real start epoch when known; otherwise `.generated_at_epoch` is the fallback writer-check threshold when no mark exists.
+**Handed-off work.** A change the session handed to another agent or bot ("X will open the PR") has no ref in the digest. Find it with one `gh pr list --repo <owner/name> --state all --search "<words>"` and state only what that live read shows, with the same state in every place the PR appears. Never call a PR or a handed-off change pending, open, or merged from the transcript alone.
 
 `config` carries the root-only values of `wrap.distill`, `wrap.before`, `wrap.after`, `wrap.merge_own_prs`, `wrap.tidy_worktrees`, `wrap.delete_merged_remote_branches`, `wrap.carry_stray_lines`, `wrap.autoland_carry`, `wrap.build_candidates`, `kit_config_get_root wrap.build_lanes`, `wrap.drain_staged`, and the mode that `bin/wrap follow-mode [lanes|all]` resolves. Every false knob turns its write into a report line and earns a `STATE` row.
 
@@ -43,7 +43,7 @@ Then, when `config.before` names a skill, invoke it ahead of step 0 while the un
 
 ## Landing pass
 
-Run these steps once per repo, in order. Before every write step (steps 1, 2, 3, 4, 6, 7, and 8, plus any seam or distill write into the repo), re-check live against that mark:
+Run these steps once per repo, in order. A repo `--transcript` added that the session only read (no `acted` PR, commit, or edit there by the digest or the miner) is facts only: no pull, tidy, board flip, or activity line there. Before every write step (steps 1, 2, 3, 4, 6, 7, and 8, plus any seam or distill write into the repo), re-check live against that mark:
 
 ```bash
 bin/wrap session --writers --check-mark "$writers_mark" [--self <session-worktree>]... <repo>
@@ -70,7 +70,7 @@ Landing retro: after the per-repo pass, run `/kit:retro` only when a run ledger 
 
 Step 7a writes the DEBT marker. Every skip in 7a skips only 7a; 7b and 7c still run. Capture `rid_out` and `rid_rc` exactly. A non-zero `rid_rc` prints `skipped (structural): DEBT marker impossible this run (<rid_out>)`; Do not synthesize a rid. Then use the run log and `bash lib/classify/significance-classify.sh record <rid> "<one-line session description>"`. A configured teacher from `bash lib/gate/quiz-gate.sh teacher` receives the record; empty prints `skipped: no teacher`.
 
-Step 7b acts on the scan list written before landing, never on a fresh recollection. For each candidate run `bin/precedent find --surface inventory --json`, open the top hit before deciding, and prefer a code home over prose. Then classify with `bash lib/classify/lane-classify.sh risk`. `wrap.build_candidates` false still classifies and reports. `wrap.build_lanes` decides which lanes build inline; `full` never builds inline. Build in the home repo through `bin/wrap start <home> <type>/<slug>`, dispatch a worker, verify once, and report the quoted check. Sonnet is the default worker; Opus takes security, money, data models, and verification; Haiku takes mechanical fan-out. Everything else is REPORTED in the report only: it never mints a board row or a staging block. A whole-cover hit is a NOTE with a pointer written in-session. Run `bin/wrap flick-7b` even with empty stdin and carry its `STATE` row verbatim.
+Step 7b acts on the scan list written before landing, never on a fresh recollection. Run `bin/precedent find --surface inventory --json --limit <3 per candidate>` ONCE per wrap, with every candidate's key words in that one query (the CLI takes one description, not several queries). Match each candidate to its hits, open its top hit before deciding, and prefer a code home over prose. Then classify with `bash lib/classify/lane-classify.sh risk`. `wrap.build_candidates` false still classifies and reports. `wrap.build_lanes` decides which lanes build inline; `full` never builds inline. Build in the home repo through `bin/wrap start <home> <type>/<slug>`, dispatch a worker, verify once, and report the quoted check. Sonnet is the default worker; Opus takes security, money, data models, and verification; Haiku takes mechanical fan-out. Everything else is REPORTED in the report only: it never mints a board row or a staging block. A whole-cover hit is a NOTE with a pointer written in-session. Run `bin/wrap flick-7b` once, piping one `<candidate-slug> <hit-name> <enhance|new|none>` pair per line (with no pair, run it once with empty stdin), and carry its `STATE` row verbatim.
 
 Step 7c writes one memory note per incident whose root cause was our mistake, plus its index line. No incidents prints `skipped: no incidents`. For each note written, resolve `bash lib/gate/quiz-gate.sh teacher`; empty prints `skipped: no teacher` with the note path, and a named teacher receives the note path and incident file. The drain of hand-staged rows runs only when `wrap.drain_staged` is true.
 
@@ -78,18 +78,26 @@ The after seam invokes the configured `wrap.after` skill after landing. Empty is
 
 ## Report
 
-Before drafting, run one final read-only gather over the same repos: `bin/wrap session --json <repo>... > "$scratch/session-final.json"`. `Left alone` uses that final gather, never memory or the start snapshot. Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. The shape is:
+When any write step ran, run one final read-only gather over the same repos before drafting: `bin/wrap session --summary <repo>...`. `Left alone` uses that final gather, never memory or the start snapshot. When no write ran (a dry run, or nothing to land), the start gather is the final state; do not gather again.
+
+**Needs-you check, before writing `NOTHING`.** Walk the digest's replies and the miner's open owner actions, newest first; a self-wrap has neither, so it walks its own replies and asks this session. List every owner action they name: an ask to the operator, a blocker, a lettered `a.` `b.` item, "needs Han" or "needs you", an approval, and a merge, close, or click left to the owner. An action a later reply, the miner, or a gather row shows done is closed; leave it out. A choice the session or a worker made itself is not an owner action. Every other one goes under `Needs you`. When the newest mention leaves it open but you cannot prove it still is, list it with `check`: `a. RUN check <what>. <why it may still sit with the operator>.` Write `NOTHING` only when this walk found no open item, never because the gather shows nothing, and name the walk: `NOTHING (walked: digest <n> replies, miner <m> actions)` (a self-wrap: `NOTHING (walked: own replies <n>)`). The lint refuses an unwalked `NOTHING`.
+
+**Where each detail comes from.** Every count, PR number, PR purpose, and actor in the report comes from the gather (a live PR row: `title`, `author`, `merged_by`, state) or a verbatim line of the recall digest. The miner's claims are leads: check each against the gather or the digest before it enters the report. A detail you cannot check stays out; never guess it. A PR's purpose is its live title, not a summary of the transcript. An actor is the gather's `author` or `merged_by`, or the digest line that names who acted: the operator, the session, a bot, or a worker are different actors.
+
+Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. Never read the lint's source; when it cannot run, say so in one `SKIPPED` FYI row. The shape is:
 
 ```markdown
 ## Wrap: <session slug, 3 to 6 words>
 
-✅ **Needs you:** NOTHING
+**Result:** <one sentence: what landed and what is still open>
+
+✅ **Needs you:** NOTHING (walked: digest <n> replies, miner <m> actions)
    -- or --
 🔴 **Needs you:**
 a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <command or decision>.
 
 **What happened**
-- **<workstream>**: <problem>. <root cause>. <what changed>. <proof, quoting output>.
+- **<workstream>**: <one fact: what changed, or its proof quoting output>.
 
 **Shipped**
 | Repo | PR | Merge | Deploy |
@@ -115,7 +123,8 @@ a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <com
 
 Rules that the lint and operator rely on:
 
-- `Needs you` leads and is always present. Admit only work only the operator can do: credentials or presence, irreversible outward action, or a judgment with different irreversible outcomes. Everything else is done now and moves to `What happened`.
+- **Shape.** The `**Result:**` card comes first: one sentence. Then short sections in the order above. The whole report is at most 40 non-blank lines, about one screen; the lint counts them. One fact per bullet or row, and no fact twice: a PR in `Shipped` is not retold in `What happened`.
+- `Needs you` follows the card and is always present. Admit only work only the operator can do: credentials or presence, irreversible outward action, or a judgment with different irreversible outcomes. Everything else is done now and moves to `What happened`.
 - Exactly two emoji: `✅` or `🔴` on `Needs you`, and `🟡` for `MERGED, NOT DEPLOYED`.
 - Status words stay uppercase: `NOTHING`, `DEPLOYED`, `MERGED, NOT DEPLOYED`, `OPEN`, `PULL BLOCKED`.
 - Prose is STE-lite: sentences of 20 words or fewer, active voice, one topic per bullet, no filler.
@@ -147,7 +156,7 @@ A full-lane worker reserves the spec number, writes and commits the spec with gr
 4. Inside this background follow-through, `gh pr checks <n> --watch` may wait for checks; it never holds the first report. Merge only through the PR gate as `bin/wrap merge --apply --pr <n> <repo>` (a stopped repo adds `--no-pull`): it merges only an own PR. A SKIP or TREE MISMATCH leaves it OPEN.
 5. Tidy through the own-scope dry run, then apply; a stopped repo adds `--no-pull`.
 
-Print the second report only when follow-through ran, in the same grammar under `### Step 10: follow-through:`. It has no `**Seam:**` line. Its `Needs you` lists only new review items or blockers. Record `bash lib/gate/gate-ledger.sh record <rid> wrap-follow ran` and close `bash lib/gate/gate-ledger.sh outcome <rid> wrap-follow end`.
+Print the second report only when follow-through ran, in the same grammar under `## Follow-through: <session slug>`. It has no `**Seam:**` line. Its `Needs you` lists only new review items or blockers. Record `bash lib/gate/gate-ledger.sh record <rid> wrap-follow ran` and close `bash lib/gate/gate-ledger.sh outcome <rid> wrap-follow end`.
 
 ## What this command does NOT do
 

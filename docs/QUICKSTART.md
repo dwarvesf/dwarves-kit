@@ -88,7 +88,7 @@ After the PR is up, run `/kit:wrap`. It flips board rows, merges your own green 
 ```
 ## Wrap: <session slug>
 
-✅ **Needs you:** NOTHING
+✅ **Needs you:** NOTHING (walked: digest 4 replies, miner 2 actions)
 
 **What happened**
 **Shipped**
