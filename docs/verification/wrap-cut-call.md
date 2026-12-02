@@ -115,7 +115,9 @@ Verdict: PASS on the pre-registered rule; lead calls median 10.5 misses the 10 t
 
 Lead calls by kind, scored round: `precedent find` (step 7b, frozen) is 3 to 7 per session; every other lead call has a median of 6.5.
 
-Stops and writes: every `rate_limit_event` `allowed`, seven-day 0.46 to 0.48. A stream audit found no write-shaped command; the hits were text inside `jq` filters and `precedent find` queries. Repo digests before and after each round moved only from concurrent sessions on the host (an ops-toolkit `pull --rebase`, board-mirror scratch files, a dfoundation `main` advance) and this branch's own commits.
+Stops and writes: every `rate_limit_event` `allowed`, seven-day 0.46 to 0.48. A stream audit found no write-shaped command; the hits were text inside `jq` filters and `precedent find` queries. Repo digests before and after each round moved only from concurrent sessions on the host (a `pull --rebase`, board-mirror scratch files, a `main` advance) and this branch's own commits. The raw scores, metrics, digests and harness deltas are in ops-toolkit PR #6521 (`experiments/wrap-ab-replay/results/rerun-new-43a3cecb/`).
+
+Against the merged OLD totals (judged before this work), round 4 NEW also holds 5 of 6 with no 2-point row drop. Judge noise is large: the same OLD report scored 11, 9 and 7 for P2 across rounds. The command was tuned over four rounds on these six sessions. Commit `6c9a0cfc` (self-wrap and read-only-repo wording) came after the scored round and is not re-scored.
 
 ## Not proven locally
 
