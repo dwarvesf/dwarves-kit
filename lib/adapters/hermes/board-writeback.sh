@@ -118,10 +118,14 @@ BW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"  # physical: the adapt
 KIT_LIB="$(cd "$BW_DIR/../.." && pwd)"  # lib/, two levels up; derived from this file, never read from the environment
 BOARD_MIRROR_SH="$BW_DIR/board-mirror.sh"
 BACKLOG_SH="$KIT_LIB/board/backlog.sh"
+WT_GUARD_SH="$KIT_LIB/wrap/wt-guard.sh"
 [ -f "$BOARD_MIRROR_SH" ] || { echo "board-writeback: board-mirror.sh not found at $BOARD_MIRROR_SH" >&2; exit 1; }
 [ -f "$BACKLOG_SH" ]      || { echo "board-writeback: lib/board/backlog.sh not found at $BACKLOG_SH" >&2; exit 1; }
+[ -f "$WT_GUARD_SH" ]     || { echo "board-writeback: lib/wrap/wt-guard.sh not found at $WT_GUARD_SH" >&2; exit 1; }
 # shellcheck source=/dev/null
 source "$BOARD_MIRROR_SH"
+# shellcheck source=../../wrap/wt-guard.sh
+source "$WT_GUARD_SH"
 
 GH_BIN="${GH_BIN:-gh}"
 
@@ -434,6 +438,21 @@ cmd_apply() {
   rm -f "$changeset" "$groups"
 }
 
+_wb_remove_worktree() {
+  local repo_root="$1" wt="$2" main_wt=""
+  [ -d "$wt" ] || return 0
+  main_wt="$(_wt_main_checkout "$repo_root" 2>/dev/null || true)"
+  if _wt_remove_guard "$wt" "$main_wt"; then
+    echo "writeback: REFUSING to remove worktree $(_san "$wt"): ${WT_IGN_MSG}" >&2
+    return 1
+  fi
+  if ! git -C "$repo_root" worktree remove --force "$wt" 2>/dev/null; then
+    echo "writeback: WARNING $repo_root: could not remove scratch worktree $wt (left in place, harmless)" >&2
+    return 1
+  fi
+  return 0
+}
+
 _apply_group() {
   local repo_root="$1" backlog_file="$2" changeset="$3" branch="$4" pr_base="$5"
 
@@ -491,7 +510,9 @@ _apply_group() {
   if ! git -C "$wt" commit -q -F "$body" 2>"$wt.commit-err"; then
     echo "writeback: ERROR $repo_root: commit failed: $(cat "$wt.commit-err")" >&2
     rm -f "$body" "$wt.commit-err"
-    git -C "$repo_root" worktree remove --force "$wt" 2>/dev/null || true
+    git -C "$wt" reset -q HEAD -- "$rel" 2>/dev/null || true
+    git -C "$wt" checkout -q -- "$rel" 2>/dev/null || true
+    _wb_remove_worktree "$repo_root" "$wt" || true
     return 0
   fi
   rm -f "$wt.commit-err"
@@ -526,8 +547,7 @@ _apply_group() {
   done <<< "$rows"
 
   rm -f "$body"
-  git -C "$repo_root" worktree remove --force "$wt" 2>/dev/null \
-    || echo "writeback: WARNING $repo_root: could not remove scratch worktree $wt (left in place, harmless)" >&2
+  _wb_remove_worktree "$repo_root" "$wt" || true
 }
 
 usage() { sed -n '2,90p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }

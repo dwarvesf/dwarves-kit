@@ -1,4 +1,6 @@
 # wrap-apply.sh -- the apply verb and its helpers; sourced by lib/wrap/wrap.sh.
+# shellcheck source=lib/wrap/wt-guard.sh
+[ -n "${_KIT_WT_GUARD_LOADED:-}" ] || source "${BASH_SOURCE[0]%/*}/wt-guard.sh" || { echo "FATAL: lib/wrap/wt-guard.sh missing or unreadable" >&2; exit 1; }
 
 
 _scanned_tip() { awk -v b="$1" '$1 == b { print $2 }' "$TIPS_FILE"; }
@@ -340,41 +342,8 @@ _emit_sweep_row() {
     }' >> "$_SWEEP_ROWS_FILE"
 }
 
-# _wt_status_raw <wt> <file> -- writes raw NUL-delimited status including all untracked and ignored paths.
-_wt_status_raw() { git -C "$1" --no-optional-locks status --porcelain=v1 -z --untracked-files=all --ignored=matching > "$2" 2>/dev/null; }
-# _wt_hidden_edits <wt> -- 0 on skip-worktree/assume-unchanged ([[:lower:]] for bash 3.2) or ls-files failure.
-_wt_hidden_edits() {
-  local lv; lv="$(git -C "$1" ls-files -v 2>/dev/null)" || { WT_IGN_MSG="git ls-files failed"; return 0; }
-  case $'\n'"$lv" in *$'\n'[[:lower:]S]' '*) WT_IGN_MSG="skip-worktree or assume-unchanged entries hide their edits"; return 0 ;; esac
-  return 1
-}
-# _wt_init_submodule <wt> -- 0 on an initialized submodule/gitlink or ls-files failure; sets WT_IGN_MSG.
-_wt_init_submodule() {
-  local wt="$1" lsf rec mode p
-  lsf="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { WT_IGN_MSG="mktemp failed"; return 0; }
-  git -C "$wt" ls-files -s -z > "$lsf" 2>/dev/null || { rm -f "$lsf"; WT_IGN_MSG="git ls-files failed"; return 0; }
-  while IFS= read -r -d '' rec; do
-    mode="${rec%% *}"; p="${rec#*$'\t'}"
-    [ "$mode" = 160000 ] && { [ -e "$wt/$p/.git" ] || [ -L "$wt/$p/.git" ]; } && { rm -f "$lsf"; WT_IGN_MSG="holds an initialized submodule ($(_san "$p"))"; return 0; }
-  done < "$lsf"
-  rm -f "$lsf"; return 1
-}
-# _wt_ignored_guard <wt> <main> [<raw>] -- 0 when removal would lose work or a check fails; sets WT_IGN_MSG.
-WT_IGN_MSG=""; WT_IGN_DIRTY=false
-_wt_ignored_guard() {
-  local wt="$1" main="$2" raw="${3:-}" gd mods blockers nb first
-  WT_IGN_MSG=""; WT_IGN_DIRTY=false
-  _wt_status "$wt" "$raw" || { WT_IGN_MSG="git status failed"; return 0; }
-  [ "$WT_ST_ODD" = 1 ] && { WT_IGN_MSG="a path holds a newline or tab"; return 0; }
-  [ "$WT_ST_DIRTY" = 1 ] && { WT_IGN_MSG="dirty (uncommitted changes)"; WT_IGN_DIRTY=true; return 0; }
-  _wt_hidden_edits "$wt" && return 0
-  _wt_init_submodule "$wt" && return 0
-  gd="$(git -C "$wt" rev-parse --path-format=absolute --git-dir 2>/dev/null)" && [ -n "$gd" ] || { WT_IGN_MSG="git dir unreadable"; return 0; }
-  [ -d "$gd/modules" ] && { ! mods="$(ls -A "$gd/modules/" 2>/dev/null)" || [ -n "$mods" ]; } && { WT_IGN_MSG="holds submodule data in git dir (modules/)"; return 0; }
-  blockers="$(_wt_ignored_blockers "$wt" "$main")"; [ -n "$blockers" ] || return 1
-  nb="$(printf '%s\n' "$blockers" | grep -c .)"; first="${blockers%%$'\n'*}"
-  WT_IGN_MSG="${nb} ignored paths would be lost, first $(_san "$first")"; return 0
-}
+# Worktree safety guard helpers (_wt_status_raw, _wt_hidden_edits, _wt_init_submodule,
+# _wt_ignored_guard) live in lib/wrap/wt-guard.sh (sourced via wrap-common.sh / above).
 
 # A worktree path may carry a newline, so the record stream is NUL-delimited: `--porcelain -z`
 # terminates every attribute with NUL, which keeps the path whole.
@@ -827,49 +796,7 @@ _apply_archive_unmerged() {
   done
 }
 
-# _ARCHIVE_IGNORED_REGENERABLE -- ignored entries `apply --archive-worktrees` may delete with a
-# worktree, because a build or an install recreates them (forms: _ignored_match). Never land's
-# list or wrap.land_ignored_allow: those also allow local config such as `.env` and `.envrc`,
-# which in a stale worktree may be the only copy.
-_ARCHIVE_IGNORED_REGENERABLE="node_modules .wrangler dist build .next coverage *.tsbuildinfo __pycache__ target .pytest_cache/ .venv/ .mypy_cache/ .ruff_cache/ .DS_Store tests/.cache .claude/session-state lib/*/bin/*-rs"
-
-# _wt_status <wt> -- one `git status` read for every archive guard, with --no-optional-locks so
-# the read never rewrites a worktree's index. Sets WT_ST_DIRTY and WT_ST_UNMERGED (0/1),
-# WT_ST_ODD (1 when an uncommitted path holds a newline or tab, which the newline lists below
-# cannot carry), WT_ST_N (non-ignored records), and newline lists: WT_ST_PATHS (every
-# non-ignored path, renamed-from included, for the idle age), WT_ST_NEW (untracked, added and
-# renamed-to paths, for the secret scan), WT_ST_NESTED (`??` directories holding .git) and
-# WT_ST_IGNORED (`!!` paths, trailing `/` stripped), plus WT_ST_MOD (modified tracked paths). In `all` mode git lists untracked files one
-# by one but stops at a nested repository and prints it as a directory ending in `/`.
-# Returns 1 when the read fails.
-_wt_status() {
-  local wt="$1" raw="${2:-}" tmp rec xy p orig
-  WT_ST_DIRTY=0; WT_ST_UNMERGED=0; WT_ST_ODD=0; WT_ST_N=0
-  WT_ST_PATHS=""; WT_ST_NEW=""; WT_ST_MOD=""; WT_ST_NESTED=""; WT_ST_IGNORED=""
-  [ -n "$raw" ] && tmp="$raw" || { tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1; }
-  if ! _wt_status_raw "$wt" "$tmp"; then [ -n "$raw" ] || rm -f "$tmp"; return 1; fi
-  while IFS= read -r -d '' rec; do
-    xy="${rec:0:2}"; p="${rec:3}"; orig=""
-    # -z reverses a rename: `R  <to>` NUL `<from>`, on either side (` R` is an intent-to-add
-    # rename in the worktree).
-    case "$xy" in R?|C?|?R|?C) IFS= read -r -d '' orig || orig="" ;; esac
-    case "$p$orig" in *$'\n'*|*$'\t'*) WT_ST_ODD=1; continue ;; esac
-    if [ "$xy" = '!!' ]; then WT_ST_IGNORED+="${p%/}"$'\n'; continue; fi
-    WT_ST_DIRTY=1; WT_ST_N=$(( WT_ST_N + 1 ))
-    case "$xy" in DD|AU|UD|UA|DU|AA|UU) WT_ST_UNMERGED=1 ;; esac
-    WT_ST_PATHS+="${p%/}"$'\n'
-    [ -n "$orig" ] && WT_ST_PATHS+="${orig}"$'\n'
-    case "$xy" in
-      '??') case "$p" in */) { [ -e "$wt/${p}.git" ] || [ -L "$wt/${p}.git" ]; } \
-                               && WT_ST_NESTED+="${p%/}"$'\n' ;; esac
-            WT_ST_NEW+="${p%/}"$'\n' ;;
-      A?|R?|C?|?A|?R|?C) WT_ST_NEW+="${p}"$'\n' ;;
-      M?|?M|T?|?T) WT_ST_MOD+="${p}"$'\n' ;;
-    esac
-  done < "$tmp"
-  [ -n "$raw" ] || rm -f "$tmp"
-  return 0
-}
+# _ARCHIVE_IGNORED_REGENERABLE and _wt_status live in lib/wrap/wt-guard.sh.
 
 # _wt_idle_secs <wt> <admin dir> -- prints the idle age in seconds, after _wt_status. The
 # newest of: the newest reflog entry's own time (`%gd` with --date=unix, never `%ct`, which is
@@ -905,44 +832,7 @@ _wt_idle_secs() {
   echo $(( now - newest ))
 }
 
-# _wt_synced_copy <wt> <main checkout> <path> -- 0 when every non-directory entry at or under
-# <wt>/<path> has a twin at the same relative path in the main checkout: a byte-identical
-# regular file, or a link with the same target. The main checkout copies such `.claude/`
-# paths into each worktree and keeps the canonical copy, so removing the worktree loses
-# nothing. A failed listing, a missing twin, or any other file type returns 1.
-_wt_synced_copy() {
-  local wt="$1" main="$2" p="$3" lst f rel d rc=0
-  [ -n "$main" ] && [ "$main" != "$wt" ] || return 1
-  lst="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
-  if ! find "$wt/$p" ! -type d -print0 > "$lst" 2>/dev/null; then rm -f "$lst"; return 1; fi
-  while IFS= read -r -d '' f; do
-    rel="${f#"$wt"/}"; d="$rel"
-    while case "$d" in */*) true ;; *) false ;; esac; do d="${d%/*}"; [ ! -L "$main/$d" ] || { rc=1; break 2; }; done
-    if [ -L "$f" ]; then
-      [ -L "$main/$rel" ] && [ "$(readlink "$f")" = "$(readlink "$main/$rel")" ] || { rc=1; break; }
-    elif [ -f "$f" ]; then
-      [ -f "$main/$rel" ] && [ ! -L "$main/$rel" ] && cmp -s "$f" "$main/$rel" || { rc=1; break; }
-    else
-      rc=1; break
-    fi
-  done < "$lst"
-  rm -f "$lst"
-  return "$rc"
-}
-
-# _wt_ignored_blockers <wt> <main checkout> -- prints each WT_ST_IGNORED path removal would
-# lose: on neither _ARCHIVE_IGNORED_REGENERABLE nor a `.claude/` copy identical to the main
-# checkout's (_wt_synced_copy).
-_wt_ignored_blockers() {
-  local wt="$1" main="$2" p
-  [ -n "$WT_ST_IGNORED" ] || return 0
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    _ignored_match "$p" "$_ARCHIVE_IGNORED_REGENERABLE" && continue
-    case "$p" in .claude|.claude/*) _wt_synced_copy "$wt" "$main" "$p" && continue ;; esac
-    printf '%s\n' "$p"
-  done <<< "$WT_ST_IGNORED"
-}
+# _wt_synced_copy and _wt_ignored_blockers live in lib/wrap/wt-guard.sh.
 
 # _wt_trees <wt> <admin dir> -- prints `<staged tree> <snapshot tree>`, or `ERR <line>` and
 # returns 1. The staged tree is the worktree's real index; the snapshot tree is the working

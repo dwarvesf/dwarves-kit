@@ -140,7 +140,7 @@ BACKLOG_LIB="${BACKLOG_LIB:-$LIB_ROOT/board/backlog.sh}"
 # boxes of SG-NN sub-goals only: a parked box is not done and is never auto-picked, so it is never listed.
 # shellcheck source=../mega/box.sh
 . "$LIB_ROOT/mega/box.sh" || exit 1
-_SG_BOX_RE="$(box_re open done)"
+_SG_BOX_RE="$(box_re open "done")"
 
 # Multi-vendor dispatch adapter: vendor -> headless argv + prompt-delivery mode.
 # SOURCED, unlike dispatch-gate.sh which must be a subprocess because its `set -euo` would leak `-e`
@@ -163,6 +163,9 @@ CONFIG_LIB="${CONFIG_LIB:-$LIB_ROOT/config/kit-config.sh}"
 # the converge guard's base. Idempotent if a caller already sourced it.
 # shellcheck source=lib/config/merge-command.sh
 . "$LIB_ROOT/config/merge-command.sh" || { echo "FATAL: lib/config/merge-command.sh missing or unreadable" >&2; exit 1; }
+# Worktree removal guard: keeps unique ignored/uncommitted work before removing a stale worktree.
+# shellcheck source=lib/wrap/wt-guard.sh
+. "$LIB_ROOT/wrap/wt-guard.sh" || { echo "FATAL: lib/wrap/wt-guard.sh missing or unreadable" >&2; exit 1; }
 
 # _kit_bool01 <val> <default01> -- normalize a TOML `true`/`false` (or already-0/1) config
 # value to the `0`/`1` shape orchestrate.sh's env-var knobs use; anything else (unset, typo)
@@ -406,7 +409,7 @@ _subgoals() {
     id=$(printf '%s' "$line" | grep -oE "$BOX_SG_RE" | head -1)
     [ -n "$id" ] || continue
     policy=$(printf '%s' "$line" | awk -F',' '{for(i=1;i<=NF;i++){f=$i; gsub(/^[ \t]+|[ \t]+$/,"",f); lf=tolower(f); if(lf=="auto"||lf=="gate"||lf=="gate!"){print lf; exit}}}')
-    box_line_is done "$line" && checked=1
+    box_line_is "done" "$line" && checked=1
     printf '%s\t%s\t%s\n' "$id" "${policy:-gate}" "$checked"
   done || true
 }
@@ -1007,11 +1010,11 @@ cmd_flip() {  # megadir id
   # Re-read the line UNDER the lock: a sibling flip may have checked it since the pre-lock probe.
   local line rc=0
   line=$(_sg_line "$roadmap" "$id")
-  box_line_is done "$line" && { _unlock "$lockdir"; return 0; }   # already checked -> idempotent no-op
+  box_line_is "done" "$line" && { _unlock "$lockdir"; return 0; }   # already checked -> idempotent no-op
 
   local tmp
   tmp=$(mktemp "$megadir/.roadmap.flip.XXXXXX" 2>/dev/null) || { _unlock "$lockdir"; echo "flip: mktemp failed" >&2; return 1; }
-  if awk -v id="$id" -v otok="$(box_token open)" -v dtok="$(box_token done)" \
+  if awk -v id="$id" -v otok="$(box_token open)" -v dtok="$(box_token "done")" \
        '{ pre = "- " otok " "; if (index($0, pre id " ") == 1) $0 = "- " dtok " " substr($0, length(pre) + 1); print }' \
        "$roadmap" > "$tmp" && mv -f "$tmp" "$roadmap"; then
     _emit_event "$megadir" "$id" flip "box checked"
@@ -1470,13 +1473,21 @@ _wave_worktree() {  # repo id branch
 
   if [ -e "$wt/.git" ]; then
     # A linked worktree carries a `.git` FILE (a gitdir pointer). Clean + on <branch> => resume.
-    local dirty cur
+    local dirty cur main_wt
     dirty=$(git -C "$wt" status --porcelain 2>/dev/null)
     cur=$(git -C "$wt" rev-parse --abbrev-ref HEAD 2>/dev/null)
     if [ -z "$dirty" ] && [ "$cur" = "$branch" ]; then
       printf '%s\n' "$wt"; return 0
     fi
-    git -C "$repo" worktree remove --force "$wt" 2>/dev/null || true
+    main_wt="$(_wt_main_checkout "$repo" 2>/dev/null || true)"
+    if _wt_remove_guard "$wt" "$main_wt"; then
+      echo "[orchestrate] [wave] $id: refusing to remove worktree $(_san "$wt"): ${WT_IGN_MSG}" >&2
+      return 1
+    fi
+    if ! git -C "$repo" worktree remove --force "$wt" 2>/dev/null; then
+      echo "[orchestrate] [wave] $id: failed to remove worktree $(_san "$wt")" >&2
+      return 1
+    fi
   elif [ -e "$wt" ]; then
     # non-worktree collision at the path (leftover from a crash): move aside, never delete.
     mv -f "$wt" "${TMPDIR:-/tmp}/wave-wt-stale.$id.$$.$RANDOM" 2>/dev/null || true
@@ -2066,8 +2077,9 @@ _wave_spawn() {  # megadir roadmap repo mega_abs id
     # restores the pre-fix spawn so a test can prove the stop; never an operator flag.
     [ "${NC_SKIP_WAVE_DETACH:-0}" = 1 ] || { command -v perl >/dev/null 2>&1 && [ -x "$ORCH_DIR/detach-run" ] && detach_cmd="$ORCH_DIR/detach-run"; }
     [ "${_WAVE_ABORTED:-0}" = 1 ] && { rm -f "$pfile"; return 1; }
+    local orig_claude="$CLAUDE_CMD"
     set -m
-    ( cd "$wt" 2>/dev/null && KIT_DETACH_CMD="$CLAUDE_CMD" CLAUDE_CMD="$detach_cmd" \
+    ( cd "$wt" 2>/dev/null && KIT_DETACH_CMD="$orig_claude" CLAUDE_CMD="$detach_cmd" \
         _run_one_session "$megadir" "$id" "$pfile" "$route_flags" 0 ) &
     pid=$!
     set +m
@@ -3429,8 +3441,8 @@ cmd_run() {
         # A box checked on origin with NO `PR #<n>` is a claim, not a completion: it is never retried
         # either (the fast-forward above may already show it checked locally, and a retry would read
         # that as a flip), so the loop halts for a human exactly as before.
-        box_line_is done "$rline" && ! printf '%s' "$rline" | grep -qE 'PR #[0-9]+' && bare_remote=1
-        if box_line_is done "$rline" && printf '%s' "$rline" | grep -qE 'PR #[0-9]+'; then
+        box_line_is "done" "$rline" && ! printf '%s' "$rline" | grep -qE 'PR #[0-9]+' && bare_remote=1
+        if box_line_is "done" "$rline" && printf '%s' "$rline" | grep -qE 'PR #[0-9]+'; then
           checked=1
           _say "[orchestrate] [reconcile] $id box is checked on origin with $(printf '%s' "$rline" | grep -oE 'PR #[0-9]+' | head -1); accepting the merged-PR flip."
           # Mirror the merged flip into the LOCAL ROADMAP when the fast-forward could not run
