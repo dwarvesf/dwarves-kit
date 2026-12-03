@@ -27,6 +27,10 @@ cd "$MAIN" || exit 2
 LIB="$MAIN/lib"
 # shellcheck source=lib/gate/branch-merged.sh
 source "$LIB/gate/branch-merged.sh" || { echo "wt.sh: lib/gate/branch-merged.sh missing or unreadable" >&2; exit 2; }
+_WT_GUARD="$LIB/wrap/wt-guard.sh"
+[ -f "$_WT_GUARD" ] || _WT_GUARD="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/wrap/wt-guard.sh"
+# shellcheck source=lib/wrap/wt-guard.sh
+source "$_WT_GUARD" || { echo "wt.sh: lib/wrap/wt-guard.sh missing or unreadable" >&2; exit 2; }
 
 usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-2}"; }
 verb="${1:-}"; shift || true
@@ -82,10 +86,22 @@ case "$verb" in
     if [ -n "$rsha" ] && [ "$rsha" != "$tip" ]; then
       echo "wt.sh: refusing to close: LEAVE remote $rsha (origin/$br is not at the judged tip)" >&2; exit 1
     fi
-    bash "$LIB/goal/goal-registry.sh" release "$slug" 2>/dev/null || true
+    if [ -d "$wt" ]; then
+      main_wt="$(_wt_main_checkout "$MAIN" 2>/dev/null || true)"
+      if _wt_remove_guard "$wt" "$main_wt"; then
+        echo "wt.sh: refusing to close: $(_san "$wt"): ${WT_IGN_MSG}" >&2
+        exit 1
+      fi
+    fi
     # -f -f: a single --force no-ops on a locked worktree, and the `git branch -D` below then
     # fails with "used by worktree", which reads as a second unrelated problem.
-    [ -d "$wt" ] && git worktree remove -f -f "$wt"
+    if [ -d "$wt" ]; then
+      if ! git worktree remove -f -f "$wt"; then
+        echo "wt.sh: refusing to close: worktree remove failed for $(_san "$wt")" >&2
+        exit 1
+      fi
+    fi
+    bash "$LIB/goal/goal-registry.sh" release "$slug" 2>/dev/null || true
     git branch -D "$br" >/dev/null
     # Leased to the tip that was judged: an origin branch that moved on (a newer PR from the same head) stays.
     git push origin --force-with-lease="refs/heads/$br:$tip" ":refs/heads/$br" >/dev/null 2>&1 || true
