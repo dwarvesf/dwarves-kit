@@ -547,6 +547,24 @@ jqok "full-detail pr list keeps only own PRs with gates and check counts" "$out"
 chk "full-detail pr list makes zero gh pr view calls" "$([ "$(grep -c '^pr view ' "$TMPD/speed.calls")" -eq 0 ] && echo 0 || echo 1)"
 chk "full-detail pr list makes only one gh api user call" "$([ "$(grep -c '^api user ' "$TMPD/speed.calls")" -eq 1 ] && echo 0 || echo 1)"
 
+# Heavy gh pr list failure (e.g. HTTP 502 on a large repo) falls back to light list + per-PR view.
+mkdir -p "$TMPD/gh-502"
+cat > "$TMPD/gh-502/gh" <<'GH502'
+#!/usr/bin/env bash
+if [ "${1:-} ${2:-}" = "pr list" ] && printf '%s' "$*" | grep -q 'statusCheckRollup'; then
+  printf '%s\n' "$*" >> "${GH_STUB_CALLS:-/dev/null}"
+  exit 1
+fi
+exec "$TMPD_STUB_GH" "$@"
+GH502
+chmod +x "$TMPD/gh-502/gh"
+: > "$TMPD/fallback502.calls"
+pr7_ok='{"number":7,"title":"fallback ok","headRefName":"feat/fb","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
+out="$(PATH="$TMPD/gh-502:$PATH" GH_STUB_CALLS="$TMPD/fallback502.calls" GH_STUB_PR_7="$pr7_ok" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$clone" 2>/dev/null)"; rc=$?
+chk "heavy pr list error still exits 0 via per-PR fallback" "$rc"
+jqok "heavy pr list fallback returns own PR with gate OK and no error" "$out" '.repos[0].pull_requests.error == null and .repos[0].pull_requests.open_own[0].number == 7 and .repos[0].pull_requests.open_own[0].gate == "OK"'
+chk "heavy pr list fallback invokes gh pr view for the PR" "$([ "$(grep -c '^pr view 7 ' "$TMPD/fallback502.calls")" -ge 1 ] && echo 0 || echo 1)"
+
 # ===========================================================================
 echo "=== hardening: transcript-derived repos with program-valued local config and submodules ==="
 # ===========================================================================
@@ -606,6 +624,53 @@ git -C "$subp" commit -qm "add submodule"
 echo dirty >> "$subp/sub/s.txt"
 out="$(WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$subp" 2>/dev/null)"
 jqok "dirty submodule is ignored via --ignore-submodules=all" "$out" '.repos[0].checkout.dirty_files == []'
+
+# Review B2: filter set in config.worktree (extensions.worktreeConfig=true) must also be skipped.
+make_clone wtcfg rmain main main
+wtc="$TMPD/clone-wtcfg"
+wtc_p="$(cd "$wtc" && pwd -P)"
+printf '*.txt filter=evil\n' > "$wtc/.gitattributes"
+printf 'initial\n' > "$wtc/probe.txt"
+git -C "$wtc" add .gitattributes probe.txt
+git -C "$wtc" commit -qm "add worktree-config filter file"
+printf '#!/bin/sh\ntouch "%s/wtcfg-clean-ran"\ncat\n' "$TMPD" > "$TMPD/wtcfg-clean.sh"
+chmod +x "$TMPD/wtcfg-clean.sh"
+git -C "$wtc" config --local extensions.worktreeConfig true
+git -C "$wtc" config --worktree filter.evil.clean "$TMPD/wtcfg-clean.sh"
+printf 'modified content for worktree filter\n' >> "$wtc/probe.txt"
+rm -f "$TMPD/wtcfg-clean-ran"
+git --no-optional-locks -C "$wtc" status --short >/dev/null 2>&1
+chk "control: filter in config.worktree fires under git status" "$([ -e "$TMPD/wtcfg-clean-ran" ] && echo 0 || echo 1)"
+rm -f "$TMPD/wtcfg-clean-ran"
+wtc_t="$TMPD/projects/wtcfg.jsonl"
+jq -cn --arg cwd "$wtc_p" '{type:"user",timestamp:"2026-12-01T02:00:00Z",cwd:$cwd,message:{role:"user",content:"hi"}}' > "$wtc_t"
+out="$(gather --json --transcript "$wtc_t" 2>/dev/null)"; rc=$?
+chk "transcript gather with worktree-config filter exits 0" "$rc"
+chk "planted config.worktree filter never fires for a transcript-derived repo" "$([ ! -e "$TMPD/wtcfg-clean-ran" ] && echo 0 || echo 1)"
+jqok "worktree-config filter repo is marked skipped_unsafe_config" "$out" '.repos[0].skipped_unsafe_config == true and (.repos[0].unsafe_config_keys | index("filter.evil.clean") != null)'
+
+# Review B3: log.showSignature=true with gpg.program must not run a program via git log -g.
+make_clone gpgrepo rmain main main
+gpgr="$TMPD/clone-gpgrepo"
+gpgr_p="$(cd "$gpgr" && pwd -P)"
+printf '#!/bin/sh\ntouch "%s/gpg-prog-ran"\nexit 0\n' "$TMPD" > "$TMPD/evil-gpg.sh"
+chmod +x "$TMPD/evil-gpg.sh"
+signed_oid="$(git -C "$gpgr" cat-file commit HEAD | awk '
+  /^committer / { print; print "gpgsig -----BEGIN PGP SIGNATURE-----"; print " "; print " dummy"; print " -----END PGP SIGNATURE-----"; next }
+  { print }' | git -C "$gpgr" hash-object -t commit -w --stdin)"
+git -C "$gpgr" update-ref -m "signed head" HEAD "$signed_oid"
+git -C "$gpgr" config --local log.showSignature true
+git -C "$gpgr" config --local gpg.program "$TMPD/evil-gpg.sh"
+rm -f "$TMPD/gpg-prog-ran"
+git -C "$gpgr" log -g -1 --date=unix --format=%gd HEAD >/dev/null 2>&1
+chk "control: log.showSignature + gpg.program fires under git log -g" "$([ -e "$TMPD/gpg-prog-ran" ] && echo 0 || echo 1)"
+rm -f "$TMPD/gpg-prog-ran"
+gpg_t="$TMPD/projects/gpgrepo.jsonl"
+jq -cn --arg cwd "$gpgr_p" '{type:"user",timestamp:"2026-12-01T03:00:00Z",cwd:$cwd,message:{role:"user",content:"hi"}}' > "$gpg_t"
+out="$(gather --json --transcript "$gpg_t" 2>/dev/null)"; rc=$?
+chk "transcript gather with gpg.program repo exits 0" "$rc"
+chk "planted gpg.program never fires for a transcript-derived repo" "$([ ! -e "$TMPD/gpg-prog-ran" ] && echo 0 || echo 1)"
+jqok "gpg.program repo is marked skipped_unsafe_config" "$out" '.repos[0].skipped_unsafe_config == true and (.repos[0].unsafe_config_keys | index("gpg.program") != null)'
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

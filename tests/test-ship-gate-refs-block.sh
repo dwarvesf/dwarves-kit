@@ -137,6 +137,18 @@ expect_block "gh pr create with unquoted parentheses in title" "$A" 'gh pr creat
 expect_block "gh pr create with trailing unquoted group" "$A" 'gh pr create --title "feat(wrap): x" (echo hi)' "only command"
 expect_block "gh pr create with quoted parens plus \$(...)" "$A" 'gh pr create --title "feat(wrap): $(git push origin feat/other:master)"' "only command"
 expect_block "gh pr create with quoted parens plus process substitution" "$A" 'gh pr create --title "feat(wrap): x" --body-file <(echo hi)' "only command"
+# Review B1: an escaped character before `#` is part of a word, not a comment, so a trailing push
+# cannot hide behind `\(#`, `\)#`, `\ #`, or `\;#`.
+for _b1_cmd in \
+  'gh pr create --title \(# ; git push origin main' \
+  'gh pr create --title "(x)" \(# && git push origin main' \
+  'gh pr create --title a\ # ; git push origin main' \
+  'gh pr create --title x\;# ; git push origin main'; do
+  _b1_rc="$(gate "$A" "$_b1_cmd")"
+  if [ "$_b1_rc" = 2 ] && grep -qF "lands on 'main'" "$ERR"; then ok "escaped char before # cannot hide push to main: $_b1_cmd"
+  else no "escaped char before # must block push to main: $_b1_cmd (got $_b1_rc: $(head -c 300 "$ERR"))"; fi
+done
+expect_block "escaped close-paren before # cannot hide a second push" "$A" 'gh pr create --title \)# ; git push origin feat' "only command"
 expect_block "git push with \$(...) in a refspec" "$A" 'git push origin "$(echo feat/work)"' "variable or command substitution"
 expect_block "git push with a backtick in a refspec" "$A" 'git push origin "`echo feat/work`"' "variable or command substitution"
 expect_block "git push with a process substitution" "$A" 'git push origin feat/work -o <(git push origin feat/other:master)' "variable or command substitution"

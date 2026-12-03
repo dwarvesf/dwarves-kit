@@ -421,7 +421,9 @@ _session_prs_json() {
     fi
     own="$(printf '%s' "$list" | jq -c --arg me "$me" '[.[] | select((.author.login // "") | ascii_downcase == ($me | ascii_downcase))]' 2>/dev/null)"
   else
-    own=""
+    # Fall back to the light list + per-PR `_pr_detail` path when the heavy GraphQL field set
+    # fails (e.g. GitHub HTTP 502 on a large repository).
+    own="$(_open_own_prs "$url" 2>/dev/null)"
   fi
   if [ -z "$own" ]; then
     jq -cn --arg state "$ghs" '{gh_state:$state,error:"open PR query failed",open_own:[],merged_recent:[],deploys:[],dispatch_workflows:[]}'
@@ -773,18 +775,20 @@ _session_named_prs_json() {
   jq -cn --arg now "$now" --argjson rows "$rows" '{gh_state:"ok",read_at:$now,error:null,rows:$rows}'
 }
 
-# _session_unsafe_local_config <repo> -- prints any program-valued local git config keys
-# (filter.*, diff.*.textconv/command, diff.external, core.sshCommand, core.pager, pager.*,
-# credential helpers) one per line and returns 0 when found or when local config cannot be read
-# (fail closed). Used to skip untrusted transcript-derived repos before `git status` or sweep runs.
+# _session_unsafe_local_config <repo> -- prints any program-valued repo git config keys
+# (local and worktree scopes: filter.*, diff.*.textconv/command, diff.external, core.sshCommand,
+# core.pager, pager.*, credential helpers, gpg.*) one per line and returns 0 when found or when
+# config cannot be read (fail closed). Used to skip untrusted transcript-derived repos before
+# `git status`, `git log`, or sweep runs.
 _session_unsafe_local_config() {
   local repo="$1" names hits
-  names="$(git -C "$repo" config --local --includes --name-only --list 2>/dev/null)" || {
+  names="$(git -C "$repo" config --includes --show-scope --name-only --list 2>/dev/null)" || {
     printf '%s\n' "unreadable-local-config"
     return 0
   }
+  names="$(printf '%s\n' "$names" | awk -F'\t' '$1 == "local" || $1 == "worktree" { print $2 }')"
   hits="$(printf '%s\n' "$names" \
-    | grep -iE '^(filter\.|diff\.[^.]+\.(textconv|command)$|diff\.external$|core\.sshcommand$|core\.pager$|pager\.|credential(\..+)?\.helper$)' \
+    | grep -iE '^(filter\.|diff\.[^.]+\.(textconv|command)$|diff\.external$|core\.sshcommand$|core\.pager$|pager\.|credential(\..+)?\.helper$|gpg\.)' \
     | awk '!seen[$0]++')"
   [ -n "$hits" ] || return 1
   printf '%s\n' "$hits"
@@ -975,9 +979,10 @@ cmd_session() {
   if [ -n "$transcript" ]; then
     [ -f "$transcript" ] || { echo "wrap.sh session --transcript: '$transcript' is not a file" >&2; return 64; }
     # Repos named by transcript text get read-only git with no repo-configured program: env config
-    # outranks every repo config file, so a planted core.fsmonitor or hooksPath never runs.
-    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
-      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null
+    # outranks every repo config file, so a planted core.fsmonitor, hooksPath or log.showSignature never runs.
+    export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=false \
+      GIT_CONFIG_KEY_1=core.hooksPath GIT_CONFIG_VALUE_1=/dev/null \
+      GIT_CONFIG_KEY_2=log.showSignature GIT_CONFIG_VALUE_2=false
     tjson="$(_session_transcript_json "$transcript")"
     [ -n "$tjson" ] || tjson='null'
     # A repo named on the command line is not gathered twice: compare symlink-free paths.

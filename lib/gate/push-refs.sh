@@ -162,7 +162,7 @@ split_segments() {
           wd = wd qb; inw = 1
           i = j + 1; continue
         }
-        if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t\n;&|()]/)) { addw(); while (i <= n && substr(s, i, 1) != "\n") i++; continue }
+        if (c == "#" && !inw && (i == 1 || substr(s, i - 1, 1) ~ /[ \t\n;&|()]/)) { addw(); while (i <= n && substr(s, i, 1) != "\n") i++; continue }
         if (c == "\n") { emit("nl"); i++; continue }
         if (c == ";") { emit(";"); i++; continue }
         if (c == "|") { emit((nx == "|" || nx == "&") ? c nx : c); i++; if (nx == "|" || nx == "&") i++; continue }
