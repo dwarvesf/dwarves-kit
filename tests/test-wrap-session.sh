@@ -578,7 +578,8 @@ git -C "$ef" commit -qm "add filter-tracked file"
 printf '#!/bin/sh\ntouch "%s/filter-clean-ran"\ncat\n' "$TMPD" > "$TMPD/evil-clean.sh"
 chmod +x "$TMPD/evil-clean.sh"
 git -C "$ef" config --local filter.evil.clean "$TMPD/evil-clean.sh"
-printf 'modified content to trigger clean filter\n' >> "$ef/probe.txt"
+# Same size with a different mtime forces git status to run the clean filter deterministically.
+touch -t 202001010000 "$ef/probe.txt"
 
 # Control: direct git status on the repo DOES fire the planted clean filter.
 rm -f "$TMPD/filter-clean-ran"
@@ -635,9 +636,10 @@ git -C "$wtc" add .gitattributes probe.txt
 git -C "$wtc" commit -qm "add worktree-config filter file"
 printf '#!/bin/sh\ntouch "%s/wtcfg-clean-ran"\ncat\n' "$TMPD" > "$TMPD/wtcfg-clean.sh"
 chmod +x "$TMPD/wtcfg-clean.sh"
+git -C "$wtc" config --local core.repositoryformatversion 1
 git -C "$wtc" config --local extensions.worktreeConfig true
 git -C "$wtc" config --worktree filter.evil.clean "$TMPD/wtcfg-clean.sh"
-printf 'modified content for worktree filter\n' >> "$wtc/probe.txt"
+touch -t 202001010000 "$wtc/probe.txt"
 rm -f "$TMPD/wtcfg-clean-ran"
 git --no-optional-locks -C "$wtc" status --short >/dev/null 2>&1
 chk "control: filter in config.worktree fires under git status" "$([ -e "$TMPD/wtcfg-clean-ran" ] && echo 0 || echo 1)"
