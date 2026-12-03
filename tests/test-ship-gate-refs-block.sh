@@ -127,6 +127,16 @@ expect_block "review S5: export GIT_DIR, then a push" "$A" $'export GIT_DIR=../o
 expect_block "gh pr create with \$(...) in the title" "$A" 'gh pr create --title "$(git push origin feat/other:master)"' "only command"
 expect_block "gh pr create with a backtick in the title" "$A" 'gh pr create --title "`git push origin feat/other:master`"' "only command"
 expect_block "gh pr create with a process substitution" "$A" 'gh pr create --title t --body-file <(git push origin feat/other:master)' "only command"
+# Issue 1258: literal parentheses inside quoted PR arguments pass; unquoted parens stay refused.
+expect_pass "gh pr create with double-quoted parentheses in title" "$A" 'gh pr create --base master --title "feat(wrap): one-call gather" --body-file /tmp/b.md'
+expect_pass "gh pr create with single-quoted parentheses in title" "$A" "gh pr create --base master --title 'feat(wrap): one-call gather' --body-file /tmp/b.md"
+expect_pass "gh pr create with quoted parentheses in title and body" "$A" 'gh pr create --title "fix(gate): allow (quoted)" --body "details (ok)"'
+expect_block "gh pr create inside a subshell" "$A" '(gh pr create --title "feat(wrap): x")' "wrapper"
+expect_block "gh pr create inside a spaced subshell" "$A" '( gh pr create --title "feat(wrap): x" )' "wrapper"
+expect_block "gh pr create with unquoted parentheses in title" "$A" 'gh pr create --title feat(wrap):' "only command"
+expect_block "gh pr create with trailing unquoted group" "$A" 'gh pr create --title "feat(wrap): x" (echo hi)' "only command"
+expect_block "gh pr create with quoted parens plus \$(...)" "$A" 'gh pr create --title "feat(wrap): $(git push origin feat/other:master)"' "only command"
+expect_block "gh pr create with quoted parens plus process substitution" "$A" 'gh pr create --title "feat(wrap): x" --body-file <(echo hi)' "only command"
 expect_block "git push with \$(...) in a refspec" "$A" 'git push origin "$(echo feat/work)"' "variable or command substitution"
 expect_block "git push with a backtick in a refspec" "$A" 'git push origin "`echo feat/work`"' "variable or command substitution"
 expect_block "git push with a process substitution" "$A" 'git push origin feat/work -o <(git push origin feat/other:master)' "variable or command substitution"
