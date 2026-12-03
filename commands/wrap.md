@@ -27,7 +27,7 @@ bin/wrap session --summary [--transcript <transcript>] --mark-dir "$scratch" [--
 - `--mark-dir` is step 0's check for activity before the wrap, taken per repo before the repo is read. It records each writer mark as `writers_mark="$scratch/writers-<repo-key>.json"`, the repo's absolute path without its leading slash and with `/` as `-`; the `writers` line prints the path. Its `foreign_activity` (an `index.lock`, or a reflog row newer than the session start in any worktree except the session's own, the main checkout included) stops the repo exactly as the landing pass describes. The `--transcript` start epoch is the target session's real start; without a transcript, pass `--since` with the time this wrap started.
 - `--summary` prints every field this command reads, one fact per line. Read it once. `--json` prints the same gather as one `wrap-session/1` document for a tool; never re-read either with `jq`.
 
-The gather holds config knobs, activity-log state, the named PRs, and per repo the checkout, dirty files, worktrees, writer facts, active board rows, handoffs, own open PRs with check totals and gates, recent merge deploy state, and the sweep report. Treat it as facts, not as proof of intent. Rows this session did not touch stay untouched.
+The gather holds config knobs, activity-log state, the named PRs, and per repo the checkout, dirty files, worktrees, writer facts, active board rows, handoffs, own open PRs with check totals and gates, recent merge deploy state, the sweep report, and `plan` lines (what wrap would merge, flip, carry, or clean). Treat it as facts, not as proof of intent. Rows this session did not touch stay untouched.
 
 **What the gather replaces.** Run none of these when the gather covers the fact: `git status`, `git log`, `git for-each-ref` or any other git read; `wrap scan` or a `wrap apply` dry run (the summary's `sweep` lines carry its verdicts); a grep, `rg`, `jq`, Glob or Read over the transcript or to find a repo; a re-read of the gather; `gh pr view` or `gh run list` one PR at a time (put the PR in `--prs`); a `--help` call. The target is 10 lead calls per wrap: this file, the digest, the gather with the miner beside it, the one step 7b lookup, one `flick-7b`, and only the writes a decision needs.
 
@@ -84,7 +84,7 @@ When any write step ran, run one final read-only gather over the same repos befo
 
 **Where each detail comes from.** Every count, PR number, PR purpose, and actor in the report comes from the gather (a live PR row: `title`, `author`, `merged_by`, state) or a verbatim line of the recall digest. The miner's claims are leads: check each against the gather or the digest before it enters the report. A detail you cannot check stays out; never guess it. A PR's purpose is its live title, not a summary of the transcript. An actor is the gather's `author` or `merged_by`, or the digest line that names who acted: the operator, the session, a bot, or a worker are different actors.
 
-Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh <file>`. Fix or do what the lint names, then re-run. Never read the lint's source; when it cannot run, say so in one `SKIPPED` FYI row. The shape is:
+Draft the skim-first report, write it to scratch. Run the lint before printing: `bash lib/wrap/report-lint.sh [--gather <gather.json>] <file>`. Fix or do what the lint names, then re-run. Never read the lint's source; when it cannot run, say so in one `SKIPPED` FYI row. The shape is:
 
 ```markdown
 ## Wrap: <session slug, 3 to 6 words>
@@ -129,6 +129,7 @@ Rules that the lint and operator rely on:
 - Status words stay uppercase: `NOTHING`, `DEPLOYED`, `MERGED, NOT DEPLOYED`, `OPEN`, `PULL BLOCKED`.
 - Prose is STE-lite: sentences of 20 words or fewer, active voice, one topic per bullet, no filler.
 - `What happened` quotes real proof output, never only "tests pass". Use `## How I verified it` output where a follow-through commit carries it.
+- **Planned writes.** Account for every `plan` line in the gather (merge, flip, carry, clean): state what wrap merged, flipped, carried, or cleaned, or in a dry run / when skipped, what it would do. Never invent a planned write the gather lacks (for example, holding a board flip when `board none`).
 - `Shipped`, `Left alone`, and `FYI` are tables; `- NOTHING` replaces the whole table.
 - `Left alone` comes from the final gather, never memory. This pass's residue gets rows; foreign residue collapses to one count row unless `wide`.
 - Every `FYI` row OPENS WITH ITS TAG in caps: `SKIPPED`, `STATE`, or `INCIDENT`. **`FYI` carries no ask.** A follow-up lives in the report, and the report is its home; it never mints a board row or a staging block. Name a home only when one already exists.

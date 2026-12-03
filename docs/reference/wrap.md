@@ -36,7 +36,7 @@ Each row below was read from the verb's source in `lib/wrap/`.
 | Merge one green PR of mine | `wrap merge --apply [--pr <N>] <repo>` | Squash-merges exactly one PR per call, pinned to the head it gated. It takes exactly one `<repo>` path. Only PRs I authored count; `--pr` naming another author's PR is refused. With `--pr`, exit 0 means that PR merged; a SKIP or nothing eligible exits 4. After a merge it fast-forwards the checkout it was handed the way `land` does (`_land_ff_pull`, ff-only, never forced): `pulled <repo>: <sha subject>`. `--no-pull` skips it and prints `SKIP pull: --no-pull; <repo> not pulled, run: wrap apply --apply --pull-only <repo>`; a checkout off the default branch, or a pull that cannot fast-forward, prints `PULL BLOCKED: ...` with the same command. None of these changes the exit code. A dry run, `--repo <owner>/<name>` (no checkout) and a call that merged nothing never pull. |
 | The PR is a draft | `wrap merge --apply --pr <N> <repo>` | Runs `gh pr ready` first. Without `--pr`, a draft is skipped. |
 | Report repo state | `wrap scan <repo> [<repo>...]` | Prints ahead and behind counts, dirty files, worktrees, local branches, and my open PRs. It refreshes with `git fetch --prune`, so it is report-only for the worktree, not a no-write gather. |
-| Gather the session-close facts as JSON | `wrap session --json [--follow-mode lanes\|all] <repo> [<repo>...]` | Read-only. Prints one `wrap-session/1` document: config knobs, activity-log state, and per repo checkout state, active board rows, handoffs, the origin and GitHub slug, own open PRs with links, check totals and gates, recent merge deploy state, and the sweep report. It prefers `wrap sweep --json` and otherwise falls back to read-only local inventory text; neither path fetches. |
+| Gather the session-close facts as JSON or summary | `wrap session --json\|--summary [--transcript <jsonl>] [--prs <owner/name#n>,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes\|all] [<repo>...]` | Read-only (except `--mark-dir`, which writes writer marks into the scratch directory before reading each repo). `--json` prints one `wrap-session/1` document; `--summary` prints the same facts one per line. `--transcript` reads the target session and its subagent transcripts for repos, PR URLs, acted PRs, and the opening epoch; `--prs` adds named PRs read live in one batched GraphQL call. Per repo it gathers checkout state, active board rows, handoffs, origin and GitHub slug, own open PRs with check totals and gates, recent merge deploy state, sweep report, and planned writes. Neither sweep path fetches. |
 | Re-check whether another writer is active | `wrap session --writers --check-mark STATE [--self WT]... [--text] <repo>` | Prints one `wrap-writers/1` document: one row per worktree other than the session's own, except the main checkout, which is never excluded. Each row carries that worktree's `index.lock` state and HEAD-reflog identity compared with the mark. `wrap session --writers --mark STATE [--self WT]... <repo>` records the mark in scratch state. `--since EPOCH` remains the stateless fallback. `--text` prints the same facts as text. |
 | Tidy a repo, preview first | `wrap apply <repo>` | Dry run by default. Prints `WOULD ...` lines. Add `--apply` to write. |
 | Remove merged worktrees, all sessions | `wrap apply --apply --worktrees <repo>` | Removes every clean, non-detached worktree whose branch is proven merged, then deletes the branch. Other sessions' worktrees qualify too. A worktree holding uncommitted work (including untracked files when `status.showUntrackedFiles=no`), skip-worktree or assume-unchanged entries (including sparse checkouts), an initialized submodule, a gitlink with a `.git` on disk, or a non-empty git-dir `modules/` directory, a non-regenerable ignored path (anything outside the build-cache list or an identical `.claude/` copy under non-symlinked directories in the main checkout), an odd path, a status that fails or changes right before removal, or an unreadable check is kept with its branch. |
@@ -317,63 +317,50 @@ Invoke the skill named by `wrap.after`, read back in step -1, through the Skill 
 Print the skim-first block below. It is the single reply for this command's landing; there is no separate per-step report. Step 10 alone prints a second, `## Follow-through:` report after background work, and only when it runs.
 
 ```
-## Wrap: <session slug, 3 to 6 words>
+## Wrap: session wrap follow-ups
 
-✅ **Needs you:** NOTHING
-   -- or --
-🔴 **Needs you:**
-a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <the one command or the decision>.
-b. ...
+**Result:** Landed the session PR, flipped DK-101, and kept foreign worktrees untouched.
+
+✅ **Needs you:** NOTHING (walked: digest 4 replies, miner 2 actions)
 
 **What happened**
-- **<workstream>**: <the problem as the operator saw it>. <root cause in one clause>. <what changed>. <how it was proven>.
+- **wrap-session**: Added one-call gather flags. Proof: `test-wrap-session: all 159 passed`.
 
 **Shipped**
 | Repo | PR | Merge | Deploy |
 |---|---|---|---|
-| <repo> | #<pr> | <sha> | DEPLOYED <run or fleet line> |
-| <repo> | #<pr> | <sha> | 🟡 MERGED, NOT DEPLOYED |
-| <repo> | #<pr> | | OPEN |
-   -- or --
-- NOTHING
+| devkit | #1257 | 74475fb1 | DEPLOYED push-main |
+| devkit | #1261 | 64ca6ef7 | 🟡 MERGED, NOT DEPLOYED |
+| devkit | #1262 | | OPEN |
 
 **Left alone:**
 | Repo | Item | Owner | Why |
 |---|---|---|---|
-| <repo> | <this pass's own file / worktree / branch> | this pass | <why it stayed>, PULL BLOCKED |
-| <repo> | <n> foreign worktrees, <m> foreign branches, <k> dirty files | other sessions | untouched (`/kit:wrap wide` lists them) |
-   -- or --
-- NOTHING
+| devkit | feat/follow-up | this pass | PULL BLOCKED |
+| devkit | 2 foreign worktrees, 1 foreign branch, 0 dirty files | other sessions | untouched (`/kit:wrap wide` lists them) |
 
-**Built:** BUILT <label> ENHANCE <home>: <file, insertion point> (lane=tiny, verified: <check>, <commit>)
-   -- or -- NOTHING: no candidates
-   -- or -- SKIPPED: distill off
-   -- or -- SKIPPED: <why the step did not run>
-   -- or, for two or more candidates --
-**Built:**
-- BUILT <label> ENHANCE <home>: <file, insertion point> (lane=tiny, verified: <check>, <commit>)
-- BUILT <label> ENHANCE <home>: <file, insertion point> (lane=normal, verified: <check>, <PR>)
-- REPORTED <label> NEW (precedent: nothing matched): <path> (lane=bug, reported: <one-line why>)
-- REPORTED <label> NEW (precedent: nothing matched): <path> (lane=full, reported: owes a spec and a review)
-- REPORTED <label> NEW (precedent: nothing matched): <path> (lane=normal, reported: build_candidates off)
-- NOTE <label> ENHANCE <home>: PROSE-ONLY: <why no mechanism was missing>, <memory note or doc written>
-- NOTE <label> ENHANCE <home>: covered, pointer added at <file> (lane=tiny, verified: <check>, <commit>)
+**Built:** BUILT wrap-hint ENHANCE devkit: lib/wrap/wrap.sh usage (lane=tiny, verified: bash tests/test-wrap-session.sh, a1b2c3d)
 
-**Seam:** <side> <skill name> ran: <its one-line outcome>
-   -- or -- NOTHING: no seam configured
-   -- or -- SKIPPED: distill off
-   -- or -- SKIPPED: <why>
+**Seam:** NOTHING: no seam configured
 
 **FYI:**
 | Tag | Fact | Home |
 |---|---|---|
-| SKIPPED | <the step that did not run> | <where its output went instead> |
-| STATE | <a fact the operator meets next time: a knob value, a dirty checkout, a local-only file> | <an existing file or row that already holds it, else empty> |
-| INCIDENT | <what went wrong during this pass>, <how it was resolved> | |
-| STATE | handoffs: archived <file>, kept <file> (<n> items open) | <the archive path, or the kept file> |
-   -- or --
-- NOTHING
+| SKIPPED | Retro skipped because no spec cycle shipped. | |
+| STATE | Handoffs archived `done.md` and kept `open.md` with 1 item open. | `_meta/handoffs/open.md` |
+| INCIDENT | Pull hit a stale lock and cleared on retry. | |
 ```
+
+Variant shapes for sections with alternatives:
+
+- **Needs you** when operator action is required: `🔴 **Needs you:**` followed by `a. DECIDE | RUN | REVIEW | UNBLOCK <what>. <why it sits with the operator>. <the one command or the decision>.`
+- **Shipped**, **Left alone**, or **FYI** when empty: replace the whole table with `- NOTHING`.
+- **Built:** whole-outcome inline forms are `NOTHING: no candidates`, `SKIPPED: distill off`, or `SKIPPED: <why>`. Multiple candidates use a bare `**Built:**` header followed by `- ` bullets:
+  - `BUILT <label> ENHANCE <home>: <file, insertion point> (lane=tiny|normal, verified: <check>, <commit or PR>)`
+  - `REPORTED <label> NEW (precedent: nothing matched): <path> (lane=<lane>, reported: <one-line why>)`
+  - `NOTE <label> ENHANCE <home>: PROSE-ONLY: <why no mechanism was missing>, <memory note or doc written>`
+  - `NOTE <label> ENHANCE <home>: covered, pointer added at <file> (lane=tiny, verified: <check>, <commit>)`
+- **Seam:** `<side> <skill name> ran: <its one-line outcome>`, `NOTHING: no seam configured`, `SKIPPED: distill off`, or `SKIPPED: <why>`.
 
 - `Needs you` leads and is always present, even as `NOTHING`. It is a lettered action list; it sits at the top, ahead of every other section, because this report is read from the top and the items are the whole point.
 - **Admission test, run it on every drafted item before the report prints.** An item earns a place in `Needs you` only when the operator is the ONLY one who can do it. Three classes qualify: it needs a human credential or presence (a root password, a GUI, 2FA, a physical device); it is irreversible and outward-facing (send the email, charge the card, terminate the host, delete in production); or it is a judgment whose options carry different irreversible outcomes. Step 10's second report adds one more: `REVIEW #<pr>` for a full-lane draft PR step 10 built and never merges. Everything else fails the test. For each failing item, RUN IT NOW, then move it to `What happened` in the past tense. Merging your own green PR, pulling the default branch, installing what you just merged, dispatching an established deploy, and rerunning a check all fail the test: they are work, and the report is written after the work, not instead of it.

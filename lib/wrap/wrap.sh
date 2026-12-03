@@ -3,7 +3,7 @@
 # touched, with sixteen verbs:
 #
 #   wrap.sh scan  [--under <root>]... <repo> [<repo>...]    report only, exit 0
-#   wrap.sh session --json [--follow-mode lanes|all] <repo> [<repo>...]   one read-only session gather, schema wrap-session/1
+#   wrap.sh session --json|--summary [--transcript <jsonl>] [--prs <owner/name#n>,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes|all] [<repo>...]   one read-only session gather, schema wrap-session/1
 #   wrap.sh session --writers [--since <epoch>] [--check-mark <state>] [--mark <state>] [--self <worktree>]... [--text] <repo>   live per-worktree foreign-writer facts, schema wrap-writers/1
 #   wrap.sh apply [--apply] [--worktrees] [--archive-unmerged] [--archive-worktrees] [--pull-only|--no-pull] [--own <path>]... [--under <root>]... <repo> [...]  dry-run by default
 #   wrap.sh sweep [--apply] [--worktrees] [--json] [--no-fetch] [<root>...]  sweep repos under roots (or wrap.sweep_roots), dry-run default

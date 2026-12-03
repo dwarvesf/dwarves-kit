@@ -162,7 +162,7 @@ split_segments() {
           wd = wd qb; inw = 1
           i = j + 1; continue
         }
-        if (c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t\n;&|()]/)) { addw(); while (i <= n && substr(s, i, 1) != "\n") i++; continue }
+        if (c == "#" && !inw && (i == 1 || substr(s, i - 1, 1) ~ /[ \t\n;&|()]/)) { addw(); while (i <= n && substr(s, i, 1) != "\n") i++; continue }
         if (c == "\n") { emit("nl"); i++; continue }
         if (c == ";") { emit(";"); i++; continue }
         if (c == "|") { emit((nx == "|" || nx == "&") ? c nx : c); i++; if (nx == "|" || nx == "&") i++; continue }
@@ -211,7 +211,7 @@ sawship=0
 # redirect, a VAR=value prefix, cd, a group, a subshell) refuses, so a step that rewrites git config,
 # a hook, the environment or the directory cannot ride along with a push.
 nseg=0; nshipc=0
-segI=(); segFr=(); segFirst=(); segText=(); segTerm=(); segShip=()
+segI=(); segFr=(); segFirst=(); segText=(); segMask=(); segTerm=(); segShip=()
 while IFS=$'\037' read -r seg mseg wrds fr term; do
   [ -n "${seg//[[:space:]]/}" ] || continue
   [ "$nseg" -gt 0 ] && [ "$nshipc" != "$ship0" ] && segShip[$((nseg - 1))]=1   # the previous segment shipped
@@ -220,7 +220,7 @@ while IFS=$'\037' read -r seg mseg wrds fr term; do
   # skip leading VAR=value words
   i=0; while [ "$i" -lt "${#tok[@]}" ] && printf '%s' "${tok[$i]}" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*='; do i=$((i+1)); done
   first="${tok[$i]:-}"; first="${first##*/}"   # /usr/bin/git is git
-  segI[$nseg]="$i"; segFr[$nseg]="$fr"; segFirst[$nseg]="${tok[$i]:-}"; segText[$nseg]="$seg"; segTerm[$nseg]="$term"; segShip[$nseg]=0
+  segI[$nseg]="$i"; segFr[$nseg]="$fr"; segFirst[$nseg]="${tok[$i]:-}"; segText[$nseg]="$seg"; segMask[$nseg]="$mseg"; segTerm[$nseg]="$term"; segShip[$nseg]=0
   nseg=$((nseg + 1))
   has_git_push=0; has_gh_create=0
   for ((k=0; k<${#tok[@]}; k++)); do
@@ -342,8 +342,11 @@ done <<< "$SEGS"
 one_ok=1
 { [ "$parsed" = 1 ] && [ "$nshipc" = 1 ] && [ "$nseg" -ge 1 ] && [ "$nseg" -le 2 ] && [ "${segShip[0]:-0}" = 1 ]; } || one_ok=0
 { [ "${segI[0]:-1}" = 0 ] && [ "${segFr[0]:-1}" = 0 ]; } || one_ok=0
-# no substitution in the push or PR step itself, quoted or not: `gh pr create --title "$(git push ...)"`
-case "${segText[0]:-}" in *'$'*|*'`'*|*'('*|*')'*) one_ok=0 ;; esac
+# no substitution in the push or PR step itself, quoted or not: `gh pr create --title "$(git push ...)"`.
+# Literal parentheses inside quoted arguments (e.g. `gh pr create --title "feat(wrap): ..."`) are
+# blanked in segMask; unquoted parentheses (subshells, grouping, process substitution) stay refused.
+case "${segText[0]:-}" in *'$'*|*'`'*) one_ok=0 ;; esac
+case "${segMask[0]:-}" in *'('*|*')'*) one_ok=0 ;; esac
 if [ "$nseg" = 2 ]; then
   [ "${segTerm[0]}" = "|" ] || one_ok=0
   case "${segFirst[1]}" in tail|head|cat|grep) ;; *) one_ok=0 ;; esac   # the bare word: ../bin/cat is not cat

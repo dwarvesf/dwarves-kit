@@ -20,7 +20,7 @@
 # nothing". That distinction is the same one in
 # ops-toolkit/research/2026-09-09-checks-need-a-third-state.md, and this file had the bug.
 #
-# Usage: report-lint.sh [<file>]   (reads stdin when no file is given)
+# Usage: report-lint.sh [--gather <wrap-session.json>] [<file>]   (reads stdin when no file is given)
 # Exit:  0 clean, 1 a finding (each printed as `line <n>: <reason>` on stderr), 2 usage.
 
 set -uo pipefail
@@ -51,12 +51,31 @@ PROSE_ONLY_MIN_REASON=12
 # the item is not asking permission, it is reporting what stands in the way.
 BLOCKER_RE='blocked (on|by)|waiting on|needs? (your|a) (password|credential|2fa|approval from|signature)|only you can|requires (a )?human|cannot (run|reach|access)|no (credential|access|token)|fails? with|permission denied'
 
-_usage() { echo "usage: report-lint.sh [<file>]   (stdin when no file)" >&2; exit 2; }
+_usage() { echo "usage: report-lint.sh [--gather <wrap-session.json>] [<file>]   (stdin when no file)" >&2; exit 2; }
 
-src="${1:-}"
+gather_file=""
+src=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) _usage ;;
+    --gather)
+      [ $# -ge 2 ] || _usage
+      gather_file="$2"; shift 2 ;;
+    --gather=*)
+      gather_file="${1#--gather=}"; shift ;;
+    -*) _usage ;;
+    *)
+      [ -z "$src" ] || _usage
+      src="$1"; shift ;;
+  esac
+done
+if [ -n "$gather_file" ]; then
+  [ -f "$gather_file" ] || { echo "report-lint.sh: --gather is not a file: $gather_file" >&2; exit 2; }
+  jq -e '.schema == "wrap-session/1"' "$gather_file" >/dev/null 2>&1 \
+    || { echo "report-lint.sh: --gather is not a wrap-session/1 JSON document: $gather_file" >&2; exit 2; }
+fi
 if [ -n "$src" ]; then
   [ -f "$src" ] || { echo "report-lint.sh: not a file: $src" >&2; exit 2; }
-  case "$src" in -h|--help) _usage ;; esac
   input="$(cat "$src")"
 else
   input="$(cat)"
@@ -565,6 +584,63 @@ while IFS= read -r _p_line; do
   esac
   [ -n "$_p_text" ] && _ste_check "$_p_lineno" "$_p_text" "$_p_line"
 done <<< "$input"
+
+# Planned writes coverage (optional --gather <wrap-session.json>): every active planned write
+# (merge, flip, carry, clean) the gather identified must appear in the report so a dry run or
+# short report never drops what wrap would merge, flip, carry, or clean.
+if [ -n "$gather_file" ]; then
+  _pw_items="$(jq -r '
+    .repos[]? | select(.is_repo == true and (.skipped_unsafe_config != true)) | .planned_writes // empty |
+    (.merge[]? | select((.action == "merge" or .action == "merge_no_pull") and .session_acted != false) | "merge\t#\(.pr)"),
+    ((.flip // []) as $fl |
+      if ($fl | length) == 0 then empty
+      elif (($fl | length) > 5) and (all($fl[]; .matched_transcript != true)) then "flip_any\tboard"
+      else ($fl[] | select(.action == "flip") | "flip\t\(.id)") end),
+    (.carry[]? | select(.action == "carry") |
+      if .kind == "stray_lines" then "carry\t\(.path)"
+      else "carry_commits\t\(.branch)" end),
+    (.clean[]? | select(.action == "remove" or .action == "pull") |
+      if .kind == "pull" then "clean_pull\t\(.branch)"
+      else "clean\t\(.name)" end)
+  ' "$gather_file" 2>/dev/null)"
+  while IFS=$'\t' read -r _pw_kind _pw_val; do
+    [ -n "$_pw_kind" ] && [ -n "$_pw_val" ] || continue
+    _pw_ok=0
+    case "$_pw_kind" in
+      merge)
+        printf '%s\n' "$input" | grep -qE "(^|[^0-9])${_pw_val}([^0-9]|$)" && _pw_ok=1 ;;
+      flip)
+        printf '%s\n' "$input" | grep -qF -- "$_pw_val" && _pw_ok=1 ;;
+      flip_any)
+        printf '%s\n' "$input" | grep -qiE '\b(board|flip|[A-Z]{2,}-[0-9]+)\b' && _pw_ok=1 ;;
+      carry)
+        _pw_base="${_pw_val##*/}"
+        if printf '%s\n' "$input" | grep -qF -- "$_pw_val" || printf '%s\n' "$input" | grep -qF -- "$_pw_base"; then
+          _pw_ok=1
+        fi ;;
+      carry_commits)
+        printf '%s\n' "$input" | grep -qiE '\b(stray|carry|ahead)\b' && _pw_ok=1 ;;
+      clean)
+        case "$_pw_val" in
+          /*)
+            _pw_base="${_pw_val##*/}"
+            if printf '%s\n' "$input" | grep -qF -- "$_pw_val" || printf '%s\n' "$input" | grep -qF -- "$_pw_base"; then
+              _pw_ok=1
+            fi ;;
+          *)
+            printf '%s\n' "$input" | grep -qF -- "$_pw_val" && _pw_ok=1 ;;
+        esac ;;
+      clean_pull)
+        printf '%s\n' "$input" | grep -qiE '\b(pull|fast-forward|behind)\b' && _pw_ok=1 ;;
+    esac
+    if [ "$_pw_ok" -eq 0 ]; then
+      echo "line 0: planned write (${_pw_kind}) from gather is omitted from report: ${_pw_val}; state what wrap merged, flipped, carried, or cleaned (or would in a dry run)" >&2
+      findings=$((findings + 1))
+    fi
+  done <<EOF_PW_ITEMS
+$_pw_items
+EOF_PW_ITEMS
+fi
 
 if [ "$findings" -gt 0 ]; then
   echo "report-lint: ${findings} finding(s), ${warns} warn(s)" >&2

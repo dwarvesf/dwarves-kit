@@ -495,7 +495,70 @@ chk "flick on, step 7b skipped with a reason: no flick row owed" "$([ "$rc" -eq 
 out="$(printf '## Follow-through: t\n\n**Built:** NOTHING: no candidates\n' | KIT_CONFIG_OPERATOR="$FLICK_ON" bash "$LINT" 2>&1)"; rc=$?
 chk "flick on, a follow-through report owes no flick row" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 
+# Item 1: the docs/reference/wrap.md report example passes report-lint cleanly.
+doc_ex="$(awk '/^## Wrap: /{f=1} f && /^```$/{exit} f{print}' "$KIT_DIR/docs/reference/wrap.md")"
+out="$(printf '%s\n' "$doc_ex" | KIT_CONFIG_OPERATOR="$FLICK_OFF" bash "$LINT" 2>&1)"; rc=$?
+chk "docs/reference/wrap.md example passes report-lint" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 
+# Item 2: planned writes from a gather fixture (merge, flip, carry, clean) must appear in the report.
+make_clone pw rmain main main
+pw_repo="$TMPD/clone-pw"
+mkdir -p "$pw_repo/_meta"
+cat > "$pw_repo/_meta/BACKLOG.md" <<'BOARD'
+| ID | Title | State |
+|---|---|---|
+| DK-701 | planned write test row | executing |
+BOARD
+printf 'CHANGELOG.md merge=union\n' > "$pw_repo/.gitattributes"
+printf 'base\n' > "$pw_repo/CHANGELOG.md"
+git -C "$pw_repo" add .gitattributes CHANGELOG.md
+git -C "$pw_repo" commit -qm "chore: add union changelog"
+printf 'stray line\n' >> "$pw_repo/CHANGELOG.md"
+pw_fake="$TMPD/fake-wrap-pw"
+cat > "$pw_fake" <<FAKE
+#!/usr/bin/env bash
+[ "\${1:-}" = sweep ] && { cat "$KIT_DIR/tests/fixtures/wrap-sweep-fixture.json"; exit 0; }
+exit 64
+FAKE
+chmod +x "$pw_fake"
+pw_pr7='{"number":7,"title":"feat: green pr","headRefName":"feat/wrap","headRefOid":"deadbeefcafe1234567890abcdef1234567890ab","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"name":"test","conclusion":"SUCCESS"}],"isDraft":false}'
+pw_gather="$TMPD/pw-gather.json"
+WRAP_SESSION_WRAP_BIN="$pw_fake" GH_STUB_PR_7="$pw_pr7" "$WRAP" session --json "$pw_repo" > "$pw_gather" 2>/dev/null
+pw_sum="$(WRAP_SESSION_WRAP_BIN="$pw_fake" GH_STUB_PR_7="$pw_pr7" "$WRAP" session --summary "$pw_repo" 2>/dev/null)"
+chk "gather JSON carries planned_writes for merge, flip, carry and clean" \
+  "$(jq -e '.repos[0].planned_writes | (.merge | length) == 1 and (.flip | length) == 1 and (.carry | length) == 2 and (.clean | length) >= 1' "$pw_gather" >/dev/null 2>&1; echo $?)"
+chk_has "gather summary prints planned merge" "$pw_sum" "plan merge #7"
+chk_has "gather summary prints planned flip" "$pw_sum" "plan flip DK-701"
+chk_has "gather summary prints planned carry stray_lines" "$pw_sum" "plan carry stray_lines CHANGELOG.md"
+chk_has "gather summary prints planned carry stray_commits" "$pw_sum" "plan carry stray_commits main ahead=1"
+chk_has "gather summary prints planned clean" "$pw_sum" "plan clean worktree fix/a"
+
+# A report that omits the gather's planned writes fails report-lint --gather.
+out="$(_report '✅ **Needs you:** NOTHING (walked: digest 2 replies, miner 1 action)' 'Reviewed the repo.' | KIT_CONFIG_OPERATOR="$FLICK_OFF" bash "$LINT" --gather "$pw_gather" 2>&1)"; rc=$?
+chk "report omitting gather planned writes fails report-lint --gather" "$([ "$rc" -eq 1 ] && echo 0 || echo 1)"
+chk_has "omission names planned merge #7" "$out" "#7"
+chk_has "omission names planned flip DK-701" "$out" "DK-701"
+chk_has "omission names planned carry CHANGELOG.md" "$out" "CHANGELOG.md"
+chk_has "omission names planned clean fix/a" "$out" "fix/a"
+
+# A report that accounts for every planned write passes report-lint --gather.
+pw_good="$(cat <<'RPT'
+## Wrap: planned writes covered
+
+**Result:** Planned merge #7, flip DK-701, carry CHANGELOG.md, and clean merged worktrees and branches.
+
+✅ **Needs you:** NOTHING (walked: digest 2 replies, miner 1 action)
+
+**What happened**
+- **planned**: Would merge #7, flip DK-701, carry stray lines in `CHANGELOG.md`, and clean `fix/a`, `chore/e`, and `docs/f`.
+
+**Built:** NOTHING: no candidates
+
+**Seam:** NOTHING: no seam configured
+RPT
+)"
+out="$(printf '%s\n' "$pw_good" | KIT_CONFIG_OPERATOR="$FLICK_OFF" bash "$LINT" --gather "$pw_gather" 2>&1)"; rc=$?
+chk "report stating every planned write passes report-lint --gather" "$([ "$rc" -eq 0 ] && echo 0 || echo 1)"
 
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-report-lint: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi

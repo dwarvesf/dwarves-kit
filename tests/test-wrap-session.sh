@@ -496,6 +496,184 @@ out="$(HOME="$TMPD/fakehome" gather --json --mark-dir "$TMPD/fakehome" "$clone" 
 chk "a --mark-dir equal to \$HOME is refused" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
 chk_has "the refusal says why" "$out" "inside a git work tree"
 
+# ===========================================================================
+echo "=== usage text and LOW review findings (leading zero, GraphQL errors, globs) ==="
+# ===========================================================================
+help_out="$("$WRAP" session --help 2>&1)"
+chk_has "session --help documents --summary" "$help_out" "--summary"
+chk_has "session --help documents --transcript" "$help_out" "--transcript"
+chk_has "session --help documents --prs" "$help_out" "--prs"
+chk_has "session --help documents --mark-dir" "$help_out" "--mark-dir"
+
+# LOW 7: leading-zero and zero PR refs are refused before GraphQL.
+for zref in 'acme/ops#007' 'acme/ops#0' 'https://github.com/acme/ops/pull/007'; do
+  out="$(gather --json --prs "$zref" "$clone" 2>&1)"; rc=$?
+  chk "leading-zero ref '$zref' is refused with exit 64" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
+done
+
+# LOW 8: two failing PRs in the same repo keep their own error messages; repo-level errors still apply.
+gql_two='{"data":{"r0":{"p1":null,"p2":null},"r1":null},"errors":[{"type":"NOT_FOUND","path":["r0","p1"],"message":"no PR 1"},{"type":"NOT_FOUND","path":["r0","p2"],"message":"no PR 2"},{"type":"NOT_FOUND","path":["r1"],"message":"no repo r1"}]}'
+out="$(GQL_STUB_JSON="$gql_two" GQL_STUB_RC=1 gather --json --prs "acme/ops#1,acme/ops#2,acme/missing#5" "$clone" 2>/dev/null)"; rc=$?
+chk "per-PR GraphQL errors exit 0" "$rc"
+jqok "first PR gets its own error" "$out" '.named_prs.rows[0] | .ref == "acme/ops#1" and .error == "no PR 1"'
+jqok "second PR in same repo gets its own error, not PR 1's" "$out" '.named_prs.rows[1] | .ref == "acme/ops#2" and .error == "no PR 2"'
+jqok "repo-level error applies to PRs under that repo" "$out" '.named_prs.rows[2] | .ref == "acme/missing#5" and .error == "no repo r1"'
+
+# LOW 9: document-level GraphQL error and rate-limit message are preserved.
+out="$(GQL_STUB_JSON='{"message":"API rate limit exceeded"}' GQL_STUB_RC=1 gather --json --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
+jqok "rate-limit document message is preserved" "$out" '.named_prs.rows[0].error == "API rate limit exceeded"'
+out="$(GQL_STUB_JSON='{"errors":[{"message":"Expected NAME, actual: INT"}]}' GQL_STUB_RC=1 gather --json --prs acme/ops#7 "$clone" 2>/dev/null)"; rc=$?
+jqok "document-level GraphQL errors[0].message is preserved" "$out" '.named_prs.rows[0].error == "Expected NAME, actual: INT"'
+
+# LOW 10: glob characters in --prs are never expanded against the filesystem.
+mkdir -p "$TMPD/globdir/acme"
+: > "$TMPD/globdir/acme/ops#1"
+out="$(cd "$TMPD/globdir" && GQL_STUB_JSON="$gql_doc" gather --json --prs 'acme/ops*' "$clone" 2>&1)"; rc=$?
+chk "a glob ref is not expanded against cwd and exits 64" "$([ "$rc" -eq 64 ] && echo 0 || echo 1)"
+chk_has "the refusal names the literal glob pattern" "$out" "'acme/ops*'"
+
+# ===========================================================================
+echo "=== speed: one gh pr list with detail fields avoids N per-PR gh pr view calls ==="
+# ===========================================================================
+full_open='[
+  {"number":10,"title":"one","headRefName":"feat/one","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}],"author":{"login":"me"}},
+  {"number":11,"title":"two","headRefName":"feat/two","headRefOid":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","baseRefName":"main","isDraft":false,"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","reviewDecision":"","statusCheckRollup":[{"name":"ci","status":"IN_PROGRESS"}],"author":{"login":"me"}},
+  {"number":12,"title":"other","headRefName":"feat/other","headRefOid":"cccccccccccccccccccccccccccccccccccccccc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"","statusCheckRollup":[],"author":{"login":"someone-else"}}
+]'
+: > "$TMPD/speed.calls"
+out="$(GH_STUB_CALLS="$TMPD/speed.calls" GH_STUB_OPEN_PRS="$full_open" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$clone" 2>/dev/null)"; rc=$?
+chk "full-detail pr list exits 0" "$rc"
+jqok "full-detail pr list keeps only own PRs with gates and check counts" "$out" '([.repos[0].pull_requests.open_own[].number] == [10,11]) and (.repos[0].pull_requests.open_own[0].gate == "OK") and (.repos[0].pull_requests.open_own[1].checks.pending == 1)'
+chk "full-detail pr list makes zero gh pr view calls" "$([ "$(grep -c '^pr view ' "$TMPD/speed.calls")" -eq 0 ] && echo 0 || echo 1)"
+chk "full-detail pr list makes only one gh api user call" "$([ "$(grep -c '^api user ' "$TMPD/speed.calls")" -eq 1 ] && echo 0 || echo 1)"
+
+# Heavy gh pr list failure (e.g. HTTP 502 on a large repo) falls back to light list + per-PR view.
+mkdir -p "$TMPD/gh-502"
+cat > "$TMPD/gh-502/gh" <<'GH502'
+#!/usr/bin/env bash
+if [ "${1:-} ${2:-}" = "pr list" ] && printf '%s' "$*" | grep -q 'statusCheckRollup'; then
+  printf '%s\n' "$*" >> "${GH_STUB_CALLS:-/dev/null}"
+  exit 1
+fi
+exec "$TMPD_STUB_GH" "$@"
+GH502
+chmod +x "$TMPD/gh-502/gh"
+: > "$TMPD/fallback502.calls"
+pr7_ok='{"number":7,"title":"fallback ok","headRefName":"feat/fb","headRefOid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[{"name":"ci","conclusion":"SUCCESS"}]}'
+out="$(PATH="$TMPD/gh-502:$PATH" GH_STUB_CALLS="$TMPD/fallback502.calls" GH_STUB_PR_7="$pr7_ok" WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$clone" 2>/dev/null)"; rc=$?
+chk "heavy pr list error still exits 0 via per-PR fallback" "$rc"
+jqok "heavy pr list fallback returns own PR with gate OK and no error" "$out" '.repos[0].pull_requests.error == null and .repos[0].pull_requests.open_own[0].number == 7 and .repos[0].pull_requests.open_own[0].gate == "OK"'
+chk "heavy pr list fallback invokes gh pr view for the PR" "$([ "$(grep -c '^pr view 7 ' "$TMPD/fallback502.calls")" -ge 1 ] && echo 0 || echo 1)"
+
+# ===========================================================================
+echo "=== hardening: transcript-derived repos with program-valued local config and submodules ==="
+# ===========================================================================
+make_clone evilfilt rmain main main
+ef="$TMPD/clone-evilfilt"
+ef_p="$(cd "$ef" && pwd -P)"
+printf '*.txt filter=evil\n' > "$ef/.gitattributes"
+printf 'initial\n' > "$ef/probe.txt"
+git -C "$ef" add .gitattributes probe.txt
+git -C "$ef" commit -qm "add filter-tracked file"
+printf '#!/bin/sh\ntouch "%s/filter-clean-ran"\ncat\n' "$TMPD" > "$TMPD/evil-clean.sh"
+chmod +x "$TMPD/evil-clean.sh"
+git -C "$ef" config --local filter.evil.clean "$TMPD/evil-clean.sh"
+# Same size with a different mtime forces git status to run the clean filter deterministically.
+touch -t 202001010000 "$ef/probe.txt"
+
+# Control: direct git status on the repo DOES fire the planted clean filter.
+rm -f "$TMPD/filter-clean-ran"
+git --no-optional-locks -C "$ef" status --short >/dev/null 2>&1
+chk "control: planted filter.evil.clean fires under git status" "$([ -e "$TMPD/filter-clean-ran" ] && echo 0 || echo 1)"
+
+# Transcript-derived gather: must skip the repo BEFORE git status runs, so the marker is never created.
+rm -f "$TMPD/filter-clean-ran"
+ef_t="$TMPD/projects/evilfilt.jsonl"
+jq -cn --arg cwd "$ef_p" '{type:"user",timestamp:"2026-12-01T01:00:00Z",cwd:$cwd,message:{role:"user",content:"hi"}}' > "$ef_t"
+out="$(gather --json --transcript "$ef_t" 2>/dev/null)"; rc=$?
+chk "transcript gather with unsafe filter repo exits 0" "$rc"
+chk "planted filter.evil.clean never fires for a transcript-derived repo" "$([ ! -e "$TMPD/filter-clean-ran" ] && echo 0 || echo 1)"
+jqok "unsafe transcript repo is marked skipped_unsafe_config with the offending key" "$out" '.repos[0].skipped_unsafe_config == true and (.repos[0].unsafe_config_keys | index("filter.evil.clean") != null) and .summary.skipped_unsafe_repos == 1'
+sum="$(gather --summary --transcript "$ef_t" 2>/dev/null)"
+chk_has "summary explains why the transcript repo was skipped" "$sum" "SKIPPED (unsafe local config): filter.evil.clean"
+git -C "$ef" config --local --unset filter.evil.clean
+
+# Other program-valued local config keys are also skipped when transcript-derived.
+for cfg_pair in "diff.x.textconv:/bin/true" "diff.x.command:/bin/true" "core.sshCommand:/bin/true" "core.pager:/bin/true" "credential.helper:/bin/true"; do
+  ck="${cfg_pair%%:*}"; cv="${cfg_pair#*:}"
+  git -C "$ef" config --local "$ck" "$cv"
+  out="$(gather --json --transcript "$ef_t" 2>/dev/null)"
+  jqok "transcript repo with local $ck is skipped" "$out" '.repos[0].skipped_unsafe_config == true'
+  git -C "$ef" config --local --unset "$ck"
+done
+
+# Explicitly named repo on CLI with core.pager is operator-trusted and still gathered.
+git -C "$ef" config --local core.pager cat
+out="$(gather --json "$ef" 2>/dev/null)"
+jqok "CLI-named repo with local core.pager is still gathered" "$out" '.repos[0].is_repo == true and (.repos[0].skipped_unsafe_config // false) == false'
+git -C "$ef" config --local --unset core.pager
+
+# Submodule recursion: git status uses --ignore-submodules=all so a dirty submodule does not recurse.
+make_clone subparent rmain main main
+subp="$TMPD/clone-subparent"
+subc="$TMPD/sub-child"
+mkdir -p "$subc"
+git -C "$subc" init -q -b main; gitc "$subc"
+echo sub > "$subc/s.txt"; git -C "$subc" add s.txt; git -C "$subc" commit -qm sub
+git -c protocol.file.allow=always -C "$subp" submodule -q add "$subc" sub >/dev/null 2>&1
+git -C "$subp" commit -qm "add submodule"
+echo dirty >> "$subp/sub/s.txt"
+out="$(WRAP_SESSION_WRAP_BIN="$fake" "$WRAP" session --json "$subp" 2>/dev/null)"
+jqok "dirty submodule is ignored via --ignore-submodules=all" "$out" '.repos[0].checkout.dirty_files == []'
+
+# Review B2: filter set in config.worktree (extensions.worktreeConfig=true) must also be skipped.
+make_clone wtcfg rmain main main
+wtc="$TMPD/clone-wtcfg"
+wtc_p="$(cd "$wtc" && pwd -P)"
+printf '*.txt filter=evil\n' > "$wtc/.gitattributes"
+printf 'initial\n' > "$wtc/probe.txt"
+git -C "$wtc" add .gitattributes probe.txt
+git -C "$wtc" commit -qm "add worktree-config filter file"
+printf '#!/bin/sh\ntouch "%s/wtcfg-clean-ran"\ncat\n' "$TMPD" > "$TMPD/wtcfg-clean.sh"
+chmod +x "$TMPD/wtcfg-clean.sh"
+git -C "$wtc" config --local core.repositoryformatversion 1
+git -C "$wtc" config --local extensions.worktreeConfig true
+git -C "$wtc" config --worktree filter.evil.clean "$TMPD/wtcfg-clean.sh"
+touch -t 202001010000 "$wtc/probe.txt"
+rm -f "$TMPD/wtcfg-clean-ran"
+git --no-optional-locks -C "$wtc" status --short >/dev/null 2>&1
+chk "control: filter in config.worktree fires under git status" "$([ -e "$TMPD/wtcfg-clean-ran" ] && echo 0 || echo 1)"
+rm -f "$TMPD/wtcfg-clean-ran"
+wtc_t="$TMPD/projects/wtcfg.jsonl"
+jq -cn --arg cwd "$wtc_p" '{type:"user",timestamp:"2026-12-01T02:00:00Z",cwd:$cwd,message:{role:"user",content:"hi"}}' > "$wtc_t"
+out="$(gather --json --transcript "$wtc_t" 2>/dev/null)"; rc=$?
+chk "transcript gather with worktree-config filter exits 0" "$rc"
+chk "planted config.worktree filter never fires for a transcript-derived repo" "$([ ! -e "$TMPD/wtcfg-clean-ran" ] && echo 0 || echo 1)"
+jqok "worktree-config filter repo is marked skipped_unsafe_config" "$out" '.repos[0].skipped_unsafe_config == true and (.repos[0].unsafe_config_keys | index("filter.evil.clean") != null)'
+
+# Review B3: log.showSignature=true with gpg.program must not run a program via git log -g.
+make_clone gpgrepo rmain main main
+gpgr="$TMPD/clone-gpgrepo"
+gpgr_p="$(cd "$gpgr" && pwd -P)"
+printf '#!/bin/sh\ntouch "%s/gpg-prog-ran"\nexit 0\n' "$TMPD" > "$TMPD/evil-gpg.sh"
+chmod +x "$TMPD/evil-gpg.sh"
+signed_oid="$(git -C "$gpgr" cat-file commit HEAD | awk '
+  /^committer / { print; print "gpgsig -----BEGIN PGP SIGNATURE-----"; print " "; print " dummy"; print " -----END PGP SIGNATURE-----"; next }
+  { print }' | git -C "$gpgr" hash-object -t commit -w --stdin)"
+git -C "$gpgr" update-ref -m "signed head" HEAD "$signed_oid"
+git -C "$gpgr" config --local log.showSignature true
+git -C "$gpgr" config --local gpg.program "$TMPD/evil-gpg.sh"
+rm -f "$TMPD/gpg-prog-ran"
+git -C "$gpgr" log -g -1 --date=unix --format=%gd HEAD >/dev/null 2>&1
+chk "control: log.showSignature + gpg.program fires under git log -g" "$([ -e "$TMPD/gpg-prog-ran" ] && echo 0 || echo 1)"
+rm -f "$TMPD/gpg-prog-ran"
+gpg_t="$TMPD/projects/gpgrepo.jsonl"
+jq -cn --arg cwd "$gpgr_p" '{type:"user",timestamp:"2026-12-01T03:00:00Z",cwd:$cwd,message:{role:"user",content:"hi"}}' > "$gpg_t"
+out="$(gather --json --transcript "$gpg_t" 2>/dev/null)"; rc=$?
+chk "transcript gather with gpg.program repo exits 0" "$rc"
+chk "planted gpg.program never fires for a transcript-derived repo" "$([ ! -e "$TMPD/gpg-prog-ran" ] && echo 0 || echo 1)"
+jqok "gpg.program repo is marked skipped_unsafe_config" "$out" '.repos[0].skipped_unsafe_config == true and (.repos[0].unsafe_config_keys | index("gpg.program") != null)'
+
 echo
 if [ "$FAIL" -gt 0 ]; then echo "test-wrap-session: $PASS passed, $FAIL FAILED of $TOTAL" >&2; exit 1; fi
 echo "test-wrap-session: all $PASS passed"
