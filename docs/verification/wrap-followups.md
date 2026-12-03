@@ -233,16 +233,16 @@ Verdict: PASS
 ```
 
 ```text
-Command: bash lib/gate/negctl.sh "$PWD" "LAND_ONLY=merge4 bash tests/run-all.sh --only test-wrap-land" "git checkout origin/master -- lib/wrap/wrap-land.sh"
+Command: bash lib/gate/negctl.sh "$PWD" "bash tests/run-all.sh --only test-wrap-land-remerge-checks" "git checkout origin/master -- lib/wrap/wrap-land.sh"
 Exit: 0
 Output:
 Exit: 0 (green before mutation)
-  test-wrap-land                                 ok
+  test-wrap-land-remerge-checks                  ok
 Mutation: git checkout origin/master -- lib/wrap/wrap-land.sh
 Changed: lib/wrap/wrap-land.sh
 Exit: 1 (under mutation, RED expected)
-  test-wrap-land: 52 passed, 7 FAILED of 59
-  run-all: FAILED -> test-wrap-land
+  test-wrap-land-remerge-checks: 1 passed, 7 FAILED of 8
+  run-all: FAILED -> test-wrap-land-remerge-checks
 Restore: git checkout HEAD -- lib/wrap/wrap-land.sh
 Exit: 0 (green after restore)
 Verdict: PASS
@@ -254,7 +254,31 @@ Verdict: PASS
 Command: bash scripts/secret-scan.sh
 Exit: 0
 Output:
-secret-scan: 2334 tracked files, no secret found
+secret-scan: 2336 tracked files, no secret found
+```
+
+```text
+Command: PR_TITLE="fix(wrap): session follow-ups, planned writes, land wait and hardening" PR_BODY="Wrap follow-ups after PR 1257 and PR 1266.
+
+Closes #1258" BASE_SHA="$(git rev-parse origin/master)" HEAD_SHA="$(git rev-parse HEAD)" bash scripts/pr-shape.sh
+Exit: 0
+Output:
+ok    title is a conventional commit subject
+ok    proof: docs/verification/wrap-followups.md has Exit, Output, Verdict: RED and a negative control
+ok    board: body has a Closes #<n> line
+ok    dashes: none in added lines
+ok    shellcheck: 8 shell script(s) clean at severity warning
+ok    evidence: the body links no evidence branch
+ok    changelog: repokit.toml lists no product_paths, so the check is off
+ok    mirror: neither AGENTS.md nor TEAM-WORKFLOW.md changed
+pr-shape: 0 failed
+```
+
+```text
+Command: bash lib/gate/proof-ledger.sh check . origin/master && bash lib/registry/feature-registry.sh check
+Exit: 0
+Output:
+feature-registry: docs/reference/FEATURES.md is fresh
 ```
 
 ## Rollback
