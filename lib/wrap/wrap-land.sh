@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # wrap-land.sh -- the land verb and its helpers; sourced by lib/wrap/wrap.sh.
 
 
@@ -122,8 +123,11 @@ _land_unfiltered_pr_workflow() {
   return 1
 }
 _land_register_wait() {
+  # shellcheck disable=SC2034
   CI_PRELABEL_KEYS="${4:-[]}"
+  # shellcheck disable=SC2034
   local KIT_WRAP_CI_GRACE_SECS="$KIT_WRAP_LAND_GRACE_SECS"
+  # shellcheck disable=SC2034
   [ -z "$1" ] || { _land_unfiltered_pr_workflow "$1" && KIT_WRAP_CI_GRACE_SECS="$KIT_WRAP_LAND_REGISTER_SECS"; }
   _ci_checks_wait "$2" "$3"
 }
@@ -520,6 +524,7 @@ _land_run() {
       case "$want" in title) title="$arg" ;; body) body_file="$arg" ;; verify) verify="$arg" ;; esac
       want=""; continue
     fi
+    # shellcheck disable=SC2034
     case "$arg" in
       --title) want=title; flags_given=1 ;;
       --title=*) title="${arg#--title=}"; flags_given=1 ;;
@@ -617,7 +622,7 @@ _land_run() {
   [ -z "$proof_base" ] || [ -n "$body_file" ] || proof_body="$(_land_proof_body "$wt" "$proof_base" "$title" "$tip" "$url")"
 
   echo "land ${branch} -> ${def} (${wt})"
-  _LAND_STEP=pr-lookup
+  _LAND_STEP="pr-lookup"
 
   # A full-lane run opens the PR before land runs (evidence, review), so land checks for
   # that PR first: `gh pr create` on an already-open branch just refuses. Fork entries
@@ -774,7 +779,7 @@ _land_run() {
   fi
 
   local created n pr_ref=""
-  _LAND_STEP=pr
+  _LAND_STEP="pr"
   if [ "$open_count" -gt 1 ]; then
     echo "     PR REFUSED: ${open_count} open PRs for ${branch}" >&2; return 2
   elif [ "$open_count" -eq 1 ]; then
@@ -1106,7 +1111,8 @@ _land_run() {
 # branch retired on origin (default <branch>): a PR adopted by head sha lives on a branch of
 # another name, and that one is deleted on origin; the local branch keeps its own name.
 _land_tidy() {
-  local repo="$1" wt="$2" branch="$3" def="$4" url="$5" tip="$6" probe="${7:-}" allowed="${8:-}" obranch="${9:-$branch}"
+  local repo="$1" wt="$2" branch="$3" def="$4" url="$5" tip="$6" probe="${7:-}" allowed="${8:-}"
+  local obranch="${9:-$branch}"
   # gh's `--delete-branch` local cleanup removes the linked worktree (and the local branch)
   # during the merge. With <wt> gone, git reads go through the main checkout and the removal
   # steps below only confirm what already happened.
