@@ -6,7 +6,7 @@
 #
 # Usage:
 #   wrap scan <repo> [<repo>...]                        report only
-#   wrap session --json [--follow-mode lanes|all] <repo> [<repo>...]      one read-only session gather
+#   wrap session --json|--summary [--transcript <jsonl>] [--prs <owner/name#n>,...] [--mark-dir <dir> [--since <epoch>] [--self <worktree>]...] [--follow-mode lanes|all] [<repo>...]   one read-only session gather
 #   wrap session --writers [--since <epoch>] [--check-mark <state>] [--mark <state>] [--self <worktree>]... [--text] <repo>   foreign-writer facts
 #   wrap apply [--apply] [--worktrees] [--archive-unmerged] [--archive-worktrees] [--pull-only|--no-pull] [--own <path>]... <repo> [...]     gated writes, dry-run by default
 #   wrap sweep [--apply] [--worktrees] [--json] [--no-fetch] [<root>...]     sweep repos under roots (or wrap.sweep_roots), dry-run default

@@ -1918,6 +1918,83 @@ chk "land-merge: trailing --verify exits 64" "$([ "$rc" -eq 64 ]; echo $?)"
 chk "land-merge: the usage text documents --verify" \
   "$(sed -n '2,31p' "$WRAP" | grep -q -- '--verify'; echo $?)"
 
+echo "--- land-merge: PR 1261 regression: after a conflict re-merge push, wait for new head checks to register and finish"
+# Repo with an unfiltered pull_request workflow: after conflict re-merge pushes a new head,
+# GitHub first reports an empty rollup (checks not registered yet), then IN_PROGRESS, then
+# COMPLETED. Land must wait for the new head's checks the same way it does on the first push.
+LBRANCH='mkdir -p .github/workflows; printf "on:\n  pull_request:\n    branches: [main]\njobs:\n  t:\n    runs-on: [self-hosted]\n" > .github/workflows/pr.yml; echo b > specs/b.md; bash lib/registry/feature-registry.sh generate'
+build_land_reg pr1261a
+build_land_reg pr1261b
+build_land_reg pr1261c
+unset LBRANCH
+mkdir -p "$TMPD/sleepshim2"
+printf '#!/bin/sh\necho slept >> "%s"\nexit 0\n' "$TMPD/sleep-pr1261.log" > "$TMPD/sleepshim2/sleep"
+chmod +x "$TMPD/sleepshim2/sleep"
+CHK_R1='{"name":"fast-tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-01T10:00:00Z","completedAt":"2026-12-01T10:01:00Z","detailsUrl":"https://gh/run/1"}'
+CHK_R2_PEND='{"name":"fast-tests","status":"IN_PROGRESS","conclusion":null,"startedAt":"2026-12-01T10:05:00Z","completedAt":"0001-01-01T00:00:00Z","detailsUrl":"https://gh/run/2"}'
+CHK_R2_OK='{"name":"fast-tests","status":"COMPLETED","conclusion":"SUCCESS","startedAt":"2026-12-01T10:05:00Z","completedAt":"2026-12-01T10:06:00Z","detailsUrl":"https://gh/run/2"}'
+CHK_R2_FAIL='{"name":"fast-tests","status":"COMPLETED","conclusion":"FAILURE","startedAt":"2026-12-01T10:05:00Z","completedAt":"2026-12-01T10:06:00Z","detailsUrl":"https://gh/run/2"}'
+
+# Sub-case A: empty rollup -> IN_PROGRESS -> SUCCESS on the merged head; must wait and then merge.
+LWT="$(cd "$TMPD/ld-repo-pr1261a/wt" && pwd -P)"
+LTIP="$(git -C "$LWT" rev-parse HEAD)"
+land_adv_regen pr1261a o
+rm -f "$TMPD/sleep-pr1261.log"; : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/sleepshim2:$PATH" GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
+  GH_STUB_MERGE_FAILS=1 GH_STUB_MERGE_ERR='Pull Request is not mergeable' \
+  GH_STUB_PR_42="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"${LTIP}\"}" \
+  GH_STUB_PR_42_3="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"CONFLICTING\",\"mergeStateStatus\":\"DIRTY\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"${LTIP}\"}" \
+  GH_STUB_PR_42_4='{"number":42,"title":"x","headRefName":"feat/land","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"headRefOid":"%REMERGE_TIP%"}' \
+  GH_STUB_PR_42_5='{"statusCheckRollup":[]}' \
+  GH_STUB_PR_42_6="{\"statusCheckRollup\":[${CHK_R2_PEND}]}" \
+  GH_STUB_PR_42_7="{\"statusCheckRollup\":[${CHK_R2_OK}]}" \
+  KIT_WRAP_LAND_REGISTER_SECS=60 KIT_WRAP_LAND_GRACE_SECS=30 KIT_WRAP_CARRY_CHECKS_SECS=60 \
+  GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-pr1261a" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
+chk "pr1261a: waits through empty + pending and merges when green" "$rc"
+chk "pr1261a: slept while waiting for new head checks to register and complete" \
+  "$([ "$(wc -l < "$TMPD/sleep-pr1261.log" 2>/dev/null | tr -d ' ')" -ge 2 ]; echo $?)"
+chk "pr1261a: polled through check completion before second merge" \
+  "$([ "$(awk '/^pr merge 42 /{m++; if(m==2) exit} /^pr view 42 /{c++} END{print c+0}' "$GH_STUB_CALLS")" -ge 7 ]; echo $?)"
+
+# Sub-case B: empty rollup -> IN_PROGRESS -> FAILURE on the merged head; must NOT merge on empty rollup.
+LWT="$(cd "$TMPD/ld-repo-pr1261b/wt" && pwd -P)"
+LTIP="$(git -C "$LWT" rev-parse HEAD)"
+land_adv_regen pr1261b o
+rm -f "$TMPD/sleep-pr1261.log"; : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/sleepshim2:$PATH" GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
+  GH_STUB_MERGE_FAILS=1 GH_STUB_MERGE_ERR='Pull Request is not mergeable' \
+  GH_STUB_PR_42="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"${LTIP}\"}" \
+  GH_STUB_PR_42_3="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"CONFLICTING\",\"mergeStateStatus\":\"DIRTY\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"${LTIP}\"}" \
+  GH_STUB_PR_42_4='{"number":42,"title":"x","headRefName":"feat/land","baseRefName":"main","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[],"headRefOid":"%REMERGE_TIP%"}' \
+  GH_STUB_PR_42_5='{"statusCheckRollup":[]}' \
+  GH_STUB_PR_42_6="{\"statusCheckRollup\":[${CHK_R2_PEND}]}" \
+  GH_STUB_PR_42_7="{\"statusCheckRollup\":[${CHK_R2_FAIL}]}" \
+  KIT_WRAP_LAND_REGISTER_SECS=60 KIT_WRAP_LAND_GRACE_SECS=30 KIT_WRAP_CARRY_CHECKS_SECS=60 \
+  GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-pr1261b" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
+chk "pr1261b: refuses merge when delayed check on merged head fails" "$([ "$rc" -eq 2 ]; echo $?)"
+chk_has "pr1261b: names the failed check on the merged head" "$out" "checks failed on the merged head"
+chk "pr1261b: never ran the second pr merge" "$([ "$(grep -c '^pr merge 42 ' "$GH_STUB_CALLS")" -eq 1 ]; echo $?)"
+
+# Sub-case C: stale completed check from pre-remerge head does not bypass waiting for new head check.
+LWT="$(cd "$TMPD/ld-repo-pr1261c/wt" && pwd -P)"
+LTIP="$(git -C "$LWT" rev-parse HEAD)"
+land_adv_regen pr1261c o
+rm -f "$TMPD/sleep-pr1261.log"; : > "$GH_STUB_CALLS"; rm -f "$GH_STUB_CALLS".*
+out="$(PATH="$TMPD/sleepshim2:$PATH" GH_STUB_OPEN_PRS='[]' GH_STUB_CREATE_NUM=42 \
+  GH_STUB_MERGE_FAILS=1 GH_STUB_MERGE_ERR='Pull Request is not mergeable' \
+  GH_STUB_PR_42="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"${LTIP}\"}" \
+  GH_STUB_PR_42_3="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"CONFLICTING\",\"mergeStateStatus\":\"DIRTY\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"${LTIP}\"}" \
+  GH_STUB_PR_42_4="{\"number\":42,\"title\":\"x\",\"headRefName\":\"feat/land\",\"baseRefName\":\"main\",\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"statusCheckRollup\":[${CHK_R1}],\"headRefOid\":\"%REMERGE_TIP%\"}" \
+  GH_STUB_PR_42_5="{\"statusCheckRollup\":[${CHK_R1}]}" \
+  GH_STUB_PR_42_6="{\"statusCheckRollup\":[${CHK_R2_FAIL}]}" \
+  KIT_WRAP_LAND_REGISTER_SECS=60 KIT_WRAP_LAND_GRACE_SECS=30 KIT_WRAP_CARRY_CHECKS_SECS=60 \
+  GH_STUB_LAND_REPO="$LWT" GH_STUB_LAND_REMOTE="$TMPD/ld-bare-pr1261c" \
+  GH_STUB_LAND_BRANCH=feat/land GH_STUB_LAND_DEF=main "$WRAP" land "$LWT" 2>&1)"; rc=$?
+chk "pr1261c: ignores stale pre-remerge check and catches new head failure" "$([ "$rc" -eq 2 ]; echo $?)"
+chk "pr1261c: never ran the second pr merge on stale green" "$([ "$(grep -c '^pr merge 42 ' "$GH_STUB_CALLS")" -eq 1 ]; echo $?)"
+
 
 } # end sec_merge4
 

@@ -122,7 +122,7 @@ _land_unfiltered_pr_workflow() {
   return 1
 }
 _land_register_wait() {
-  CI_PRELABEL_KEYS='[]'
+  CI_PRELABEL_KEYS="${4:-[]}"
   local KIT_WRAP_CI_GRACE_SECS="$KIT_WRAP_LAND_GRACE_SECS"
   [ -z "$1" ] || { _land_unfiltered_pr_workflow "$1" && KIT_WRAP_CI_GRACE_SECS="$KIT_WRAP_LAND_REGISTER_SECS"; }
   _ci_checks_wait "$2" "$3"
@@ -907,6 +907,9 @@ _land_run() {
       echo "     #${n} is CONFLICTING and was adopted by head sha (branch ${obranch}); the merge-in would push ${branch}, not the PR's branch; PR left open, run wrap merge --apply --pr ${n}" >&2
       return 2
     fi
+    local pre_keys='[]'
+    pre_keys="$(printf '%s' "$mdetail" | jq -c "${CI_JQ_DEFS} [(.statusCheckRollup // [])[] | ckey]" 2>/dev/null)"
+    [ -n "$pre_keys" ] || pre_keys='[]'
     echo "     #${n} is CONFLICTING: merging origin/${def} into ${branch}"
     mgen=""; [ -f "$wt/$_RB_GENERATOR" ] && mgen="$wt/$_RB_GENERATOR"
     if [ -n "$verify" ]; then
@@ -955,10 +958,18 @@ _land_run() {
       _ci_label_sync "$url" "$n"; rc=$?
       case "$rc" in
         0) _ci_checks_wait "$url" "$n" ;;
-        1) _land_register_wait "$wt" "$url" "$n" ;;
+        1) _land_register_wait "$wt" "$url" "$n" "$pre_keys" ;;
         *) echo "     MERGE FAILED #${n}: the ci label could not be set; the merge commit $(_short "$tip") is on origin" >&2
            return 2 ;;
       esac
+      proll="$(gh pr view "$n" --repo "$url" --json statusCheckRollup 2>/dev/null)"; rc=$?
+    elif grep -rqE 'pull_request' "$wt/.github/workflows" 2>/dev/null; then
+      # Repo carries pull_request workflows: wait for checks on the newly pushed merge head to
+      # register and finish, the same wait the first push runs (_land_pr_checks_gate). pre_keys
+      # prevents stale completed runs from the pre-remerge head from ending the wait early.
+      _land_register_wait "$wt" "$url" "$n" "$pre_keys"
+      [ "${CI_WAIT_END:-}" = "NONEW" ] && _land_unfiltered_pr_workflow "$wt" \
+        && echo "     no checks registered on the merged head $(_short "$tip") after ${KIT_WRAP_LAND_REGISTER_SECS}s; merging with none" >&2
       proll="$(gh pr view "$n" --repo "$url" --json statusCheckRollup 2>/dev/null)"; rc=$?
     else
       # The pending-only wait holds no grace: a push that starts no checks pays nothing.
