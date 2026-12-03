@@ -171,6 +171,40 @@ Verdict: PASS
 
 Under GNU coreutils/gnu-sed/gawk first on PATH, `tests/run-all.sh --changed --time` passed `test-wrap-sweep`, `test-wrap-apply-ignored`, `test-wrap-busy-no-switch`, `test-wrap-sweep-lock`, and `test-meta-docs-registry`; `test-wrap-apply` had 2/469 assertions fail solely because Homebrew `gnubin/sleep` reports process name `gsleep` instead of `sleep` (both busy holders were still detected and kept the worktree), plus an unrelated pre-existing `test-proof-capture-route` failure.
 
+### 3. Rebase onto `origin/master` (`e7da7942`, shared `lib/wrap/wt-guard.sh` and bash 3.2 hotfix)
+
+```text
+Command: for sh in /bin/bash bash; do "$sh" tests/test-bash32-parse.sh && "$sh" tests/test-wrap-busy-no-switch.sh && "$sh" tests/test-wrap-sweep-lock.sh && "$sh" tests/test-wrap-apply-ignored.sh && "$sh" tests/test-worktree-removers-ignored.sh; done
+Exit: 0
+Output:
+test-bash32-parse: PASS under /bin/bash (3.2) (274 shipped shell files parsed; wrap session and report-lint runtime verified)
+test-wrap-busy-no-switch: all 36 passed
+test-wrap-sweep-lock: all 25 passed
+test-wrap-apply-ignored: all 211 passed
+test-worktree-removers-ignored: all 107 passed
+Verdict: PASS (both /bin/bash 3.2 and bash 5)
+```
+
+```text
+Command: bash tests/run-all.sh --changed --time
+Exit: 0
+Output:
+run-all: --changed against e7da7942: 14 changed files -> 58 suites (49 named, the rest always-on)
+test-bash32-parse                              ok (3s)
+test-meta-docs-registry                        ok (10s)
+test-worktree-removers-ignored                 ok (10s)
+test-wrap-apply-ignored                        ok (58s)
+test-wrap-apply                                ok (182s)
+test-wrap-busy-no-switch                       ok (17s)
+test-wrap-land                                 ok (137s)
+test-wrap-report-lint                          ok (15s)
+test-wrap-session                              ok (49s)
+test-wrap-sweep-lock                           ok (25s)
+test-wrap-sweep                                ok (43s)
+run-all: all 58 suites passed, 0 skipped for missing tooling
+Verdict: PASS
+```
+
 ## Negative control
 
 All five planted faults were run via `scripts/negctl.sh` (green -> mutate -> red -> git restore -> green):
