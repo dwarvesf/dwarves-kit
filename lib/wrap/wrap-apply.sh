@@ -41,6 +41,37 @@ _wt_cleared() {
   return 0
 }
 
+# _delete_branch_leased <repo> <branch> <expected-tip> -- atomically deletes refs/heads/<branch>
+# only when it still points at <expected-tip>, is not a symbolic ref, and is checked out in
+# neither HEAD nor any worktree. Removes branch.<branch> config on success.
+_delete_branch_leased() {
+  local repo="$1" b="$2" expected="$3" wl
+  [ -n "$b" ] && [ -n "$expected" ] || return 1
+  if git -C "$repo" symbolic-ref -q "refs/heads/${b}" >/dev/null 2>&1; then
+    return 1
+  fi
+  if [ "$(git -C "$repo" symbolic-ref -q HEAD 2>/dev/null)" = "refs/heads/${b}" ]; then
+    return 1
+  fi
+  # Capture before matching: an early grep exit under pipefail can SIGPIPE git.
+  if ! wl="$(git -C "$repo" worktree list --porcelain 2>/dev/null)" \
+      || case $'\n'"${wl}"$'\n' in *$'\n'"branch refs/heads/${b}"$'\n'*) true ;; *) false ;; esac; then
+    return 1
+  fi
+  # branch -D also refuses a branch a worktree is rebasing or bisecting (HEAD detached there).
+  local cdir gd
+  cdir="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  for gd in "$cdir" "$cdir"/worktrees/*; do
+    [ -d "$gd" ] || continue
+    [ "$(cat "$gd/rebase-merge/head-name" 2>/dev/null)" = "refs/heads/${b}" ] && return 1
+    [ "$(cat "$gd/rebase-apply/head-name" 2>/dev/null)" = "refs/heads/${b}" ] && return 1
+    [ "$(cat "$gd/BISECT_START" 2>/dev/null)" = "$b" ] && return 1
+  done
+  git -C "$repo" update-ref --no-deref -d "refs/heads/${b}" "$expected" || return $?
+  git -C "$repo" config --remove-section "branch.${b}" >/dev/null 2>&1 || true
+  return 0
+}
+
 # _wt_busy <worktree path> -- 0 when a live process outside this wrap run holds the worktree:
 # its current directory or an open file or mapping sits at or under the path. Sets BUSY_MSG to
 # the one-line `SKIP <wt>: busy, held by pid <pid> (<command>)` (plus `and N more`). A
@@ -55,8 +86,7 @@ _wt_cleared() {
 # inside the worktree, lives only until wrap exits, and would otherwise read as a holder that
 # never leaves. A background job (stdin not a pipe) or one from an earlier call (another
 # group) still counts.
-# KIT_WRAP_SKIP_BUSY_CHECK=1 turns the check off. Without lsof it prints one NOTE per run and
-# answers "not busy", today's behavior.
+# Without lsof it prints one NOTE per run and answers "not busy", today's behavior.
 BUSY_MSG=""
 BUSY_PID=""
 _WT_BUSY_NOTED=0
@@ -81,7 +111,6 @@ _wt_busy() {
   local wt="$1" mode="${2:-snap}" canon holders psnap pid cmd n
   BUSY_MSG=""
   BUSY_PID=""
-  [ "${KIT_WRAP_SKIP_BUSY_CHECK:-0}" = 1 ] && return 1
   if ! command -v lsof >/dev/null 2>&1; then
     if [ "$_WT_BUSY_NOTED" = 0 ]; then
       echo "     NOTE: busy check unavailable (no lsof)"; _WT_BUSY_NOTED=1
@@ -310,11 +339,12 @@ _sweep_wt_holder() {
   esac
 }
 
-# _emit_sweep_row <kind> <path> <branch> <verdict> <reason> <pr> <pr_state> <dirty> <holder> <own_commits> <workspace_rm>
+# _emit_sweep_row <kind> <path> <branch> <verdict> <reason> <pr> <pr_state> <dirty> <holder> <own_commits> <workspace_rm> [<deleted_tip>]
 _emit_sweep_row() {
   [ -n "${_SWEEP_ROWS_FILE:-}" ] || return 0
   local kind="$1" path="$2" branch="$3" verdict="$4" reason="$5"
   local pr="$6" pr_state="$7" dirty="$8" holder="$9" own_commits="${10}" workspace_rm="${11}"
+  local deleted_tip="${12:-}"
   jq -cn \
     --arg kind "$kind" \
     --arg path "$path" \
@@ -326,7 +356,8 @@ _emit_sweep_row() {
     --arg dirty "$dirty" \
     --arg holder "$holder" \
     --arg own_commits "$own_commits" \
-    --arg workspace_rm "$workspace_rm" '
+    --arg workspace_rm "$workspace_rm" \
+    --arg deleted_tip "$deleted_tip" '
     {
       kind: $kind,
       path: (if $path == "" then null else $path end),
@@ -338,7 +369,8 @@ _emit_sweep_row() {
       dirty: (if $dirty == "true" then true elif $dirty == "false" then false else null end),
       holder: (if ($holder | test("^[0-9]+$")) then ($holder | tonumber) else null end),
       own_commits: (if ($own_commits | test("^[0-9]+$")) then ($own_commits | tonumber) else null end),
-      workspace_rm: (if ($workspace_rm == "" or $workspace_rm == "null") then null else $workspace_rm end)
+      workspace_rm: (if ($workspace_rm == "" or $workspace_rm == "null") then null else $workspace_rm end),
+      deleted_tip: (if ($deleted_tip == "" or $deleted_tip == "null") then null else $deleted_tip end)
     }' >> "$_SWEEP_ROWS_FILE"
 }
 
@@ -450,7 +482,8 @@ _apply_worktrees() {
       fi
       continue
     fi
-    read -r lcode lreason proof <<< "$(_apply_branch_merged "$repo" "$def" "$ghs" "$wtb")"
+    tip="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/${wtb}" 2>/dev/null)"
+    read -r lcode lreason proof <<< "$(_apply_branch_merged --tip "$tip" "$repo" "$def" "$ghs" "$wtb")"
     if [ "$lcode" != SAFE ]; then
       local skip_reason
       if [ "${lcode} ${lreason}" = "LEAVE fresh" ]; then
@@ -469,8 +502,8 @@ _apply_worktrees() {
       continue
     fi
     # The proof above can cost a network round trip, so both destructive inputs are re-read right
-    # before the force: `-f -f` overrides a worktree that went dirty, and `-D` discards a commit
-    # made since the run's own tip snapshot.
+    # before the force: `-f -f` overrides a worktree that went dirty, and a leased delete refuses
+    # a branch whose tip moved since the proof read.
     if [ -n "$(git -C "$wt" status --short 2>/dev/null)" ]; then
       echo "     SKIP ${wt}: went dirty while the proof was read"
       if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
@@ -482,19 +515,32 @@ _apply_worktrees() {
       fi
       continue
     fi
-    tip="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/${wtb}" 2>/dev/null)"
+    local tip_now
+    tip_now="$(git -C "$repo" rev-parse --verify --quiet "refs/heads/${wtb}" 2>/dev/null)"
     scanned="$(_scanned_tip "$wtb")"
-    if [ -n "$scanned" ] && [ "$tip" != "$scanned" ]; then
-      local moved_msg="${wtb} tip moved during this run ($(_short "$scanned") -> $(_short "$tip"))"
+    if [ -n "$scanned" ] && [ "$tip_now" != "$scanned" ]; then
+      local moved_msg="${wtb} tip moved during this run ($(_short "$scanned") -> $(_short "$tip_now"))"
       echo "     SKIP ${wt}: ${moved_msg}"
       if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
-        IFS=$'\t' read -r pr_n pr_st <<< "$(_sweep_row_pr_info "$repo" "$def" "$ghs" "$wtb" "$tip")"
+        IFS=$'\t' read -r pr_n pr_st <<< "$(_sweep_row_pr_info "$repo" "$def" "$ghs" "$wtb" "$tip_now")"
         own_c="$(_branch_own_commits "$repo" "$def" "$wtb")"
         hpid="$(_sweep_wt_holder "$wt")"
         _emit_sweep_row worktree "$wt" "$wtb" keep "$moved_msg" "$pr_n" "$pr_st" false "$hpid" "$own_c" null
       fi
       continue
     fi
+    if [ -n "$tip" ] && [ "$tip_now" != "$tip" ]; then
+      local moved_msg="${wtb} tip moved while the proof was read ($(_short "$tip") -> $(_short "$tip_now"))"
+      echo "     SKIP ${wt}: ${moved_msg}"
+      if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
+        IFS=$'\t' read -r pr_n pr_st <<< "$(_sweep_row_pr_info "$repo" "$def" "$ghs" "$wtb" "$tip_now")"
+        own_c="$(_branch_own_commits "$repo" "$def" "$wtb")"
+        hpid="$(_sweep_wt_holder "$wt")"
+        _emit_sweep_row worktree "$wt" "$wtb" keep "$moved_msg" "$pr_n" "$pr_st" false "$hpid" "$own_c" null
+      fi
+      continue
+    fi
+    tip="$tip_now"
     lock="unlocked"; _wt_locked "$wt" && lock="locked"
     if [ "$lock" = "locked" ] && _wt_lock_live "$wt"; then
       local lpid; lpid="$(_wt_lock_pid "$wt")"
@@ -570,6 +616,7 @@ _apply_worktrees() {
     elif ! _write_guard "$repo"; then WT_IGN_MSG="index.lock held by another writer"
     elif ! _wt_status_raw "$wt" "$raw2"; then WT_IGN_MSG="git status failed"
     elif ! cmp -s "$raw1" "$raw2"; then WT_IGN_MSG="status changed before removal"
+    elif [ "$(git -C "$repo" rev-parse --verify --quiet "refs/heads/${wtb}" 2>/dev/null)" != "$tip" ]; then WT_IGN_MSG="${wtb} tip moved before removal"
     fi
     if [ -n "$WT_IGN_MSG" ]; then
       [ -n "$raw1$raw2" ] && rm -f ${raw1:+"$raw1"} ${raw2:+"$raw2"}; echo "     SKIP $(_san "$wt"): ${WT_IGN_MSG}"
@@ -583,9 +630,13 @@ _apply_worktrees() {
     if _wt_cleared "$repo" "$wt"; then
       wrm_res="$(_run_seam_workspace_rm "$_APPLY_WORKSPACE_RM" "$wt" "$repo")"
       run "$repo" "delete ${wtb} (${proof}, its ${lock} worktree is gone)" \
-        git -C "$repo" branch -D "$wtb"
+        _delete_branch_leased "$repo" "$wtb" "$tip"
       if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
-        _emit_sweep_row worktree "$wt" "$wtb" removed "${proof}" "$pr_n" "$pr_st" false null "$own_c" "$wrm_res"
+        if [ "$_RUN_LAST_RC" -eq 0 ] && ! _ref_exists "$repo" "refs/heads/${wtb}"; then
+          _emit_sweep_row worktree "$wt" "$wtb" removed "${proof}" "$pr_n" "$pr_st" false null "$own_c" "$wrm_res" "$tip"
+        else
+          _emit_sweep_row worktree "$wt" "$wtb" error "${wt} removed, ${wtb} not deleted" "$pr_n" "$pr_st" false null "$own_c" "$wrm_res" null
+        fi
       fi
     else
       echo "     FAILED ${verdict}: ${wt} survived the removal, ${wtb} not deleted"
@@ -657,20 +708,19 @@ _apply_branches() {
       IFS=$'\t' read -r pr_n pr_st <<< "$(_sweep_row_pr_info "$repo" "$def" "$ghs" "$b" "$tip")"
       own_c="$(_branch_own_commits "$repo" "$def" "$b")"
     fi
-    # -D, not -d: the proof is wrap's own, against origin/<def>. `branch -d` judges against the
-    # branch's OWN upstream (or HEAD when it has none), so it refused a branch that tracks
-    # another ref or nothing even though origin/<def> already holds its tip. The proof judges the
-    # sha read above, see branch_merged.
+    # Leased ref delete, not branch -d/-D: the proof is wrap's own against origin/<def> on the
+    # exact tip read above, so a commit added in the window before delete refuses instead of
+    # being lost.
     read -r lcode lreason ldetail <<< "$(_apply_branch_merged --tip "$tip" "$repo" "$def" "$ghs" "$b")"
     local b_verdict="keep" b_reason=""
     case "${lcode} ${lreason}" in
       "SAFE ancestor"|"SAFE absorbed")
         b_reason="${ldetail}"
-        run "$repo" "delete ${b} (${ldetail})" git -C "$repo" branch -D "$b" ;;
+        run "$repo" "delete ${b} (${ldetail})" _delete_branch_leased "$repo" "$b" "$tip" ;;
       "SAFE squash")
         b_reason="squash-merged into ${def}, tip matches the PR head"
         run "$repo" "delete ${b} (${b_reason})" \
-          git -C "$repo" branch -D "$b" ;;
+          _delete_branch_leased "$repo" "$b" "$tip" ;;
       "LEAVE fresh")
         b_reason="${ldetail}"
         echo "     SKIP ${b}: ${ldetail}" ;;
@@ -688,16 +738,18 @@ _apply_branches() {
         echo "     SKIP ${b}: ${b_reason}" ;;
     esac
     if [ -n "${_SWEEP_ROWS_FILE:-}" ]; then
+      local b_dtip=""
       if [ "$lcode" = SAFE ]; then
         if [ "$APPLY" != 1 ]; then
           b_verdict="would_remove"
-        elif ! _ref_exists "$repo" "refs/heads/${b}"; then
+        elif [ "$_RUN_LAST_RC" -eq 0 ] && ! _ref_exists "$repo" "refs/heads/${b}"; then
           b_verdict="removed"
+          b_dtip="$tip"
         else
           b_verdict="error"
         fi
       fi
-      _emit_sweep_row branch "" "$b" "$b_verdict" "$b_reason" "$pr_n" "$pr_st" null null "$own_c" null
+      _emit_sweep_row branch "" "$b" "$b_verdict" "$b_reason" "$pr_n" "$pr_st" null null "$own_c" null "$b_dtip"
     fi
   done
 }
@@ -958,8 +1010,8 @@ _apply_archive_worktrees() {
   esac
   # Fail closed: --worktrees removes only proven-merged work and proceeds without lsof; this
   # sweep pushes and removes unmerged work, so it needs the busy check.
-  if [ "${KIT_WRAP_SKIP_BUSY_CHECK:-0}" = 1 ] || ! command -v lsof >/dev/null 2>&1; then
-    echo "     SKIP archive worktrees: busy check unavailable (no lsof, or KIT_WRAP_SKIP_BUSY_CHECK=1)"; return 0
+  if ! command -v lsof >/dev/null 2>&1; then
+    echo "     SKIP archive worktrees: busy check unavailable (no lsof)"; return 0
   fi
   # lsof always lists its caller: empty output means it failed (denied, broken), and
   # _wt_busy would then read every worktree as idle.
@@ -1440,7 +1492,7 @@ _apply_origin_branches() {
       if printf '%s\n' "$rem_names" | grep -qxF "${b_arr[$j]}"; then
         _emit_sweep_row origin_branch "" "${b_arr[$j]}" error "failed to delete merged branch on origin" "$pr_n" "$pr_st" null null null null
       else
-        _emit_sweep_row origin_branch "" "${b_arr[$j]}" removed "merged branch on origin" "$pr_n" "$pr_st" null null null null
+        _emit_sweep_row origin_branch "" "${b_arr[$j]}" removed "merged branch on origin" "$pr_n" "$pr_st" null null null null "${t_arr[$j]}"
       fi
       j=$(( j + 1 ))
     done

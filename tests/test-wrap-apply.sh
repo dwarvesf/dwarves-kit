@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319
 # test-wrap-apply.sh -- the apply cases; split out of tests/test-wrap.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
 # serial: the heaviest wrap suite (242 git-fixture asserts); under run-all's
@@ -488,10 +489,6 @@ fi
 if aw_want archive_wt_busy_unavailable; then
   echo "--- AC-36 no busy check, no archive"
   build_aw_repo nb; wt="$(aw_wt nb held feat/held)"; aw_age "$wt"
-  out="$(KIT_WRAP_SKIP_BUSY_CHECK=1 aw_run apply --apply --archive-worktrees "$TMPD/awclone-nb")"
-  chk_has "AC-36 KIT_WRAP_SKIP_BUSY_CHECK=1 skips the section" "$out" \
-    "SKIP archive worktrees: busy check unavailable (no lsof, or KIT_WRAP_SKIP_BUSY_CHECK=1)"
-  aw_no_ref "AC-36 nothing pushed with the check off" nb "refs/archive/feat-held-${AW_DATE}"
   # A PATH whose every directory holding lsof is replaced by a shadow without it.
   local dir np="" ent sh=0
   local IFS_OLD="$IFS"; IFS=:
@@ -930,6 +927,7 @@ mtx_merged_branch mtx-busy-branch
 git -C "$MTX" worktree add "$TMPD/mtx-busy" mtx-busy-branch >/dev/null 2>&1
 BUSY_FILE="$(git -C "$TMPD/mtx-busy" ls-files | head -1)"
 ( cd "$TMPD/mtx-busy" && exec sleep "$BUSY_SECS" ) & BUSY_CWD_PID=$!
+# shellcheck disable=SC2217
 ( cd / && exec sleep "$BUSY_SECS" < "$TMPD/mtx-busy/$BUSY_FILE" ) & BUSY_FD_PID=$!
 sleep 1
 
@@ -945,7 +943,8 @@ chk "busy apply kept the worktree" "$([ -d "$TMPD/mtx-busy" ]; echo $?)"
 chk "busy apply kept the branch" "$(git -C "$MTX" show-ref --verify --quiet refs/heads/mtx-busy-branch; echo $?)"
 
 out="$(KIT_WRAP_SKIP_BUSY_CHECK=1 "$WRAP" apply --worktrees "$MTX" 2>&1)"
-chk_has "busy escape hatch: KIT_WRAP_SKIP_BUSY_CHECK=1 reads the worktree as a WOULD remove" "$out" "WOULD remove worktree $TMPD_P/mtx-busy "
+chk_has "busy check ignores KIT_WRAP_SKIP_BUSY_CHECK=1 and still skips" "$out" "SKIP $TMPD_P/mtx-busy: busy, held by pid "
+chk_no "busy check with KIT_WRAP_SKIP_BUSY_CHECK=1 emits no WOULD remove" "$out" "WOULD remove worktree $TMPD_P/mtx-busy "
 
 kill "$BUSY_CWD_PID" 2>/dev/null; wait "$BUSY_CWD_PID" 2>/dev/null
 out="$("$WRAP" apply --apply --worktrees "$MTX" 2>&1)"

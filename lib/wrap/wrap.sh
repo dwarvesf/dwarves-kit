@@ -31,8 +31,8 @@
 #
 #   land, apply --worktrees and apply --own refuse to remove a worktree a live process still
 #   holds (its cwd or an open file inside it): `SKIP <wt>: busy, held by pid <pid> (<command>)`
-#   (`and N more` when several), branch kept, the rest of the pass continues. Set
-#   KIT_WRAP_SKIP_BUSY_CHECK=1 to skip the check; without lsof it prints one NOTE and removes as before.
+#   (`and N more` when several), branch kept, the rest of the pass continues. Without lsof it
+#   prints one NOTE and removes as before.
 #
 #   --under <root> (scan and apply, repeatable) appends every immediate child of <root> that
 #   holds a .git file or directory, in sorted order, to the repo list. Other children are
@@ -161,21 +161,27 @@ done
 unset _v _loc_vars
 
 # An index.lock at least this old belongs to a foreign writer, not to ordinary git traffic.
+# shellcheck disable=SC2034
 LOCK_STALE_SECS=5
 # A routine activity line stays inside this many characters. Over it, `log` warns and writes.
+# shellcheck disable=SC2034
 LOG_LINE_BUDGET=300
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB_ROOT="$(cd "$SELF_DIR/.." && pwd)"
 # The one staging-block writer: `stage` shells out to it rather
 # than growing a second copy of the dedupe/render/append grammar in bash.
+# shellcheck disable=SC2034
 STAGING_FORMAT_PY="$LIB_ROOT/reflect/staging-format.py"
+# shellcheck disable=SC2034
 BACKLOG_SH="$LIB_ROOT/board/backlog.sh"
 # `land`'s ship-gate record shells out to this rather than reimplementing the
 # rid/ledger rules -- see cmd_land's use below.
+# shellcheck disable=SC2034
 GATE_LEDGER_SH="$LIB_ROOT/gate/gate-ledger.sh"
 # `land` reads the branch's proof of done through the gate's own verbs (proof-files,
 # captured-output, images), so the lookup the ship-gate judges is the one the PR shows.
+# shellcheck disable=SC2034
 PROOF_LEDGER_SH="$LIB_ROOT/gate/proof-ledger.sh"
 # shellcheck source=lib/config/kit-config.sh
 source "$LIB_ROOT/config/kit-config.sh" || { echo "FATAL: lib/config/kit-config.sh missing or unreadable" >&2; exit 1; }
@@ -183,6 +189,7 @@ source "$LIB_ROOT/config/kit-config.sh" || { echo "FATAL: lib/config/kit-config.
 source "$LIB_ROOT/config/merge-command.sh" || { echo "FATAL: lib/config/merge-command.sh missing or unreadable" >&2; exit 1; }
 # shellcheck source=lib/gate/default-branch-warn.sh
 source "$LIB_ROOT/gate/default-branch-warn.sh" || { echo "FATAL: lib/gate/default-branch-warn.sh missing or unreadable" >&2; exit 1; }
+# shellcheck source=/dev/null
 for _m in common scan session apply sweep pull carry ci merge land start ship log deploy rebase adopt flick; do source "$SELF_DIR/wrap-$_m.sh" || { echo "FATAL: lib/wrap/wrap-$_m.sh missing or unreadable" >&2; exit 1; }; done; unset _m
 
 _usage() { sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }

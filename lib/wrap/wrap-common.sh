@@ -315,10 +315,13 @@ _write_guard() {
 
 # run <repo> <verdict> <command...> -- print the verdict, execute only under --apply.
 # A failed write is reported once and turns the run's exit code into 2. Nothing is retried.
+_RUN_LAST_RC=0
 run() {
+  _RUN_LAST_RC=0
   local repo="$1" verdict="$2"; shift 2
   if ! _write_guard "$repo"; then
     echo "     SKIP ${verdict}: index.lock held by another writer"
+    _RUN_LAST_RC=1
     # Under --pull-only the pull is the whole job, so a skipped write is a failed call.
     [ "$PULL_ONLY" = 1 ] && [ "$APPLY" = 1 ] && FAILURES=1
     return 0
@@ -327,6 +330,7 @@ run() {
   [ "$APPLY" = 1 ] || return 0
   "$@"
   local rc=$?
+  _RUN_LAST_RC=$rc
   if [ "$rc" -ne 0 ]; then
     echo "     FAILED ${verdict}: exit ${rc}"
     FAILURES=1
