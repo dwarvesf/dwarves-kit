@@ -281,6 +281,128 @@ Output:
 feature-registry: docs/reference/FEATURES.md is fresh
 ```
 
+## Fix round 1 (review blockers B1, B2, B3 and HTTP 502 fallback)
+
+Closed all four review items off `0b9eef0e` (committed at `cf98200f`, deterministic filter-trigger test fix `1aeb6619`, regenerated `FEATURES.md` `7300dbf3`):
+1. **B1 (`lib/gate/push-refs.sh`):** added `!inw` to the `#` comment rule in `split_segments` so an escaped character before `#` (`\(#`, `\)#`, `\ #`, `\;#`) stays part of the current word instead of commenting out a trailing push.
+2. **B2 (`lib/wrap/wrap-session.sh`):** switched `_session_unsafe_local_config` to `git config --includes --show-scope --name-only --list` filtered to `local` and `worktree` scopes so filters in `config.worktree` are skipped.
+3. **B3 (`lib/wrap/wrap-session.sh`):** added `GIT_CONFIG_KEY_2=log.showSignature GIT_CONFIG_VALUE_2=false` (`GIT_CONFIG_COUNT=3`) and added `gpg\.` to the unsafe-config deny regex so `git log -g` cannot invoke `gpg.program`.
+4. **HTTP 502 fallback (`lib/wrap/wrap-session.sh`):** fell back to `_open_own_prs` (light `gh pr list` + per-PR `_pr_detail` reads) when the heavy `gh pr list` call fails.
+
+Red-first baseline on `0b9eef0e` before round-1 fixes:
+
+```text
+Command: bash tests/run-all.sh --only test-ship-gate-refs-block
+Exit: 1
+Output:
+test-ship-gate-refs-block                      FAIL (rc=1)
+      | Results: 117 passed, 5 failed
+run-all: FAILED -> test-ship-gate-refs-block
+Verdict: RED
+```
+
+```text
+Command: bash tests/test-wrap-session.sh
+Exit: 1
+Output:
+  FAIL heavy pr list fallback returns own PR with gate OK and no error
+  FAIL heavy pr list fallback invokes gh pr view for the PR
+  PASS control: filter in config.worktree fires under git status
+  FAIL planted config.worktree filter never fires for a transcript-derived repo
+  FAIL worktree-config filter repo is marked skipped_unsafe_config
+  PASS control: log.showSignature + gpg.program fires under git log -g
+  FAIL planted gpg.program never fires for a transcript-derived repo
+  FAIL gpg.program repo is marked skipped_unsafe_config
+test-wrap-session: 195 passed, 6 FAILED of 201
+Verdict: RED
+```
+
+Round-1 negative controls against pre-fix commit `0b9eef0e`:
+
+```text
+Command: bash lib/gate/negctl.sh "$PWD" "bash tests/run-all.sh --only test-ship-gate-refs-block" "git checkout 0b9eef0e -- lib/gate/push-refs.sh"
+Exit: 0
+Output:
+Exit: 0 (green before mutation)
+  test-ship-gate-refs-block                      ok
+Mutation: git checkout 0b9eef0e -- lib/gate/push-refs.sh
+Changed: lib/gate/push-refs.sh
+Exit: 1 (under mutation, RED expected)
+  Results: 117 passed, 5 failed
+  run-all: FAILED -> test-ship-gate-refs-block
+Restore: git checkout HEAD -- lib/gate/push-refs.sh
+Exit: 0 (green after restore)
+Verdict: PASS
+```
+
+```text
+Command: bash lib/gate/negctl.sh "$PWD" "bash tests/test-wrap-session.sh" "git checkout 0b9eef0e -- lib/wrap/wrap-session.sh"
+Exit: 0
+Output:
+Exit: 0 (green before mutation)
+  test-wrap-session: all 201 passed
+Mutation: git checkout 0b9eef0e -- lib/wrap/wrap-session.sh
+Changed: lib/wrap/wrap-session.sh
+Exit: 1 (under mutation, RED expected)
+  PASS control: filter in config.worktree fires under git status
+  FAIL planted config.worktree filter never fires for a transcript-derived repo
+  FAIL worktree-config filter repo is marked skipped_unsafe_config
+  PASS control: log.showSignature + gpg.program fires under git log -g
+  FAIL planted gpg.program never fires for a transcript-derived repo
+  FAIL gpg.program repo is marked skipped_unsafe_config
+  test-wrap-session: 195 passed, 6 FAILED of 201
+Restore: git checkout HEAD -- lib/wrap/wrap-session.sh
+Exit: 0 (green after restore)
+Verdict: PASS
+```
+
+Round-1 green suites on Bash 5.3.20 and `/bin/bash` 3.2.57:
+
+```text
+Command: bash tests/run-all.sh --only test-ship-gate --time && PATH="<bash32-shim>:$PATH" /bin/bash tests/run-all.sh --only test-ship-gate --time
+Exit: 0
+Output:
+run-all: all 11 suites passed, 0 skipped for missing tooling
+run-all: all 11 suites passed, 0 skipped for missing tooling
+```
+
+```text
+Command: bash tests/run-all.sh --changed --time && bash tests/test-meta-docs-registry.sh
+Exit: 0
+Output:
+run-all: 74 suites, 4 at a time, 1 serial (73 passed; test-meta-docs-registry failed only on FEATURES.md before regeneration, then Passed: 123 / 123 after feature-registry.sh check --fix)
+test-bash32-parse                              ok (3s)
+test-ship-gate-refs-block                      ok (26s)
+test-wrap-land-remerge-checks                  ok (11s)
+test-wrap-land                                 ok (133s)
+test-wrap-report-lint                          ok (17s)
+test-wrap-session                              ok (55s)
+```
+
+```text
+Command: PATH="<bash32-shim>:$PATH" /bin/bash tests/run-all.sh --changed --time
+Exit: 1
+Output:
+GNU bash, version 3.2.57(1)-release (arm64-apple-darwin26)
+run-all: 74 suites, 4 at a time, 1 serial
+test-bash32-parse                              ok (2s)
+test-meta-docs-registry                        ok
+test-ship-gate-refs-block                      ok
+test-wrap-land-remerge-checks                  ok (11s)
+test-wrap-land                                 ok (135s)
+test-wrap-report-lint                          ok (19s)
+test-wrap-session                              ok (56s)
+run-all: FAILED -> test-board-registry-env test-harvest-sweep test-wrap-ship test-wrap-start
+run-all: 74 suites run, 0 skipped for missing tooling
+```
+
+```text
+Command: BASE_SHA="$(git rev-parse origin/master)" HEAD_SHA="$(git rev-parse HEAD)" bash scripts/check-owners.sh
+Exit: 0
+Output:
+owners: 14 paths, all have a row
+```
+
 ## Rollback
 
 Revert the commits on `l312-wrap-followups` (back to `origin/master` `64ca6ef7`) and regenerate `docs/reference/FEATURES.md` with `bash lib/registry/feature-registry.sh check --fix`. All changes are pure shell and markdown with no persistent schema or state migration.
