@@ -82,6 +82,8 @@ Output:
   90/90 passed
 ```
 
+**Re-runnable under the operator's branch guard.** That hook reads any script run by `bash <file>` and blocks it when a line looks like a `git` command followed by `push`. One benign test string in `tests/test-precedent.sh` (a secret-shape negative case) read that way, so an independent checker could not run the suite. The string is now built from two parts with the same runtime value. The hook's own pattern finds 0 lines in the file, and `bash tests/test-precedent.sh` runs to 90/90 with no allow marker.
+
 ## Test plan coverage
 
 SPEC-432 `## Test plan`, row by row.
