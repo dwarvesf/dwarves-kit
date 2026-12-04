@@ -147,6 +147,8 @@ check_hook_manifest_shell_only() {
       esac
       if printf '%s\n' "$cmd" | grep -Eq '(^|[[:space:];&|])(node|npx|python|python3)[[:space:]]'; then
         printf '%s: non-shell runtime in hook command: %s\n' "${mf#"$root"/}" "$cmd"
+      elif printf '%s\n' "$cmd" | grep -Eq '\.(py|js|mjs|cjs|ts)(["'\''[:space:]]|$)'; then
+        printf '%s: non-shell hook target in command: %s\n' "${mf#"$root"/}" "$cmd"
       elif ! printf '%s\n' "$cmd" | grep -Eq '\.sh(["'\''[:space:]]|$)'; then
         printf '%s: hook command does not invoke a .sh script: %s\n' "${mf#"$root"/}" "$cmd"
       fi
@@ -279,11 +281,11 @@ printf '\177ELF\002\001\001\000' > "$TMP/nc3a/bin/fake-bin"
 nc3a="$(check_no_compiled_binaries "$TMP/nc3a")"
 if [ -n "$nc3a" ]; then ok "NC3a: planted ELF binary in bin/ caught"; else bad "NC3a: missed planted binary"; fi
 
-# NC3b: planted python3 hook command in hooks/hooks.json
+# NC3b: planted python3 hook command AND anchor-root.sh wrapping a .py target
 mkdir -p "$TMP/nc3b/hooks"
-printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"python3 hooks/evil.py"}]}]}}\n' > "$TMP/nc3b/hooks/hooks.json"
+printf '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"python3 hooks/evil.py"},{"type":"command","command":"bash hooks/anchor-root.sh hooks/evil.py"}]}]}}\n' > "$TMP/nc3b/hooks/hooks.json"
 nc3b="$(check_hook_manifest_shell_only "$TMP/nc3b")"
-if [ -n "$nc3b" ]; then ok "NC3b: planted python3 hook manifest entry caught"; else bad "NC3b: missed non-shell hook entry"; fi
+if [ "$(printf '%s\n' "$nc3b" | grep -c .)" -eq 2 ]; then ok "NC3b: planted python3 command and wrapped .py target both caught"; else bad "NC3b: missed non-shell hook entry" "$nc3b"; fi
 
 # NC4: CLAUDE.md duplicating command inventory and file tree
 printf '# CLAUDE.md\n\n### `/kit:fake`\n\ndwarves-kit/\n  hooks/\n' > "$TMP/nc4.md"
