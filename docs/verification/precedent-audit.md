@@ -29,7 +29,7 @@ The query sets hold the operator's logged queries and personal skill names, so t
 | short (SPEC-308 labelled set) | 45 short queries with a home, 14 with none | pick@1 27/45, hit@5 31/45, none 5/14 | same |
 | long tuning | 16 harvest and wrap queries with a home (12 logged, 4 written in the slug grammar), 18 with none (17 logged) | pick@1 1/16, hit@5 1/16, none 18/18 | same |
 | hold-out | 8 logged harvest NEW rows that have a home, scored only before and after | pick@1 0/8 | 0/8 |
-| **wrap joined replay** | all 14 distinct `;`-joined wrap queries in the log, 23 labelled candidates | **0/23** | **8/23** |
+| **wrap joined replay** | all 14 distinct `;`-joined wrap queries in the log, 23 labelled candidates | **0/23** | **7/23** (8/23 with the clause split alone; the body gate drops one correct body-only hit) |
 | **harvest ENHANCE picks** | 30 recent distinct ENHANCE rows, hand-labelled 6 correct, 4 plausible, 20 wrong | **20 wrong** | **8 wrong**: 7 of the old wrong picks, plus 1 correct pick now a prose note; 16 picks turned NEW (13 wrong, 2 plausible, 1 correct) |
 
 pick@1 is the harvest pick: the first code hit, else the first hit, in JSON section order. hit@5 reads the first five distinct homes in that order, so a section with five hits fills it. `none` counts gold-free queries that return no hit at all.
