@@ -377,8 +377,8 @@ fi
 # AC3: a non-numeric --limit flag exits 64 (a bare non-numeric positional no longer errors,
 # see AC7: it folds into the description instead)
 # ---------------------------------------------------------------------------
-"$PRECEDENT_BIN" find "notion" --limit abc --surface records >/dev/null 2>&1
-assert "a non-numeric --limit exits 64" "$([ $? -eq 64 ]; echo $?)"
+"$PRECEDENT_BIN" find "notion" --limit abc --surface records >/dev/null 2>&1; RC=$?
+assert "a non-numeric --limit exits 64" "$([ "$RC" -eq 64 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # AC7: bare unquoted words fold into one description reaching inventory.py; a lone
@@ -406,8 +406,8 @@ fi
 # ---------------------------------------------------------------------------
 # AC4: unknown --surface
 # ---------------------------------------------------------------------------
-"$PRECEDENT_BIN" find notion --surface bogus >/dev/null 2>&1
-assert "an unknown --surface exits 64" "$([ $? -eq 64 ]; echo $?)"
+"$PRECEDENT_BIN" find notion --surface bogus >/dev/null 2>&1; RC=$?
+assert "an unknown --surface exits 64" "$([ "$RC" -eq 64 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # AC5 (TASK-004): default surface (all) wires records + inventory + one summary line.
@@ -744,8 +744,8 @@ else
   assert "--explain \"skill delta\" prints the SKILL.md header, exit 0" 1
 fi
 
-"$PRECEDENT_BIN" find --explain "skill nope" --surface inventory >/dev/null 2>&1
-assert "--explain \"skill nope\" (no file) exits 1" "$([ $? -eq 1 ]; echo $?)"
+"$PRECEDENT_BIN" find --explain "skill nope" --surface inventory >/dev/null 2>&1; RC=$?
+assert "--explain \"skill nope\" (no file) exits 1" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # TASK-003 AC10: precedent.log gains exactly one tab-separated, 4-field line per query.
@@ -770,8 +770,8 @@ fi
 BAD_REGISTRY="$TMPDIR_T/bad-registry.txt"
 cp "$FIX_REGISTRY" "$BAD_REGISTRY"
 echo "bogus /tmp" >> "$BAD_REGISTRY"
-PRECEDENT_REGISTRY="$BAD_REGISTRY" "$PRECEDENT_BIN" find notion --surface inventory >/dev/null 2>&1
-assert "an unknown registry kind exits 64" "$([ $? -eq 64 ]; echo $?)"
+PRECEDENT_REGISTRY="$BAD_REGISTRY" "$PRECEDENT_BIN" find notion --surface inventory >/dev/null 2>&1; RC=$?
+assert "an unknown registry kind exits 64" "$([ "$RC" -eq 64 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # TASK-003 AC12: the crons registry row surfaces both cron expressions for a worker hit.
