@@ -101,18 +101,23 @@ no `;`, or one clause with terms -> the plain word list, old path, byte-identica
 - AC7: a skill whose only match is its body is a hit for a query of up to four terms, and not for five or more.
 - AC6: every pre-existing case in `tests/test-precedent.sh` stays green.
 
+## Tasks
+
+- [x] TASK-001: Add `Clauses`, `query_clauses` and `clause_score` to `lib/precedent/inventory.py`, route `score()` through them, build the clauses in `main`; add C1 to C5; update the step 7b call shape in `commands/wrap.md` and `docs/reference/wrap.md` and the usage text. Acceptance: C1 to C5 pass and the 100-query byte diff is empty.
+- [x] TASK-002: depends: TASK-001. Add `SKILL_BODY_MAX_TERMS` and the `max_terms` gate on the skill body-only match; add C8. Acceptance: C8 passes and the byte diff changes only queries of five or more terms.
+
 ## Test plan
 
 | row | AC | case (tests/test-precedent.sh) | category |
 |---|---|---|---|
-| T1 | AC1 | clauses: a ;-joined query finds each clause's row in one call | positive |
-| T2 | AC2 | clauses: the floor holds per clause, nothing_matched | negative |
-| T3 | AC3 | clauses: a one-term clause matches a name, never a header | boundary |
-| T4 | AC4 | clauses: a fully matched short clause outranks a partial long one | ordering |
-| T5 | AC5 | clauses: one clause plus a trailing ; prints the plain query's JSON | regression |
-| T6 | AC5 | 100 live queries without `;`, byte diff before and after (audit) | regression |
-| T7 | AC6 | the full existing suite | regression |
-| T8 | AC7 | skill body: a four-term body match counts, a five-term one does not | boundary |
+| C1 | AC1 | clauses: a ;-joined query finds each clause's row in one call | positive |
+| C2 | AC2 | clauses: the floor holds per clause, nothing_matched | negative |
+| C3 | AC3 | clauses: a one-term clause matches a name, never a header | boundary |
+| C4 | AC4 | clauses: a fully matched short clause outranks a partial long one | ordering |
+| C5 | AC5 | clauses: one clause plus a trailing ; prints the plain query's JSON | regression |
+| C6 | AC5 | 100 live queries without `;`, byte diff before and after (audit) | regression |
+| C7 | AC6 | the full existing suite | regression |
+| C8 | AC7 | skill body: a four-term body match counts, a five-term one does not | boundary |
 
 ## Verification
 

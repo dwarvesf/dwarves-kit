@@ -87,14 +87,14 @@ SPEC-432 `## Test plan`, row by row.
 
 | Row | Run |
 |---|---|
-| T1 | `tests/test-precedent.sh` "clauses: a ;-joined query finds each clause's row in one call": PASS |
-| T2 | "clauses: the floor holds per clause, nothing_matched": PASS |
-| T3 | "clauses: a one-term clause matches a name, never a header": PASS |
-| T4 | "clauses: a fully matched short clause outranks a partial long one": PASS |
-| T5 | "clauses: one clause plus a trailing ; prints the plain query's JSON": PASS |
-| T6 | byte diff on 100 live queries, below |
-| T7 | the full suite, 89/89 |
-| T8 | "skill body: a four-term body match counts, a five-term one does not": PASS |
+| C1 | `tests/test-precedent.sh` "clauses: a ;-joined query finds each clause's row in one call": PASS |
+| C2 | "clauses: the floor holds per clause, nothing_matched": PASS |
+| C3 | "clauses: a one-term clause matches a name, never a header": PASS |
+| C4 | "clauses: a fully matched short clause outranks a partial long one": PASS |
+| C5 | "clauses: one clause plus a trailing ; prints the plain query's JSON": PASS |
+| C6 | byte diff on 100 live queries, below |
+| C7 | the full suite, 89/89 |
+| C8 | "skill body: a four-term body match counts, a five-term one does not": PASS |
 
 ## Negative controls
 
