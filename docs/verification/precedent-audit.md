@@ -75,10 +75,11 @@ Output:
   PASS clauses: the floor holds per clause, nothing_matched
   PASS clauses: a one-term clause matches a name, never a header
   PASS clauses: a fully matched short clause outranks a partial long one
+  PASS clauses: without --clauses a ; query stays one query
   PASS clauses: one clause plus a trailing ; prints the plain query's JSON
   PASS skill body: a four-term body match counts, a five-term one does not
 == summary ==
-  89/89 passed
+  90/90 passed
 ```
 
 ## Test plan coverage
@@ -103,10 +104,11 @@ Each control runs `bash lib/gate/negctl.sh "$PWD" "bash tests/test-precedent.sh"
 
 | Mutation | Under mutation | After restore |
 |---|---|---|
-| `git show origin/master:lib/precedent/inventory.py > lib/precedent/inventory.py` | Exit 1, 85/89 (four new cases fail) | Exit 0 |
-| clause score without the share (`best = max(best, s)`) | Exit 1, 88/89: "a fully matched short clause outranks a partial long one" | Exit 0 |
-| one-term clause reads the header (`"" if n == 1 else haystack` to `haystack`) | Exit 1, 88/89: "a one-term clause matches a name, never a header" | Exit 0 |
-| body gate off (`SKILL_BODY_MAX_TERMS = 0`) | Exit 1, 88/89: "a four-term body match counts, a five-term one does not" | Exit 0 |
+| `git show origin/master:lib/precedent/inventory.py > lib/precedent/inventory.py` | Exit 1, 84/90 (six new cases fail; origin/master has no `--clauses`) | Exit 0 |
+| clause score without the share (`best = max(best, s)`) | Exit 1, 89/90: "a fully matched short clause outranks a partial long one" | Exit 0 |
+| one-term clause reads the header (`"" if n == 1 else haystack` to `haystack`) | Exit 1, 89/90: "a one-term clause matches a name, never a header" | Exit 0 |
+| body gate off (`SKILL_BODY_MAX_TERMS = 0`) | Exit 1, 89/90: "a four-term body match counts, a five-term one does not" | Exit 0 |
+| split without the flag (`(query_clauses(words_str) if args.clauses else None)` to `query_clauses(words_str)`) | Exit 1, 89/90: "without --clauses a ; query stays one query" | Exit 0 |
 
 **Byte diff on live queries.** 100 queries with no `;` (59 short, 33 long, 8 hold-out) ran as `--surface inventory --json` and `--surface all --quiet` against origin/master and HEAD. With the clause change alone, all 200 outputs were identical. With both changes, 7 outputs differ:
 
