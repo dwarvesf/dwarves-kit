@@ -17,7 +17,7 @@ For component fit and data flow, read `docs/reference/architecture.md`. For oper
 | Tests | bash (`tests/test-hooks.sh` for behavior, `tests/test-meta.sh` for structural integrity) |
 | CI | GitHub Actions, macOS + Ubuntu matrix |
 
-The kit deliberately uses no compiled binaries and no Node/Python in hooks (carve-out: statusline may use Node per PHILOSOPHY). Every script must be readable in 30 seconds.
+Every script must be readable in 30 seconds.
 
 ## Commands (for dev on the kit)
 
@@ -30,13 +30,13 @@ bash install.sh --uninstall   # clean removal
 DWARVES_KIT_DEBUG=1 ...       # verbose hook logging on stderr
 ```
 
-The kit ships its own slash commands (`/kit:start` ... `/kit:retro` ... `/kit:kit-health`). Working on the kit means dogfooding: write a spec for your change, dispatch the verification pipeline, ship through `/kit:ship`. The kit's commands are listed in `docs/MANUAL.md`; do not duplicate the inventory here.
+The kit ships its own slash commands (`/kit:start` ... `/kit:retro` ... `/kit:kit-health`). Working on the kit means dogfooding: write a spec for your change, dispatch the verification pipeline, ship through `/kit:ship`. Commands live in `docs/MANUAL.md`.
 
 ## Repository structure
 
 The kit's own board, staging buffer and mega-goals live in the private `dwarves-kit-internal` repo; a maintainer links them in as a local `_meta` symlink, and a public clone has none.
 
-See `docs/reference/project-structure.md` (canonical) and `docs/reference/architecture.md` (component fit). Do not maintain a third copy here.
+See `docs/reference/project-structure.md` (canonical) and `docs/reference/architecture.md` (component fit).
 
 ## Code quality rules
 
@@ -54,13 +54,11 @@ These are the kit's own dev rules. They apply to PRs into dwarves-kit. The same 
 
 ## Spec location
 
-For the kit's own work, specs live at `docs/specs/SPEC-NNN-<slug>.md` from draft to ship. The file's `Status:` header (DRAFT / VALIDATED / SHIPPED) tracks state in place; no migration step. Matches ops-toolkit `tools/tide/docs/specs/` shape.
-
-The kit unified the spec location onto `docs/specs/SPEC-NNN-<slug>.md` for both itself and downstream projects (ADR-0010, supersedes ADR-0002). `docs/specs/` is now the sole location; the legacy planning-dir fallback has been removed. See ADR-0010.
+Specs live at `docs/specs/SPEC-NNN-<slug>.md` from draft to ship, with a `Status:` header (DRAFT / VALIDATED / SHIPPED) tracking state in place.
 
 ## Workflow
 
-The operate-contract (read-order, task loop, done-definition, the "Pause if" list) is canonical in [`AGENTS.md`](AGENTS.md), the tool-agnostic front door. Read it first; this file is the Claude-Code layer on top of it. Do not restate the operate-contract here; point at `AGENTS.md`.
+The operate-contract (read-order, task loop, done-definition, the "Pause if" list) is canonical in [`AGENTS.md`](AGENTS.md), the tool-agnostic front door. Read it first; this file is the Claude-Code layer on top of it.
 
 The kit eats its own dog food. The full lifecycle, the risk-tier lanes, and the gate at each phase boundary live in one place: the [`docs/WORKFLOW.md`](docs/WORKFLOW.md) contract. Read it after `AGENTS.md` and this file. For kit-on-kit work, spec drafts live in `docs/specs/` (see Spec location above).
 
