@@ -110,6 +110,22 @@ Each control runs `bash lib/gate/negctl.sh "$PWD" "bash tests/test-precedent.sh"
 | body gate off (`SKILL_BODY_MAX_TERMS = 0`) | Exit 1, 89/90: "a four-term body match counts, a five-term one does not" | Exit 0 |
 | split without the flag (`(query_clauses(words_str) if args.clauses else None)` to `query_clauses(words_str)`) | Exit 1, 89/90: "without --clauses a ; query stays one query" | Exit 0 |
 
+The first row as run, the negative control against origin/master's scorer:
+
+```text
+Command: bash lib/gate/negctl.sh "$PWD" "bash tests/test-precedent.sh" "git show origin/master:lib/precedent/inventory.py > lib/precedent/inventory.py"
+Exit: 1 (under mutation, RED expected)
+Output:
+Exit: 0 (green before mutation)
+    90/90 passed
+Exit: 1 (under mutation, RED expected)
+    FAIL clauses: one clause plus a trailing ; prints the plain query's JSON
+    FAIL skill body: a four-term body match counts, a five-term one does not
+    84/90 passed
+Exit: 0 (green after restore)
+Verdict: RED, as expected (six new cases fail on origin/master's scorer; green again after restore)
+```
+
 **Byte diff on live queries.** 100 queries with no `;` (59 short, 33 long, 8 hold-out) ran as `--surface inventory --json` and `--surface all --quiet` against origin/master and HEAD. With the clause change alone, all 200 outputs were identical. With both changes, 7 outputs differ:
 
 - 6 are queries of five or more terms that lost a skill body-only hit. All three distinct homes dropped are wrong for their query.

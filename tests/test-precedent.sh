@@ -849,6 +849,7 @@ else
   echo "rc=$RC out=$OUT" | sed 's/^/      /'
 fi
 
+# shellcheck disable=SC2088  # a literal ~ is the input under test
 OUT="$("$PRECEDENT_BIN" find --explain "~/eta-repo/scripts/eta.sh" --surface inventory 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -qE '^# precedent --explain: .*eta-repo/scripts/eta\.sh$'; then
   assert "--explain \"~/eta-repo/scripts/eta.sh\" resolves via the registry repo row, exit 0" 0
@@ -1004,6 +1005,7 @@ fi
 cat > "$FIX_HOME/eta-registry.txt" <<EOF
 repo $FIX_HOME/eta-repo
 EOF
+# shellcheck disable=SC2088  # a literal ~ is the input under test
 OUT="$(PRECEDENT_REGISTRY='~/eta-registry.txt' "$PRECEDENT_BIN" find zorbington --surface inventory 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'eta-repo/scripts/eta.sh'; then
   assert "PRECEDENT_REGISTRY='~/...' is expanded against HOME and scanned" 0
