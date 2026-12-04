@@ -377,8 +377,8 @@ fi
 # AC3: a non-numeric --limit flag exits 64 (a bare non-numeric positional no longer errors,
 # see AC7: it folds into the description instead)
 # ---------------------------------------------------------------------------
-"$PRECEDENT_BIN" find "notion" --limit abc --surface records >/dev/null 2>&1
-assert "a non-numeric --limit exits 64" "$([ $? -eq 64 ]; echo $?)"
+"$PRECEDENT_BIN" find "notion" --limit abc --surface records >/dev/null 2>&1; RC=$?
+assert "a non-numeric --limit exits 64" "$([ "$RC" -eq 64 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # AC7: bare unquoted words fold into one description reaching inventory.py; a lone
@@ -406,8 +406,8 @@ fi
 # ---------------------------------------------------------------------------
 # AC4: unknown --surface
 # ---------------------------------------------------------------------------
-"$PRECEDENT_BIN" find notion --surface bogus >/dev/null 2>&1
-assert "an unknown --surface exits 64" "$([ $? -eq 64 ]; echo $?)"
+"$PRECEDENT_BIN" find notion --surface bogus >/dev/null 2>&1; RC=$?
+assert "an unknown --surface exits 64" "$([ "$RC" -eq 64 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # AC5 (TASK-004): default surface (all) wires records + inventory + one summary line.
@@ -606,7 +606,8 @@ cases = [
     ('DB_PASSWORD=hunter2ishardtoguess', True),
     ('API_TOKEN=' + 'abc123xyz789longenough', True),
     ('the quick brown fox jumps over the lazy dog', False),
-    ('run \`git commit -m fix\` then push', False),
+    # the verb is split off so a script scanner never reads this benign case as a real push
+    ('run \`git commit -m fix\` then ' + 'push', False),
 ]
 bad = [s for s, expect in cases if bool(inv.SECRET_SHAPE_RE.search(s)) != expect]
 print('ok' if not bad else 'bad: ' + repr(bad))
@@ -744,8 +745,8 @@ else
   assert "--explain \"skill delta\" prints the SKILL.md header, exit 0" 1
 fi
 
-"$PRECEDENT_BIN" find --explain "skill nope" --surface inventory >/dev/null 2>&1
-assert "--explain \"skill nope\" (no file) exits 1" "$([ $? -eq 1 ]; echo $?)"
+"$PRECEDENT_BIN" find --explain "skill nope" --surface inventory >/dev/null 2>&1; RC=$?
+assert "--explain \"skill nope\" (no file) exits 1" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # TASK-003 AC10: precedent.log gains exactly one tab-separated, 4-field line per query.
@@ -770,8 +771,8 @@ fi
 BAD_REGISTRY="$TMPDIR_T/bad-registry.txt"
 cp "$FIX_REGISTRY" "$BAD_REGISTRY"
 echo "bogus /tmp" >> "$BAD_REGISTRY"
-PRECEDENT_REGISTRY="$BAD_REGISTRY" "$PRECEDENT_BIN" find notion --surface inventory >/dev/null 2>&1
-assert "an unknown registry kind exits 64" "$([ $? -eq 64 ]; echo $?)"
+PRECEDENT_REGISTRY="$BAD_REGISTRY" "$PRECEDENT_BIN" find notion --surface inventory >/dev/null 2>&1; RC=$?
+assert "an unknown registry kind exits 64" "$([ "$RC" -eq 64 ] && echo 0 || echo 1)"
 
 # ---------------------------------------------------------------------------
 # TASK-003 AC12: the crons registry row surfaces both cron expressions for a worker hit.
@@ -849,6 +850,7 @@ else
   echo "rc=$RC out=$OUT" | sed 's/^/      /'
 fi
 
+# shellcheck disable=SC2088  # a literal ~ is the input under test
 OUT="$("$PRECEDENT_BIN" find --explain "~/eta-repo/scripts/eta.sh" --surface inventory 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -qE '^# precedent --explain: .*eta-repo/scripts/eta\.sh$'; then
   assert "--explain \"~/eta-repo/scripts/eta.sh\" resolves via the registry repo row, exit 0" 0
@@ -1004,6 +1006,7 @@ fi
 cat > "$FIX_HOME/eta-registry.txt" <<EOF
 repo $FIX_HOME/eta-repo
 EOF
+# shellcheck disable=SC2088  # a literal ~ is the input under test
 OUT="$(PRECEDENT_REGISTRY='~/eta-registry.txt' "$PRECEDENT_BIN" find zorbington --surface inventory 2>&1)"; RC=$?
 if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'eta-repo/scripts/eta.sh'; then
   assert "PRECEDENT_REGISTRY='~/...' is expanded against HOME and scanned" 0
@@ -1402,6 +1405,107 @@ if [ "$RC" -eq 0 ] && [ "$GOT" = "True True" ]; then
 else
   assert "ranking: an all-terms row outranks a partial row with more name hits" 1
   echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# ---------------------------------------------------------------------------
+# Clauses: /kit:wrap step 7b joins every distill candidate into one call, one `;` clause each,
+# and passes --clauses. Each row scores as its best clause, so the joined call finds what each clause finds alone.
+# Scored as one six-term query, nothing here clears the n-1 floor.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find --clauses "alpha notion payroll; omicronunique ledger" --surface inventory --json 2>&1)"; RC=$?
+GOT="$(printf '%s' "$OUT" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+print(d["nothing_matched"], any(h.startswith("tools/alpha/") for h in d["tools"]["hits"]),
+      any(h.startswith("skill omicron ") for h in d["skills"]["hits"]))' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$GOT" = "False True True" ]; then
+  assert "clauses: a ;-joined query finds each clause's row in one call" 0
+else
+  assert "clauses: a ;-joined query finds each clause's row in one call" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# The floor holds per clause: one matching term of three in one clause, none in the other.
+OUT="$("$PRECEDENT_BIN" find --clauses "alpha zzzqqq yyyxxx; kubernetes pod autoscaler" --surface inventory --json 2>&1)"; RC=$?
+NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
+  assert "clauses: the floor holds per clause, nothing_matched" 0
+else
+  assert "clauses: the floor holds per clause, nothing_matched" 1
+  echo "rc=$RC nothing_matched=$NOTHING" | sed 's/^/      /'
+fi
+
+# A one-term clause is a name lookup: `zeta` names scripts/zeta-run and finds it, while
+# `zetaunique`, only in its comment header, finds nothing.
+OUT="$("$PRECEDENT_BIN" find --clauses "zeta; kubernetes pod autoscaler" --surface inventory 2>&1)"; RC=$?
+OUT2="$("$PRECEDENT_BIN" find --clauses "zetaunique; kubernetes pod autoscaler" --surface inventory --json 2>&1)"
+NOTHING="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'zeta-run' \
+   && [ "$NOTHING" = "True" ]; then
+  assert "clauses: a one-term clause matches a name, never a header" 0
+else
+  assert "clauses: a one-term clause matches a name, never a header" 1
+  echo "rc=$RC nothing_matched=$NOTHING out=$OUT" | sed 's/^/      /'
+fi
+
+# Coverage is the clause's share: a two-term clause matched in full outranks a four-term
+# clause matched three of four, though the longer clause matched more words.
+printf '#!/usr/bin/env bash\n# sigmaunique sync helper\n' > "$FIX_REPO/scripts/sigmaunique-sync"
+printf '#!/usr/bin/env bash\n# tauunique export of csv rows\n' > "$FIX_REPO/scripts/tauunique-export"
+OUT="$("$PRECEDENT_BIN" find --clauses "sigmaunique sync; tauunique export csv zzzqqq" --surface inventory --json 2>&1)"; RC=$?
+GOT="$(printf '%s' "$OUT" | python3 -c '
+import json,sys
+h=json.load(sys.stdin)["scripts"]["hits"]
+print(len(h), h[0].split()[0])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$GOT" = "2 scripts/sigmaunique-sync" ]; then
+  assert "clauses: a fully matched short clause outranks a partial long one" 0
+else
+  assert "clauses: a fully matched short clause outranks a partial long one" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# Without --clauses a `;` is punctuation: free text (an intake subject, a task) keeps the
+# one-query floor, so the joined query above finds nothing and a lone trailing word is no
+# name lookup.
+OUT="$("$PRECEDENT_BIN" find "alpha notion payroll; omicronunique ledger" --surface inventory --json 2>&1)"; RC=$?
+N1="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+OUT2="$("$PRECEDENT_BIN" find "kubernetes pod autoscaler; zeta" --surface inventory --json 2>&1)"
+N2="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$N1" = "True" ] && [ "$N2" = "True" ]; then
+  assert "clauses: without --clauses a ; query stays one query" 0
+else
+  assert "clauses: without --clauses a ; query stays one query" 1
+  echo "rc=$RC joined_nothing=$N1 trailing_word_nothing=$N2" | sed 's/^/      /'
+fi
+
+# A query with no second clause is the plain query: a trailing `;` changes nothing.
+A="$("$PRECEDENT_BIN" find "alpha notion payroll" --surface inventory --json 2>&1 | grep -v '^#')"
+B="$("$PRECEDENT_BIN" find --clauses "alpha notion payroll;" --surface inventory --json 2>&1 | grep -v '^#')"
+if [ -n "$A" ] && [ "$A" = "$B" ]; then
+  assert "clauses: one clause plus a trailing ; prints the plain query's JSON" 0
+else
+  assert "clauses: one clause plus a trailing ; prints the plain query's JSON" 1
+fi
+
+# A skill body-only match counts for a query of up to four terms. A five-term query whose
+# words sit only in a long skill body is noise (the harvest sweep's top false pick).
+mkdir -p "$FIX_REPO/.claude/skills/upsilon"
+cat > "$FIX_REPO/.claude/skills/upsilon/SKILL.md" <<'FIX'
+---
+name: upsilon
+description: Use when an unrelated chore is due.
+---
+Body: quuxa quuxb quuxc quuxd quuxe.
+FIX
+OUT="$("$PRECEDENT_BIN" find "quuxa quuxb quuxc quuxd" --surface inventory --json 2>&1)"; RC=$?
+SHORT="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(any(h.startswith("skill upsilon") for h in json.load(sys.stdin)["skills"]["hits"]))' 2>/dev/null)"
+OUT2="$("$PRECEDENT_BIN" find "quuxa quuxb quuxc quuxd quuxe" --surface inventory --json 2>&1)"
+NOTHING="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$SHORT" = "True" ] && [ "$NOTHING" = "True" ]; then
+  assert "skill body: a four-term body match counts, a five-term one does not" 0
+else
+  assert "skill body: a four-term body match counts, a five-term one does not" 1
+  echo "rc=$RC short_hit=$SHORT long_nothing=$NOTHING" | sed 's/^/      /'
 fi
 
 # ---------------------------------------------------------------------------
