@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319  # chk captures the exit status of [ ] tests via $(...; echo $?)
 # test-board-lock-required.sh: board rewrite verbs require the shared board lock,
 # verify inherited lock descriptors, and replace the board atomically with mode preserved.
 
@@ -747,7 +748,7 @@ for sig in TERM INT HUP; do
   S_GO="$SANDBOX/sig-go-${sig}"
   rm -f "$S_READY" "$S_GO"
 
-  python3 - "$sig" "$B_SIG" "$SIGDIR" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY" "$S_GO" <<'PY'
+  sig_err="$(python3 - "$sig" "$B_SIG" "$SIGDIR" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY" "$S_GO" <<'PY' 2>&1
 import os, signal, subprocess, sys, time
 sig_name, board, sigdir, awk_bin, sh, bl, ready_f, go_f = sys.argv[1:9]
 sig_num = getattr(signal, f"SIG{sig_name}")
@@ -785,16 +786,19 @@ try:
 finally:
     try:
         os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS XNU can return EPERM when signaling a pgid whose remaining members are exiting.
         pass
     try:
         p.wait(timeout=2)
     except Exception:
         pass
 PY
+  )"
   rc=$?
+  sig_err="$(printf '%s' "$sig_err" | tr '\n' ' ')"
   stray_sig="$(find "$SIGDIR" -maxdepth 1 ! -path "$SIGDIR" ! -name 'BACKLOG.md' | grep -c . || true)"
-  chk "verb exits non-zero on SIG${sig}" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+  chk "verb exits non-zero on SIG${sig}" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc${sig_err:+ err=$sig_err}"
   chk "board unchanged after SIG${sig}" "$(cmp -s "$SANDBOX/sig-${sig}.orig" "$B_SIG"; echo $?)"
   chk "temp file beside board removed on SIG${sig}" "$([ "$stray_sig" -eq 0 ]; echo $?)" "stray=$stray_sig"
 done
@@ -808,7 +812,7 @@ cp "$B_SIG_SLOW" "$SANDBOX/sig-INT-slow.orig"
 S_READY_SLOW="$SANDBOX/sig-ready-INT-slow"
 S_GO_SLOW="$SANDBOX/sig-go-INT-slow"
 rm -f "$S_READY_SLOW" "$S_GO_SLOW"
-python3 - "$B_SIG_SLOW" "$SIGDIR_SLOW" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY_SLOW" "$S_GO_SLOW" <<'PY'
+sig_err="$(python3 - "$B_SIG_SLOW" "$SIGDIR_SLOW" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY_SLOW" "$S_GO_SLOW" <<'PY' 2>&1
 import os, signal, subprocess, sys, time
 board, sigdir, awk_bin, sh, bl, ready_f, go_f = sys.argv[1:8]
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -842,16 +846,19 @@ try:
 finally:
     try:
         os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS XNU can return EPERM when signaling a pgid whose remaining members are exiting.
         pass
     try:
         p.wait(timeout=2)
     except Exception:
         pass
 PY
+)"
 rc=$?
+sig_err="$(printf '%s' "$sig_err" | tr '\n' ' ')"
 stray_slow="$(find "$SIGDIR_SLOW" -maxdepth 1 ! -path "$SIGDIR_SLOW" ! -name 'BACKLOG.md' | grep -c . || true)"
-chk "verb exits non-zero on SIGINT during slow child wind-down" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "verb exits non-zero on SIGINT during slow child wind-down" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc${sig_err:+ err=$sig_err}"
 chk "board unchanged after SIGINT during slow child wind-down" "$(cmp -s "$SANDBOX/sig-INT-slow.orig" "$B_SIG_SLOW"; echo $?)"
 chk "temp file beside board removed on SIGINT during slow child wind-down" "$([ "$stray_slow" -eq 0 ]; echo $?)" "stray=$stray_slow"
 
@@ -864,7 +871,7 @@ cp "$B_SIG_IGN" "$SANDBOX/sig-INT-ignore.orig"
 S_READY_IGN="$SANDBOX/sig-ready-INT-ignore"
 S_GO_IGN="$SANDBOX/sig-go-INT-ignore"
 rm -f "$S_READY_IGN" "$S_GO_IGN"
-python3 - "$B_SIG_IGN" "$SIGDIR_IGN" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY_IGN" "$S_GO_IGN" <<'PY'
+sig_err="$(python3 - "$B_SIG_IGN" "$SIGDIR_IGN" "$PAUSE_AWK_BIN" "$BASH_BIN" "$BL" "$S_READY_IGN" "$S_GO_IGN" <<'PY' 2>&1
 import os, signal, subprocess, sys, time
 board, sigdir, awk_bin, sh, bl, ready_f, go_f = sys.argv[1:8]
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -906,16 +913,19 @@ try:
 finally:
     try:
         os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS XNU can return EPERM when signaling a pgid whose remaining members are exiting.
         pass
     try:
         p.wait(timeout=2)
     except Exception:
         pass
 PY
+)"
 rc=$?
+sig_err="$(printf '%s' "$sig_err" | tr '\n' ' ')"
 stray_ign="$(find "$SIGDIR_IGN" -maxdepth 1 ! -path "$SIGDIR_IGN" ! -name 'BACKLOG.md' | grep -c . || true)"
-chk "second SIGINT ends lock wrapper promptly when child ignores SIGINT" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "second SIGINT ends lock wrapper promptly when child ignores SIGINT" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc${sig_err:+ err=$sig_err}"
 chk "board unchanged after second SIGINT on SIGINT-ignoring child" "$(cmp -s "$SANDBOX/sig-INT-ignore.orig" "$B_SIG_IGN"; echo $?)"
 chk "temp file removed when SIGINT-ignoring child finishes" "$([ "$stray_ign" -eq 0 ]; echo $?)" "stray=$stray_ign"
 
@@ -943,7 +953,7 @@ mkdir -p "$SIGDIR_MK"
 B_SIG_MK="$SIGDIR_MK/BACKLOG.md"
 new_board "$B_SIG_MK"
 cp "$B_SIG_MK" "$SANDBOX/sig-INT-mktemp.orig"
-python3 - "$B_SIG_MK" "$MKTEMP_SIGINT_BIN" "$BASH_BIN" "$BL" <<'PY'
+sig_err="$(python3 - "$B_SIG_MK" "$MKTEMP_SIGINT_BIN" "$BASH_BIN" "$BL" <<'PY' 2>&1
 import os, signal, subprocess, sys
 board, mk_bin, sh, bl = sys.argv[1:5]
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -959,16 +969,19 @@ try:
 finally:
     try:
         os.killpg(p.pid, signal.SIGKILL)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # macOS XNU can return EPERM when signaling a pgid whose remaining members are exiting.
         pass
     try:
         p.wait(timeout=2)
     except Exception:
         pass
 PY
+)"
 rc=$?
+sig_err="$(printf '%s' "$sig_err" | tr '\n' ' ')"
 stray_mk="$(find "$SIGDIR_MK" -maxdepth 1 ! -path "$SIGDIR_MK" ! -name 'BACKLOG.md' | grep -c . || true)"
-chk "verb exits non-zero when SIGINT lands during mktemp" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc"
+chk "verb exits non-zero when SIGINT lands during mktemp" "$([ "$rc" -eq 0 ]; echo $?)" "rc=$rc${sig_err:+ err=$sig_err}"
 chk "board unchanged when SIGINT lands during mktemp" "$(cmp -s "$SANDBOX/sig-INT-mktemp.orig" "$B_SIG_MK"; echo $?)"
 chk "temp file removed when SIGINT lands right after mktemp creates it" "$([ "$stray_mk" -eq 0 ]; echo $?)" "stray=$stray_mk"
 
