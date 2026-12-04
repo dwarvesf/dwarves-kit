@@ -4,7 +4,7 @@
 Usage: python3 recall.py <queries.json> <kit-root> <repo-root> [--show]
 
 A query with a "clauses" list is a /kit:wrap step 7b call: the ;-joined words run once with
---limit 3 per clause, as commands/wrap.md says, and each labelled clause scores on its own:
+--clauses and --limit 3 per clause, as commands/wrap.md says, and each labelled clause scores on its own:
   clause hit  a gold label is among the first 3 x clauses distinct homes
   clause none a gold-free clause: counted, never a hit (the joined call cannot say per clause)
 
@@ -30,9 +30,9 @@ def is_gold(h, gold):
     return any(re.search(r"(^|[\s/`])" + re.escape(g) + r"($|[\s/`])", h) for g in gold)
 
 
-def run(kit, root, words, limit=None):
+def run(kit, root, words, limit=None, clauses=False):
     t = time.perf_counter()
-    lim = ["--limit", str(limit)] if limit else []
+    lim = (["--limit", str(limit)] if limit else []) + (["--clauses"] if clauses else [])
     out = subprocess.run([os.path.join(kit, "bin", "precedent"), "find", "--surface",
                           "inventory", "--json", "--repo-root", root] + lim + [words],
                          capture_output=True, text=True).stdout
@@ -99,7 +99,7 @@ def joined(qs, kit, root, show):
     times = []
     for q in qs:
         k = len(q["words"].split(";"))
-        homes, dt = run(kit, root, q["words"], 3 * k)
+        homes, dt = run(kit, root, q["words"], 3 * k, clauses=True)
         times.append(dt)
         top = homes[:3 * k]
         for c in q["clauses"]:

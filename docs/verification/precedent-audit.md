@@ -22,7 +22,7 @@ The operator's `precedent.log` holds 5,066 calls between 2026-09-24 and 2026-12-
 
 ## Recall before and after
 
-The query sets hold the operator's logged queries and personal skill names, so they stay out of this public repo. The harness is `docs/verification/precedent-audit/recall.py` (run: `python3 recall.py <queries.json> <kit-root> <repo-root> --show`). Every label was written before any variant ran.
+The query sets hold the operator's logged queries and personal skill names, so they live in the operator's private ops repo at `experiments/precedent-audit/` (seed data, results, and `run.sh <kit-root>`, which re-runs every set below). The harness they call is public: `docs/verification/precedent-audit/recall.py` (`python3 recall.py <queries.json> <kit-root> <repo-root> --show`). Every label was written before any variant ran.
 
 | Set | What | Before | After |
 |---|---|---|---|
@@ -30,7 +30,7 @@ The query sets hold the operator's logged queries and personal skill names, so t
 | long tuning | 16 harvest and wrap queries with a home (12 logged, 4 written in the slug grammar), 18 with none (17 logged) | pick@1 1/16, hit@5 1/16, none 18/18 | same |
 | hold-out | 8 logged harvest NEW rows that have a home, scored only before and after | pick@1 0/8 | 0/8 |
 | **wrap joined replay** | all 14 distinct `;`-joined wrap queries in the log, 23 labelled candidates | **0/23** | **8/23** |
-| **harvest ENHANCE picks** | 30 recent distinct ENHANCE rows, hand-labelled 6 correct, 4 plausible, 20 wrong | **20 wrong** | **7 wrong** (2 correct and 2 plausible now NEW) |
+| **harvest ENHANCE picks** | 30 recent distinct ENHANCE rows, hand-labelled 6 correct, 4 plausible, 20 wrong | **20 wrong** | **8 wrong**: 7 of the old wrong picks, plus 1 correct pick now a prose note; 16 picks turned NEW (13 wrong, 2 plausible, 1 correct) |
 
 pick@1 is the harvest pick: the first code hit, else the first hit, in JSON section order. hit@5 reads the first five distinct homes in that order, so a section with five hits fills it. `none` counts gold-free queries that return no hit at all.
 
@@ -39,7 +39,7 @@ Two findings changed the plan:
 - **Zero-hit rate grows with query length.** On the log: 1 word 7%, 2 words 12%, 3 words 11%, 4 words 30%, 5 words 57%, 6 words 78%, 7 words 89%, 8 or more 91%. All 17 `;`-joined calls returned nothing.
 - **The harvest NEW rate is mostly honest.** 1,159 of 1,195 deferred-decision rows report NEW (they are not build ideas). The other rows report NEW 461 of 734 times.
 
-The 1-of-4 case from the wrap chat was not found in the log or transcripts. The tuning set carries a stand-in: a 13-word wrap query four skills cover; before and after, it finds none of them.
+The 1-of-4 case from the wrap chat has no record: the wrap chat's note names no query or skills, and neither the log nor the transcripts hold it. The tuning set carries a **stand-in, not the original case**: a 13-word wrap query that four skills cover. Before and after, it finds none of them.
 
 ## Speed and cost
 
@@ -60,7 +60,7 @@ Serial runs on the Mini with load average about 5.7.
 
 Two scorer changes in `lib/precedent/inventory.py`, one commit each:
 
-1. **Clauses.** A query that `;` splits into two or more clauses that hold a term scores each row as its best clause. The score is the clause's matched share, so a long clause does not outrank a short one matched as fully. A one-term clause matches item names only. `commands/wrap.md` and `docs/reference/wrap.md` now say one `;` clause of two to four key words per candidate.
+1. **Clauses, behind `--clauses`.** With the flag, a query that `;` splits into two or more clauses that hold a term scores each row as its best clause. The score is the clause's matched share, so a long clause does not outrank a short one matched as fully. A one-term clause matches item names only. Only wrap step 7b passes the flag: `commands/wrap.md` and `docs/reference/wrap.md` now say one `;` clause of two to four key words per candidate. Without it, a `;` is punctuation, so intake subjects and task titles score as before (the independent review caught that an unflagged split let `"<title>; docs"` hit any `*-docs` skill and stop an intake item).
 2. **Skill body gate.** A skill whose only match is its body counts for a query, or clause, of up to four terms (`SKILL_BODY_MAX_TERMS`).
 
 The design record (five floor, rarity and name-coverage variants that did not help) is in SPEC-432.
@@ -93,8 +93,9 @@ SPEC-432 `## Test plan`, row by row.
 | C4 | "clauses: a fully matched short clause outranks a partial long one": PASS |
 | C5 | "clauses: one clause plus a trailing ; prints the plain query's JSON": PASS |
 | C6 | byte diff on 100 live queries, below |
-| C7 | the full suite, 89/89 |
+| C7 | the full suite, 90/90 |
 | C8 | "skill body: a four-term body match counts, a five-term one does not": PASS |
+| C9 | "clauses: without --clauses a ; query stays one query": PASS |
 
 ## Negative controls
 

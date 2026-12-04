@@ -1405,11 +1405,11 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Clauses: /kit:wrap step 7b joins every distill candidate into one call, one `;` clause each.
-# Each row scores as its best clause, so the joined call finds what each clause finds alone.
+# Clauses: /kit:wrap step 7b joins every distill candidate into one call, one `;` clause each,
+# and passes --clauses. Each row scores as its best clause, so the joined call finds what each clause finds alone.
 # Scored as one six-term query, nothing here clears the n-1 floor.
 # ---------------------------------------------------------------------------
-OUT="$("$PRECEDENT_BIN" find "alpha notion payroll; omicronunique ledger" --surface inventory --json 2>&1)"; RC=$?
+OUT="$("$PRECEDENT_BIN" find --clauses "alpha notion payroll; omicronunique ledger" --surface inventory --json 2>&1)"; RC=$?
 GOT="$(printf '%s' "$OUT" | python3 -c '
 import json,sys
 d=json.load(sys.stdin)
@@ -1423,7 +1423,7 @@ else
 fi
 
 # The floor holds per clause: one matching term of three in one clause, none in the other.
-OUT="$("$PRECEDENT_BIN" find "alpha zzzqqq yyyxxx; kubernetes pod autoscaler" --surface inventory --json 2>&1)"; RC=$?
+OUT="$("$PRECEDENT_BIN" find --clauses "alpha zzzqqq yyyxxx; kubernetes pod autoscaler" --surface inventory --json 2>&1)"; RC=$?
 NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
 if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
   assert "clauses: the floor holds per clause, nothing_matched" 0
@@ -1434,8 +1434,8 @@ fi
 
 # A one-term clause is a name lookup: `zeta` names scripts/zeta-run and finds it, while
 # `zetaunique`, only in its comment header, finds nothing.
-OUT="$("$PRECEDENT_BIN" find "zeta; kubernetes pod autoscaler" --surface inventory 2>&1)"; RC=$?
-OUT2="$("$PRECEDENT_BIN" find "zetaunique; kubernetes pod autoscaler" --surface inventory --json 2>&1)"
+OUT="$("$PRECEDENT_BIN" find --clauses "zeta; kubernetes pod autoscaler" --surface inventory 2>&1)"; RC=$?
+OUT2="$("$PRECEDENT_BIN" find --clauses "zetaunique; kubernetes pod autoscaler" --surface inventory --json 2>&1)"
 NOTHING="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
 if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'zeta-run' \
    && [ "$NOTHING" = "True" ]; then
@@ -1449,7 +1449,7 @@ fi
 # clause matched three of four, though the longer clause matched more words.
 printf '#!/usr/bin/env bash\n# sigmaunique sync helper\n' > "$FIX_REPO/scripts/sigmaunique-sync"
 printf '#!/usr/bin/env bash\n# tauunique export of csv rows\n' > "$FIX_REPO/scripts/tauunique-export"
-OUT="$("$PRECEDENT_BIN" find "sigmaunique sync; tauunique export csv zzzqqq" --surface inventory --json 2>&1)"; RC=$?
+OUT="$("$PRECEDENT_BIN" find --clauses "sigmaunique sync; tauunique export csv zzzqqq" --surface inventory --json 2>&1)"; RC=$?
 GOT="$(printf '%s' "$OUT" | python3 -c '
 import json,sys
 h=json.load(sys.stdin)["scripts"]["hits"]
@@ -1461,9 +1461,23 @@ else
   echo "rc=$RC got=$GOT" | sed 's/^/      /'
 fi
 
+# Without --clauses a `;` is punctuation: free text (an intake subject, a task) keeps the
+# one-query floor, so the joined query above finds nothing and a lone trailing word is no
+# name lookup.
+OUT="$("$PRECEDENT_BIN" find "alpha notion payroll; omicronunique ledger" --surface inventory --json 2>&1)"; RC=$?
+N1="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+OUT2="$("$PRECEDENT_BIN" find "kubernetes pod autoscaler; zeta" --surface inventory --json 2>&1)"
+N2="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$N1" = "True" ] && [ "$N2" = "True" ]; then
+  assert "clauses: without --clauses a ; query stays one query" 0
+else
+  assert "clauses: without --clauses a ; query stays one query" 1
+  echo "rc=$RC joined_nothing=$N1 trailing_word_nothing=$N2" | sed 's/^/      /'
+fi
+
 # A query with no second clause is the plain query: a trailing `;` changes nothing.
 A="$("$PRECEDENT_BIN" find "alpha notion payroll" --surface inventory --json 2>&1 | grep -v '^#')"
-B="$("$PRECEDENT_BIN" find "alpha notion payroll;" --surface inventory --json 2>&1 | grep -v '^#')"
+B="$("$PRECEDENT_BIN" find --clauses "alpha notion payroll;" --surface inventory --json 2>&1 | grep -v '^#')"
 if [ -n "$A" ] && [ "$A" = "$B" ]; then
   assert "clauses: one clause plus a trailing ; prints the plain query's JSON" 0
 else

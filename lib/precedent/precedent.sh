@@ -25,10 +25,10 @@
 #   precedent.sh find <bare words...> [--surface ...] [--limit N] ...
 #       -> unquoted words are also accepted: every extra positional folds into the
 #          description (a lone digit-only word still sets the legacy [max] as above).
-#   precedent.sh find "<words>; <words>" [--surface inventory] [--limit N] ...
+#   precedent.sh find --clauses "<words>; <words>" [--surface inventory] [--limit N] ...
 #       -> one `;` clause per candidate (/kit:wrap step 7b): each inventory row scores as its
 #          best clause, so one call finds what each clause finds alone. A one-word clause
-#          matches item names only.
+#          matches item names only. Without --clauses a `;` is ordinary punctuation.
 #   precedent.sh find --explain "<hit label as printed>"
 #       -> the header of the file behind an inventory hit label.
 #   precedent.sh find "<words>" [--layer T0|T1|T2|T3] [--cluster <name>] [--kind <kind>]
@@ -60,6 +60,7 @@ source "$LIB_ROOT/config/kit-config.sh" || { echo "FATAL: lib/config/kit-config.
 
 ROOT=""  # resolved per-call in cmd_find, once --repo-root is known
 F_LAYER=""; F_CLUSTER=""; F_KIND=""  # inventory item filters, set by cmd_find / cmd_index
+F_CLAUSES=0  # --clauses: score each `;` clause of the query apart (inventory surface)
 
 _usage() {
   sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -125,6 +126,7 @@ _inventory_find() {
 
   local -a args=(--root "$ROOT" --kit "$KIT_ROOT" --limit "$limit")
   [ -n "${F_LAYER:-}" ] && args+=(--layer "$F_LAYER")
+  [ "$F_CLAUSES" -eq 1 ] && args+=(--clauses)
   [ -n "${F_CLUSTER:-}" ] && args+=(--cluster "$F_CLUSTER")
   [ -n "${F_KIND:-}" ] && args+=(--kind "$F_KIND")
   [ "$quiet" -eq 1 ] && args+=(--quiet)
@@ -157,6 +159,7 @@ cmd_find() {
         limit="$2"; shift 2 ;;
       --quiet) quiet=1; shift ;;
       --json) json=1; shift ;;
+      --clauses) F_CLAUSES=1; shift ;;
       --registry)
         [ $# -ge 2 ] || { echo "precedent find: --registry needs a value" >&2; return 64; }
         registry="$2"; shift 2 ;;
@@ -302,7 +305,7 @@ main() {
     find) shift; cmd_find "$@" ;;
     index) shift; cmd_index "$@" ;;
     *)
-      echo "usage: precedent.sh find \"<task description>\" | <bare words...> [--surface records|inventory|all] [--limit N] [--quiet] [--json] [--registry <file>] [--repo-root <path>] [--explain <label>] [--layer L] [--cluster C] [--kind K]" >&2
+      echo "usage: precedent.sh find \"<task description>\" | <bare words...> [--surface records|inventory|all] [--limit N] [--quiet] [--json] [--registry <file>] [--repo-root <path>] [--explain <label>] [--layer L] [--cluster C] [--kind K] [--clauses]" >&2
       echo "       precedent.sh index [--layer L] [--cluster C] [--kind K] [--registry <file>] [--repo-root <path>] [--out <file>]" >&2
       return 64 ;;
   esac

@@ -4,7 +4,7 @@ Answers "have we done something like this before?" at intake. The records surfac
 
 **Entry points**
 - `lib/precedent/precedent.sh find "<task>" [--surface records|inventory|all] [--limit N] [--quiet] [--json] [--registry <file>] [--repo-root <path>]`: ranked hits. Unquoted words also work. The default surface is `all`.
-- `lib/precedent/precedent.sh find "<words>; <words>" --surface inventory`: one `;` clause per candidate. Each inventory row scores as its best clause, so one call finds what each clause finds alone; a one-word clause matches item names only. `/kit:wrap` step 7b sends its candidates this way.
+- `lib/precedent/precedent.sh find --clauses "<words>; <words>" --surface inventory`: one `;` clause per candidate. Each inventory row scores as its best clause, so one call finds what each clause finds alone; a one-word clause matches item names only. `/kit:wrap` step 7b sends its candidates this way. Without `--clauses`, a `;` is ordinary punctuation.
 - `lib/precedent/precedent.sh find --explain "<hit label>"`: show the header of the file behind an inventory hit.
 - `lib/precedent/precedent.sh find "<words>" [--layer L] [--cluster C] [--kind K]`: filter inventory hits by declared layer, cluster, or kind.
 - `lib/precedent/precedent.sh index [--layer L] [--cluster C] [--kind K] [--out <file>]`: a markdown page of every item.

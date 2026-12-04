@@ -164,7 +164,9 @@ class Clauses(tuple):
 
 def query_clauses(words_str: str):
     """Clauses(...) when `;` splits the query into two or more clauses that hold a term, else
-    None: a single clause keeps the plain word list, so its output stays byte-identical."""
+    None: a single clause keeps the plain word list, so its output stays byte-identical.
+    Only `--clauses` calls this: other callers pass free text (an intake subject, a task),
+    where a `;` is punctuation, not a candidate boundary."""
     parts = [c.split() for c in words_str.lower().split(";")]
     parts = [p for p in parts if query_terms(tuple(p))]
     return Clauses(parts) if len(parts) > 1 else None
@@ -1736,6 +1738,7 @@ def build_arg_parser():
     p.add_argument("--cluster", default=None)
     p.add_argument("--kind", default=None)
     p.add_argument("--index", action="store_true")
+    p.add_argument("--clauses", action="store_true")
     p.add_argument("--out", default=None)
     p.add_argument("words", nargs="*")
     return p
@@ -1839,7 +1842,8 @@ def main(argv):
     registry_rows = parse_registry(registry_path)  # exits 64 on a bad kind
 
     words_str = " ".join(args.words)
-    terms = query_clauses(words_str) or [w for w in words_str.lower().split() if w]
+    terms = (query_clauses(words_str) if args.clauses else None) \
+        or [w for w in words_str.lower().split() if w]
 
     home = os.path.expanduser("~")
     sections = build_sections(args.root, args.kit, home, registry_rows, terms, flt)

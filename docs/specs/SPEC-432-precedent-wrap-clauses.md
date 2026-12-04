@@ -24,7 +24,7 @@ A second, smaller defect shows on the harvest sweep, which sends one five-to-nin
 
 ### Chosen approach + why
 
-Approach 1. It is the only change that moves the logged wrap queries (0 to 8 of 23 labelled candidates) without touching a query that has no second clause: on 100 such queries the output is byte-identical (JSON and the `all` text digest).
+Approach 1, behind a `--clauses` flag that only wrap step 7b passes. It is the only change that moves the logged wrap queries (0 to 8 of 23 labelled candidates) without touching a query that has no second clause: on 100 such queries the output is byte-identical (JSON and the `all` text digest).
 
 For the second defect: a skill body-only match counts only for a query (or clause) of up to four terms (`SKILL_BODY_MAX_TERMS`). The SPEC-308 short set is all four terms or fewer, so it keeps the body path.
 
@@ -55,7 +55,9 @@ On the 30 hand-labelled harvest ENHANCE rows (6 correct, 4 plausible, 20 wrong):
 | variant | wrong picks | correct kept | plausible kept | picks turned NEW |
 |---|---|---|---|---|
 | before | 20 | 6 | 4 | 0 |
-| **chosen**: skill body only up to 4 terms | **7** | 4 | 2 | 16 |
+| **chosen**: skill body only up to 4 terms | **8** | 4 | 2 | 16 |
+
+The 8 wrong picks after: 6 wrong picks unchanged, 1 wrong pick moved to another wrong home, and 1 correct pick whose skill hit dropped, leaving a prose note as the pick. The 16 NEW: 13 wrong, 2 plausible, 1 correct.
 
 The long tuning set, the short set and the 8-row hold-out score the same with and without the gate.
 
@@ -64,46 +66,50 @@ Decisions the tables settle:
 - **The floor stays.** Every long-query variant buys at most four more hits and costs between 4 and 12 false hits on 18 negatives. SPEC-308 found a false hit costlier than a false none.
 - **Clause coverage is a share.** A row's clause score is `matched x 100 // clause terms`, so a four-term clause matched three of four does not outrank a two-term clause matched in full. Within one clause the order is the old order.
 - **A one-term clause is a name lookup.** A lone common word in a joined call would otherwise flood the digest; a one-word candidate is almost always a name.
-- **The skill body path stops at four terms.** It trades 13 wrong picks for 2 correct and 2 plausible picks lost to NEW; SPEC-308 rated a false hit costlier than a false none. Memory note bodies already count only toward an all-terms match and are prose, which the sweep ranks below code.
+- **The skill body path stops at four terms.** It removes 13 wrong picks and costs 2 correct picks (one to NEW, one to a prose note) and 2 plausible picks (to NEW); SPEC-308 rated a false hit costlier than a false none. Memory note bodies already count only toward an all-terms match and are prose, which the sweep ranks below code.
 - **No interleave by clause.** On the replay every missed clause was absent from the whole hit list (up to 50 rows), never crowded out, so a round-robin by clause buys nothing today.
 
 ### Extensibility & boundaries
 
 - `Clauses` is a tuple subclass the scan passes where it passed the word list; every scorer call site already routes through `score()`, so no iterator changed.
+- **The split is opt-in (`--clauses`).** Other callers pass free text: `lib/intake/intake.sh` sends a subject and stops the item on any owned hit, and a `;` in a title would turn its last word into a name lookup. Only wrap step 7b passes the flag.
 - Only the inventory surface splits. The records surface (`precedent.sh _records_find`) reads keywords and is unchanged.
 
 ## Picture
 
 ```
-"a b c; d e f; g"  --main-->  Clauses(["a","b","c"], ["d","e","f"], ["g"])
+"a b c; d e f; g" --clauses --main-->  Clauses(["a","b","c"], ["d","e","f"], ["g"])
                                          |
 row (name, haystack) --> score() --isinstance Clauses--> clause_score()
         per clause: score(words, name, haystack or "" if one term)
                     -> matched x 100 // n  x COVERAGE_SCALE + weight
         row score = best clause; 0 when no clause clears its own floor
-no `;`, or one clause with terms -> the plain word list, old path, byte-identical
+no --clauses, no `;`, or one clause with terms -> the plain word list, old path
 ```
 
 ## After state
 
-- `bin/precedent find --surface inventory --json "alpha notion payroll; omicronunique ledger"` on the test fixture lists `tools/alpha/` and `skill omicron`; before, nothing.
+- `bin/precedent find --clauses --surface inventory --json "alpha notion payroll; omicronunique ledger"` on the test fixture lists `tools/alpha/` and `skill omicron`; before, nothing.
 - `"alpha zzzqqq yyyxxx; kubernetes pod autoscaler"` still reports `nothing_matched: true`.
+- Without `--clauses`, the same joined query still reports `nothing_matched: true`, as before.
 - A query with no `;`, or one clause plus a trailing `;`, prints what it printed before, except that a query of five or more terms no longer lists a skill whose only match was its body.
-- `commands/wrap.md` and `docs/reference/wrap.md` step 7b say one `;` clause of two to four key words per candidate.
+- `commands/wrap.md` and `docs/reference/wrap.md` step 7b pass `--clauses` and say one `;` clause of two to four key words per candidate.
 
 ## Acceptance Criteria (global)
 
-- AC1: a `;`-joined query finds the row each clause finds alone, in one call.
+- AC1: with `--clauses`, a `;`-joined query finds the row each clause finds alone, in one call.
 - AC2: the floor holds per clause: a clause below its own floor adds nothing.
 - AC3: a one-term clause matches an item name and never a header or description.
 - AC4: a fully matched short clause outranks a partially matched longer clause.
 - AC5: a query of four terms or fewer with fewer than two clauses that hold terms gives byte-identical output to origin/master.
 - AC7: a skill whose only match is its body is a hit for a query of up to four terms, and not for five or more.
+- AC8: without `--clauses`, a `;` in the query changes nothing.
 - AC6: every pre-existing case in `tests/test-precedent.sh` stays green.
 
 ## Tasks
 
 - [x] TASK-001: Add `Clauses`, `query_clauses` and `clause_score` to `lib/precedent/inventory.py`, route `score()` through them, build the clauses in `main`; add C1 to C5; update the step 7b call shape in `commands/wrap.md` and `docs/reference/wrap.md` and the usage text. Acceptance: C1 to C5 pass and the 100-query byte diff is empty.
+- [x] TASK-003: depends: TASK-001. Gate the split behind `--clauses` (review finding: intake subjects); add C9. Acceptance: C9 passes; an intake-shaped subject with `; docs` has no hit.
 - [x] TASK-002: depends: TASK-001. Add `SKILL_BODY_MAX_TERMS` and the `max_terms` gate on the skill body-only match; add C8. Acceptance: C8 passes and the byte diff changes only queries of five or more terms.
 
 ## Test plan
@@ -118,6 +124,7 @@ no `;`, or one clause with terms -> the plain word list, old path, byte-identica
 | C6 | AC5 | 100 live queries without `;`, byte diff before and after (audit) | regression |
 | C7 | AC6 | the full existing suite | regression |
 | C8 | AC7 | skill body: a four-term body match counts, a five-term one does not | boundary |
+| C9 | AC8 | clauses: without --clauses a ; query stays one query | negative |
 
 ## Verification
 
