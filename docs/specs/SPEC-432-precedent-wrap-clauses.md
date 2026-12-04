@@ -1,15 +1,17 @@
-# Spec: precedent scores each `;` clause of a joined query on its own
+# Spec: precedent scores each `;` clause on its own, and drops skill body-only hits for long queries
 
 Generated: 2026-12-04
 Status: SHIPPED on merge (branch `fix/precedent-wrap-clauses`)
 Lane: normal
 Type: spec-feature
 File: `docs/specs/SPEC-432-precedent-wrap-clauses.md`
-References: `lib/precedent/inventory.py` (`score`, new `Clauses`, `query_clauses`, `clause_score`); `tests/test-precedent.sh`; `commands/wrap.md` step 7b; `docs/reference/wrap.md` step 7b; SPEC-308 (the n-1 floor this keeps); the audit `docs/verification/precedent-audit.md`.
+References: `lib/precedent/inventory.py` (`score`, new `Clauses`, `query_clauses`, `clause_score`, `SKILL_BODY_MAX_TERMS`, `add_skill_entries`); `tests/test-precedent.sh`; `commands/wrap.md` step 7b; `docs/reference/wrap.md` step 7b; SPEC-308 (the n-1 floor this keeps); the audit `docs/verification/precedent-audit.md`.
 
 ## Problem
 
 `/kit:wrap` step 7b calls `precedent find --surface inventory --json` ONCE per wrap and puts every distill candidate's key words in that one query. The scorer reads the query as one list of terms and keeps a row only when it matches all but one of them (the SPEC-308 floor, `min_match`). Three candidates of four words make a twelve-term query; no row matches eleven of twelve unrelated words. On the operator's log every `;`-joined call returned nothing: 17 of 17 calls, 0 of 23 labelled candidates found. Each candidate then reports as `NEW (precedent: nothing matched)`, so wrap marks covered ideas as new.
+
+A second, smaller defect shows on the harvest sweep, which sends one five-to-nine-word pattern slug per call. A skill whose name and description miss the query still scores 1 when every query word appears somewhere in its body. A long skill body holds most common words, so this body-only row is often the only hit and becomes the sweep's ENHANCE pick. On 30 hand-labelled recent ENHANCE rows, 20 picks were wrong, and every wrong skill pick checked (11 of 11) came from the body-only path.
 
 ## Solution
 
@@ -23,6 +25,8 @@ References: `lib/precedent/inventory.py` (`score`, new `Clauses`, `query_clauses
 ### Chosen approach + why
 
 Approach 1. It is the only change that moves the logged wrap queries (0 to 8 of 23 labelled candidates) without touching a query that has no second clause: on 100 such queries the output is byte-identical (JSON and the `all` text digest).
+
+For the second defect: a skill body-only match counts only for a query (or clause) of up to four terms (`SKILL_BODY_MAX_TERMS`). The SPEC-308 short set is all four terms or fewer, so it keeps the body path.
 
 ### Design record
 
@@ -46,11 +50,21 @@ On the 14 distinct `;`-joined wrap queries from the log (23 labelled clauses):
 | one call per clause, `--limit 3` | 5/23 |
 | **chosen**: clause split, one call, `--limit 3 x clauses` | **8/23** |
 
+On the 30 hand-labelled harvest ENHANCE rows (6 correct, 4 plausible, 20 wrong):
+
+| variant | wrong picks | correct kept | plausible kept | picks turned NEW |
+|---|---|---|---|---|
+| before | 20 | 6 | 4 | 0 |
+| **chosen**: skill body only up to 4 terms | **7** | 4 | 2 | 16 |
+
+The long tuning set, the short set and the 8-row hold-out score the same with and without the gate.
+
 Decisions the tables settle:
 
 - **The floor stays.** Every long-query variant buys at most four more hits and costs between 4 and 12 false hits on 18 negatives. SPEC-308 found a false hit costlier than a false none.
 - **Clause coverage is a share.** A row's clause score is `matched x 100 // clause terms`, so a four-term clause matched three of four does not outrank a two-term clause matched in full. Within one clause the order is the old order.
 - **A one-term clause is a name lookup.** A lone common word in a joined call would otherwise flood the digest; a one-word candidate is almost always a name.
+- **The skill body path stops at four terms.** It trades 13 wrong picks for 2 correct and 2 plausible picks lost to NEW; SPEC-308 rated a false hit costlier than a false none. Memory note bodies already count only toward an all-terms match and are prose, which the sweep ranks below code.
 - **No interleave by clause.** On the replay every missed clause was absent from the whole hit list (up to 50 rows), never crowded out, so a round-robin by clause buys nothing today.
 
 ### Extensibility & boundaries
@@ -74,7 +88,7 @@ no `;`, or one clause with terms -> the plain word list, old path, byte-identica
 
 - `bin/precedent find --surface inventory --json "alpha notion payroll; omicronunique ledger"` on the test fixture lists `tools/alpha/` and `skill omicron`; before, nothing.
 - `"alpha zzzqqq yyyxxx; kubernetes pod autoscaler"` still reports `nothing_matched: true`.
-- A query with no `;`, or one clause plus a trailing `;`, prints what it printed before.
+- A query with no `;`, or one clause plus a trailing `;`, prints what it printed before, except that a query of five or more terms no longer lists a skill whose only match was its body.
 - `commands/wrap.md` and `docs/reference/wrap.md` step 7b say one `;` clause of two to four key words per candidate.
 
 ## Acceptance Criteria (global)
@@ -83,7 +97,8 @@ no `;`, or one clause with terms -> the plain word list, old path, byte-identica
 - AC2: the floor holds per clause: a clause below its own floor adds nothing.
 - AC3: a one-term clause matches an item name and never a header or description.
 - AC4: a fully matched short clause outranks a partially matched longer clause.
-- AC5: a query with fewer than two clauses that hold terms gives byte-identical output to origin/master.
+- AC5: a query of four terms or fewer with fewer than two clauses that hold terms gives byte-identical output to origin/master.
+- AC7: a skill whose only match is its body is a hit for a query of up to four terms, and not for five or more.
 - AC6: every pre-existing case in `tests/test-precedent.sh` stays green.
 
 ## Test plan
@@ -97,6 +112,7 @@ no `;`, or one clause with terms -> the plain word list, old path, byte-identica
 | T5 | AC5 | clauses: one clause plus a trailing ; prints the plain query's JSON | regression |
 | T6 | AC5 | 100 live queries without `;`, byte diff before and after (audit) | regression |
 | T7 | AC6 | the full existing suite | regression |
+| T8 | AC7 | skill body: a four-term body match counts, a five-term one does not | boundary |
 
 ## Verification
 
@@ -126,3 +142,4 @@ Proof of done: `docs/verification/precedent-audit.md`.
 - DEC-001: clause split over floor relaxation, on the two tables above.
 - DEC-002: clause coverage as a share, so clause length does not set the rank.
 - DEC-003: one-term clause matches names only.
+- DEC-004: skill body-only match only up to four terms, on the 30-row ENHANCE table.

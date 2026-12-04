@@ -130,6 +130,11 @@ def term_pattern(t: str) -> str:
     return base + r"(?:s|es|ed|ing)?"
 
 
+# A skill body is long prose: an all-terms body match means something for a query of up to
+# this many terms, and nothing above it (docs/verification/precedent-audit.md).
+SKILL_BODY_MAX_TERMS = 4
+
+
 def min_match(n: int) -> int:
     """The floor: how many of n query terms a row must match. One- and two-term queries stay
     all-terms (a single common word must not flood the digest); longer ones may miss one."""
@@ -166,7 +171,7 @@ def query_clauses(words_str: str):
 
 
 def clause_score(clauses, name: str, haystack: str, name_weight: int, hay_weight: int,
-                 require_all: bool) -> int:
+                 require_all: bool, max_terms: int = 0) -> int:
     """A row's best clause. Coverage is the clause's matched share in percent, so a clause
     with more words does not outrank a shorter one that matched as fully. A one-term clause
     is a name lookup: it scores only a row whose name holds the term, since a lone common
@@ -174,7 +179,8 @@ def clause_score(clauses, name: str, haystack: str, name_weight: int, hay_weight
     best = 0
     for words in clauses:
         n = len(query_terms(tuple(words)))
-        s = score(words, name, "" if n == 1 else haystack, name_weight, hay_weight, require_all)
+        s = score(words, name, "" if n == 1 else haystack, name_weight, hay_weight, require_all,
+                  max_terms)
         if s:
             matched, weight = divmod(s, COVERAGE_SCALE)
             best = max(best, matched * 100 // n * COVERAGE_SCALE + weight)
@@ -182,16 +188,18 @@ def clause_score(clauses, name: str, haystack: str, name_weight: int, hay_weight
 
 
 def score(terms, name: str, haystack: str, name_weight: int = 2, hay_weight: int = 1,
-          require_all: bool = False) -> int:
+          require_all: bool = False, max_terms: int = 0) -> int:
     """Terms matched x COVERAGE_SCALE + per-term weight (name hit name_weight, else haystack
     hit hay_weight) + a flat +3 when every term appears adjacent in query order. 0 below the
     min_match floor (all terms when require_all), and 0 for a partial match with no name
     hit: a long description or note body matching some of the words is noise. A `Clauses`
-    query scores per clause (clause_score)."""
+    query scores per clause (clause_score). `max_terms` > 0 scores 0 for a query (or clause)
+    of more terms than that."""
     if isinstance(terms, Clauses):
-        return clause_score(terms, name, haystack, name_weight, hay_weight, require_all)
+        return clause_score(terms, name, haystack, name_weight, hay_weight, require_all,
+                            max_terms)
     terms = query_terms(tuple(terms))
-    if not terms:
+    if not terms or (max_terms and len(terms) > max_terms):
         return 0
     pats, phrase = _compiled(terms)
     need = len(terms) if require_all else min_match(len(terms))
@@ -1007,9 +1015,12 @@ def add_skill_entries(sections: Sections, title: str, dirpath: str, terms, label
         skill_name, desc, body, fm = got
         skill_name = skill_name or name
         label = f"skill {label_tag}{skill_name}" if label_tag else f"skill {skill_name}"
-        # a skill's name/description weighs double; coverage (terms matched) still dominates
+        # a skill's name/description weighs double; coverage (terms matched) still dominates.
+        # A body-only match counts for a short query only: a long skill body holds every word
+        # of a five-plus-word query (the harvest sweep's pattern slugs) and was its top pick.
         head_score = score(terms, skill_name, desc, name_weight=4, hay_weight=2)
-        s = head_score or (1 if score(terms, "", body, require_all=True) else 0)
+        s = head_score or (1 if score(terms, "", body, require_all=True,
+                                      max_terms=SKILL_BODY_MAX_TERMS) else 0)
         item = make_item("skill", skill_name, first_sentence(desc).strip("\"' "), fp, source,
                          estate_from_frontmatter(fm))
         sections.add(title, s, label + suffix(first_sentence(desc)), item)

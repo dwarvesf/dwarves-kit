@@ -1470,6 +1470,27 @@ else
   assert "clauses: one clause plus a trailing ; prints the plain query's JSON" 1
 fi
 
+# A skill body-only match counts for a query of up to four terms. A five-term query whose
+# words sit only in a long skill body is noise (the harvest sweep's top false pick).
+mkdir -p "$FIX_REPO/.claude/skills/upsilon"
+cat > "$FIX_REPO/.claude/skills/upsilon/SKILL.md" <<'FIX'
+---
+name: upsilon
+description: Use when an unrelated chore is due.
+---
+Body: quuxa quuxb quuxc quuxd quuxe.
+FIX
+OUT="$("$PRECEDENT_BIN" find "quuxa quuxb quuxc quuxd" --surface inventory --json 2>&1)"; RC=$?
+SHORT="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(any(h.startswith("skill upsilon") for h in json.load(sys.stdin)["skills"]["hits"]))' 2>/dev/null)"
+OUT2="$("$PRECEDENT_BIN" find "quuxa quuxb quuxc quuxd quuxe" --surface inventory --json 2>&1)"
+NOTHING="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$SHORT" = "True" ] && [ "$NOTHING" = "True" ]; then
+  assert "skill body: a four-term body match counts, a five-term one does not" 0
+else
+  assert "skill body: a four-term body match counts, a five-term one does not" 1
+  echo "rc=$RC short_hit=$SHORT long_nothing=$NOTHING" | sed 's/^/      /'
+fi
+
 # ---------------------------------------------------------------------------
 # lib tool entry points: an extensionless executable under a lib/<x>/bin/ dir is indexed as
 # a kit verb (lib/session/observe/bin/session-observe owns the entry-fee view; *.sh-only
