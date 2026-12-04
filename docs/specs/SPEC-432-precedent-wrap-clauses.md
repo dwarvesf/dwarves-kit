@@ -24,7 +24,7 @@ A second, smaller defect shows on the harvest sweep, which sends one five-to-nin
 
 ### Chosen approach + why
 
-Approach 1, behind a `--clauses` flag that only wrap step 7b passes. It is the only change that moves the logged wrap queries (0 to 8 of 23 labelled candidates) without touching a query that has no second clause: on 100 such queries the output is byte-identical (JSON and the `all` text digest).
+Approach 1, behind a `--clauses` flag that only wrap step 7b passes. It is the only change that moves the logged wrap queries (0 to 8 of 23 labelled candidates; 7 of 23 with the body gate below) without touching a query that has no second clause: on 100 such queries the output is byte-identical (JSON and the `all` text digest).
 
 For the second defect: a skill body-only match counts only for a query (or clause) of up to four terms (`SKILL_BODY_MAX_TERMS`). The SPEC-308 short set is all four terms or fewer, so it keeps the body path.
 
@@ -49,6 +49,9 @@ On the 14 distinct `;`-joined wrap queries from the log (23 labelled clauses):
 | origin/master | 0/23 |
 | one call per clause, `--limit 3` | 5/23 |
 | **chosen**: clause split, one call, `--limit 3 x clauses` | **8/23** |
+| the same plus the skill body gate below | 7/23 |
+
+The body gate drops one correct joined hit: a seven-term clause whose right home matched only in its skill body.
 
 On the 30 hand-labelled harvest ENHANCE rows (6 correct, 4 plausible, 20 wrong):
 
