@@ -25,6 +25,10 @@
 #   precedent.sh find <bare words...> [--surface ...] [--limit N] ...
 #       -> unquoted words are also accepted: every extra positional folds into the
 #          description (a lone digit-only word still sets the legacy [max] as above).
+#   precedent.sh find "<words>; <words>" [--surface inventory] [--limit N] ...
+#       -> one `;` clause per candidate (/kit:wrap step 7b): each inventory row scores as its
+#          best clause, so one call finds what each clause finds alone. A one-word clause
+#          matches item names only.
 #   precedent.sh find --explain "<hit label as printed>"
 #       -> the header of the file behind an inventory hit label.
 #   precedent.sh find "<words>" [--layer T0|T1|T2|T3] [--cluster <name>] [--kind <kind>]
@@ -58,7 +62,7 @@ ROOT=""  # resolved per-call in cmd_find, once --repo-root is known
 F_LAYER=""; F_CLUSTER=""; F_KIND=""  # inventory item filters, set by cmd_find / cmd_index
 
 _usage() {
-  sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,43p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # repo-root resolution precedence (lib/board/board.sh:158-168): --repo-root flag > REPO_ROOT

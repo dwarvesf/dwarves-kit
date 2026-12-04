@@ -151,12 +151,45 @@ def _compiled(terms: tuple):
     return got
 
 
+class Clauses(tuple):
+    """A `;`-joined query: one word list per clause. /kit:wrap step 7b sends every distill
+    candidate in one call, one clause each. Scored as one query, a dozen terms could never
+    clear the n-1 floor, so every row scores as its best clause instead."""
+
+
+def query_clauses(words_str: str):
+    """Clauses(...) when `;` splits the query into two or more clauses that hold a term, else
+    None: a single clause keeps the plain word list, so its output stays byte-identical."""
+    parts = [c.split() for c in words_str.lower().split(";")]
+    parts = [p for p in parts if query_terms(tuple(p))]
+    return Clauses(parts) if len(parts) > 1 else None
+
+
+def clause_score(clauses, name: str, haystack: str, name_weight: int, hay_weight: int,
+                 require_all: bool) -> int:
+    """A row's best clause. Coverage is the clause's matched share in percent, so a clause
+    with more words does not outrank a shorter one that matched as fully. A one-term clause
+    is a name lookup: it scores only a row whose name holds the term, since a lone common
+    word would otherwise flood the digest."""
+    best = 0
+    for words in clauses:
+        n = len(query_terms(tuple(words)))
+        s = score(words, name, "" if n == 1 else haystack, name_weight, hay_weight, require_all)
+        if s:
+            matched, weight = divmod(s, COVERAGE_SCALE)
+            best = max(best, matched * 100 // n * COVERAGE_SCALE + weight)
+    return best
+
+
 def score(terms, name: str, haystack: str, name_weight: int = 2, hay_weight: int = 1,
           require_all: bool = False) -> int:
     """Terms matched x COVERAGE_SCALE + per-term weight (name hit name_weight, else haystack
     hit hay_weight) + a flat +3 when every term appears adjacent in query order. 0 below the
     min_match floor (all terms when require_all), and 0 for a partial match with no name
-    hit: a long description or note body matching some of the words is noise."""
+    hit: a long description or note body matching some of the words is noise. A `Clauses`
+    query scores per clause (clause_score)."""
+    if isinstance(terms, Clauses):
+        return clause_score(terms, name, haystack, name_weight, hay_weight, require_all)
     terms = query_terms(tuple(terms))
     if not terms:
         return 0
@@ -1795,7 +1828,7 @@ def main(argv):
     registry_rows = parse_registry(registry_path)  # exits 64 on a bad kind
 
     words_str = " ".join(args.words)
-    terms = [w for w in words_str.lower().split() if w]
+    terms = query_clauses(words_str) or [w for w in words_str.lower().split() if w]
 
     home = os.path.expanduser("~")
     sections = build_sections(args.root, args.kit, home, registry_rows, terms, flt)

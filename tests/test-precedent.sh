@@ -1405,6 +1405,72 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Clauses: /kit:wrap step 7b joins every distill candidate into one call, one `;` clause each.
+# Each row scores as its best clause, so the joined call finds what each clause finds alone.
+# Scored as one six-term query, nothing here clears the n-1 floor.
+# ---------------------------------------------------------------------------
+OUT="$("$PRECEDENT_BIN" find "alpha notion payroll; omicronunique ledger" --surface inventory --json 2>&1)"; RC=$?
+GOT="$(printf '%s' "$OUT" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+print(d["nothing_matched"], any(h.startswith("tools/alpha/") for h in d["tools"]["hits"]),
+      any(h.startswith("skill omicron ") for h in d["skills"]["hits"]))' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$GOT" = "False True True" ]; then
+  assert "clauses: a ;-joined query finds each clause's row in one call" 0
+else
+  assert "clauses: a ;-joined query finds each clause's row in one call" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# The floor holds per clause: one matching term of three in one clause, none in the other.
+OUT="$("$PRECEDENT_BIN" find "alpha zzzqqq yyyxxx; kubernetes pod autoscaler" --surface inventory --json 2>&1)"; RC=$?
+NOTHING="$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$NOTHING" = "True" ]; then
+  assert "clauses: the floor holds per clause, nothing_matched" 0
+else
+  assert "clauses: the floor holds per clause, nothing_matched" 1
+  echo "rc=$RC nothing_matched=$NOTHING" | sed 's/^/      /'
+fi
+
+# A one-term clause is a name lookup: `zeta` names scripts/zeta-run and finds it, while
+# `zetaunique`, only in its comment header, finds nothing.
+OUT="$("$PRECEDENT_BIN" find "zeta; kubernetes pod autoscaler" --surface inventory 2>&1)"; RC=$?
+OUT2="$("$PRECEDENT_BIN" find "zetaunique; kubernetes pod autoscaler" --surface inventory --json 2>&1)"
+NOTHING="$(printf '%s' "$OUT2" | python3 -c 'import json,sys; print(json.load(sys.stdin)["nothing_matched"])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && { trap '' PIPE; printf '%s' "$OUT" 2>/dev/null || :; } | grep -q 'zeta-run' \
+   && [ "$NOTHING" = "True" ]; then
+  assert "clauses: a one-term clause matches a name, never a header" 0
+else
+  assert "clauses: a one-term clause matches a name, never a header" 1
+  echo "rc=$RC nothing_matched=$NOTHING out=$OUT" | sed 's/^/      /'
+fi
+
+# Coverage is the clause's share: a two-term clause matched in full outranks a four-term
+# clause matched three of four, though the longer clause matched more words.
+printf '#!/usr/bin/env bash\n# sigmaunique sync helper\n' > "$FIX_REPO/scripts/sigmaunique-sync"
+printf '#!/usr/bin/env bash\n# tauunique export of csv rows\n' > "$FIX_REPO/scripts/tauunique-export"
+OUT="$("$PRECEDENT_BIN" find "sigmaunique sync; tauunique export csv zzzqqq" --surface inventory --json 2>&1)"; RC=$?
+GOT="$(printf '%s' "$OUT" | python3 -c '
+import json,sys
+h=json.load(sys.stdin)["scripts"]["hits"]
+print(len(h), h[0].split()[0])' 2>/dev/null)"
+if [ "$RC" -eq 0 ] && [ "$GOT" = "2 scripts/sigmaunique-sync" ]; then
+  assert "clauses: a fully matched short clause outranks a partial long one" 0
+else
+  assert "clauses: a fully matched short clause outranks a partial long one" 1
+  echo "rc=$RC got=$GOT" | sed 's/^/      /'
+fi
+
+# A query with no second clause is the plain query: a trailing `;` changes nothing.
+A="$("$PRECEDENT_BIN" find "alpha notion payroll" --surface inventory --json 2>&1 | grep -v '^#')"
+B="$("$PRECEDENT_BIN" find "alpha notion payroll;" --surface inventory --json 2>&1 | grep -v '^#')"
+if [ -n "$A" ] && [ "$A" = "$B" ]; then
+  assert "clauses: one clause plus a trailing ; prints the plain query's JSON" 0
+else
+  assert "clauses: one clause plus a trailing ; prints the plain query's JSON" 1
+fi
+
+# ---------------------------------------------------------------------------
 # lib tool entry points: an extensionless executable under a lib/<x>/bin/ dir is indexed as
 # a kit verb (lib/session/observe/bin/session-observe owns the entry-fee view; *.sh-only
 # indexing never saw it), so "session entry fee breakdown" finds it.

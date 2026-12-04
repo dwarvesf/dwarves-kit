@@ -1,0 +1,128 @@
+# Spec: precedent scores each `;` clause of a joined query on its own
+
+Generated: 2026-12-04
+Status: SHIPPED on merge (branch `fix/precedent-wrap-clauses`)
+Lane: normal
+Type: spec-feature
+File: `docs/specs/SPEC-432-precedent-wrap-clauses.md`
+References: `lib/precedent/inventory.py` (`score`, new `Clauses`, `query_clauses`, `clause_score`); `tests/test-precedent.sh`; `commands/wrap.md` step 7b; `docs/reference/wrap.md` step 7b; SPEC-308 (the n-1 floor this keeps); the audit `docs/verification/precedent-audit.md`.
+
+## Problem
+
+`/kit:wrap` step 7b calls `precedent find --surface inventory --json` ONCE per wrap and puts every distill candidate's key words in that one query. The scorer reads the query as one list of terms and keeps a row only when it matches all but one of them (the SPEC-308 floor, `min_match`). Three candidates of four words make a twelve-term query; no row matches eleven of twelve unrelated words. On the operator's log every `;`-joined call returned nothing: 17 of 17 calls, 0 of 23 labelled candidates found. Each candidate then reports as `NEW (precedent: nothing matched)`, so wrap marks covered ideas as new.
+
+## Solution
+
+### Approaches considered
+
+1. **Score each `;` clause as its own query, in one scan.** A row's score is its best clause. Tradeoff: wrap must separate candidates with `;` (a doc change), and the one `nothing_matched` flag answers for the whole call, not per candidate.
+2. **Relax the floor for long queries** (half or a third of the terms, with or without the name anchor). Tradeoff: measured below; it finds little and floods the negatives.
+3. **Rarity weighting (IDF over the catalog) or name coverage for long queries.** Tradeoff: measured below; neither beats approach 2.
+4. **One call per candidate in wrap.** Tradeoff: k scans of about 1.5s each instead of one; on the replay it found fewer candidates (5 of 23) than approach 1 (8 of 23), because the joined call's `--limit` shows more rows.
+
+### Chosen approach + why
+
+Approach 1. It is the only change that moves the logged wrap queries (0 to 8 of 23 labelled candidates) without touching a query that has no second clause: on 100 such queries the output is byte-identical (JSON and the `all` text digest).
+
+### Design record
+
+Variants on the audit's long-query tuning set (16 queries with a known home, 18 with none; logged harvest and wrap queries plus five written in the harvest grammar), and on the SPEC-308 short set (45 + 14). `none` counts gold-free queries that return no hit at all.
+
+| variant | long pick@1 | long none | short pick@1 | short none |
+|---|---|---|---|---|
+| origin/master (n-1 floor, name anchor) | 1/16 | 18/18 | 27/45 | 5/14 |
+| 5+ terms: floor half, name anchor | 3/16 | 14/18 | 27/45 | 5/14 |
+| 5+ terms: floor half, no anchor | 4/16 | 8/18 | 27/45 | 5/14 |
+| 5+ terms: floor a third, name anchor | 3/16 | 13/18 | 27/45 | 5/14 |
+| 5+ terms: floor 3, no anchor | 5/16 | 6/18 | 27/45 | 5/14 |
+| 5+ terms: IDF coverage 0.5, no anchor | 3/16 | 14/18 | not run | not run |
+| 5+ terms: name tokens all in the query | 2/16 | 14/18 | not run | not run |
+
+On the 14 distinct `;`-joined wrap queries from the log (23 labelled clauses):
+
+| variant | clause found in the top 3 per clause |
+|---|---|
+| origin/master | 0/23 |
+| one call per clause, `--limit 3` | 5/23 |
+| **chosen**: clause split, one call, `--limit 3 x clauses` | **8/23** |
+
+Decisions the tables settle:
+
+- **The floor stays.** Every long-query variant buys at most four more hits and costs between 4 and 12 false hits on 18 negatives. SPEC-308 found a false hit costlier than a false none.
+- **Clause coverage is a share.** A row's clause score is `matched x 100 // clause terms`, so a four-term clause matched three of four does not outrank a two-term clause matched in full. Within one clause the order is the old order.
+- **A one-term clause is a name lookup.** A lone common word in a joined call would otherwise flood the digest; a one-word candidate is almost always a name.
+- **No interleave by clause.** On the replay every missed clause was absent from the whole hit list (up to 50 rows), never crowded out, so a round-robin by clause buys nothing today.
+
+### Extensibility & boundaries
+
+- `Clauses` is a tuple subclass the scan passes where it passed the word list; every scorer call site already routes through `score()`, so no iterator changed.
+- Only the inventory surface splits. The records surface (`precedent.sh _records_find`) reads keywords and is unchanged.
+
+## Picture
+
+```
+"a b c; d e f; g"  --main-->  Clauses(["a","b","c"], ["d","e","f"], ["g"])
+                                         |
+row (name, haystack) --> score() --isinstance Clauses--> clause_score()
+        per clause: score(words, name, haystack or "" if one term)
+                    -> matched x 100 // n  x COVERAGE_SCALE + weight
+        row score = best clause; 0 when no clause clears its own floor
+no `;`, or one clause with terms -> the plain word list, old path, byte-identical
+```
+
+## After state
+
+- `bin/precedent find --surface inventory --json "alpha notion payroll; omicronunique ledger"` on the test fixture lists `tools/alpha/` and `skill omicron`; before, nothing.
+- `"alpha zzzqqq yyyxxx; kubernetes pod autoscaler"` still reports `nothing_matched: true`.
+- A query with no `;`, or one clause plus a trailing `;`, prints what it printed before.
+- `commands/wrap.md` and `docs/reference/wrap.md` step 7b say one `;` clause of two to four key words per candidate.
+
+## Acceptance Criteria (global)
+
+- AC1: a `;`-joined query finds the row each clause finds alone, in one call.
+- AC2: the floor holds per clause: a clause below its own floor adds nothing.
+- AC3: a one-term clause matches an item name and never a header or description.
+- AC4: a fully matched short clause outranks a partially matched longer clause.
+- AC5: a query with fewer than two clauses that hold terms gives byte-identical output to origin/master.
+- AC6: every pre-existing case in `tests/test-precedent.sh` stays green.
+
+## Test plan
+
+| row | AC | case (tests/test-precedent.sh) | category |
+|---|---|---|---|
+| T1 | AC1 | clauses: a ;-joined query finds each clause's row in one call | positive |
+| T2 | AC2 | clauses: the floor holds per clause, nothing_matched | negative |
+| T3 | AC3 | clauses: a one-term clause matches a name, never a header | boundary |
+| T4 | AC4 | clauses: a fully matched short clause outranks a partial long one | ordering |
+| T5 | AC5 | clauses: one clause plus a trailing ; prints the plain query's JSON | regression |
+| T6 | AC5 | 100 live queries without `;`, byte diff before and after (audit) | regression |
+| T7 | AC6 | the full existing suite | regression |
+
+## Verification
+
+```
+bash tests/test-precedent.sh
+bash lib/gate/negctl.sh "$PWD" "bash tests/test-precedent.sh" "git show origin/master:lib/precedent/inventory.py > lib/precedent/inventory.py"
+RUN_ALL_TIMEOUT_SECS=600 bash tests/run-all.sh --changed
+```
+
+Proof of done: `docs/verification/precedent-audit.md`.
+
+## Edge Cases
+
+1. A trailing or doubled `;` leaves an empty clause: dropped, so `"a b;"` is the plain query.
+2. A clause of stopwords only holds no term: dropped like an empty one.
+3. `exact` (a query equal to one item's name) needs a one-word query, so a joined query never prints that section; a one-word clause still finds the name through the scan.
+4. `nothing_matched` is true only when no clause matched anything. Wrap reads hits per candidate.
+
+## Out of Scope
+
+- Long single queries (the harvest sweep's pattern slugs). The audit ranks it the largest open gap; no lexical variant above fixes it.
+- The harvest sweep (`hooks/`), which sends one call per candidate and no `;`.
+- The launchd scan cost (about half of each call).
+
+## Decision Log
+
+- DEC-001: clause split over floor relaxation, on the two tables above.
+- DEC-002: clause coverage as a share, so clause length does not set the rank.
+- DEC-003: one-term clause matches names only.
