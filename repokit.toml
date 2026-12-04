@@ -1,7 +1,7 @@
 # Repokit settings for consolelabs/devkit.
-# Public open-source repository running under the team-private profile until a public profile exists.
+# Public open-source repository: the public-app profile (GitHub-hosted runners, public tracker, no private canvas or board).
 
-profile = "team-private"
+profile = "public-app"
 
 # Paths where a change is hard to undo. Keep in step with the door table in AGENTS.md (MRG-04).
 # scripts/, .github/, .githooks/ and .claude/ are guarded separately by MRG-06.
@@ -14,44 +14,17 @@ product_paths = []
 # Public repo uses GitHub-hosted runners (free on public repos; avoids exposing private runners to fork PRs).
 runner_labels = ["ubuntu-latest"]
 
-# Waivers for team-private rules that do not fit a public open-source bash/CLI repository.
+# The bash suites test every stack, lib/stats/pyproject.toml included; test.yml runs this on every PR (CI-03).
+test_commands = ["bash tests/run-all.sh"]
 
-[[waiver]]
-id = "IDEA-02"
-reason = "Public open-source CLI toolkit with no private Claude.ai design canvas artifact link."
-expires = "2027-06-01"
-
-[[waiver]]
-id = "DSN-05"
-reason = "Public open-source CLI toolkit with no private Claude.ai canvas or brainstorm/showcase groups."
-expires = "2027-06-01"
-
-[[waiver]]
-id = "PLAN-03"
-reason = "Maintainer board lives in private dwarves-kit-internal; /_meta is intentionally gitignored for public clones."
-expires = "2027-06-01"
+# Waivers for rules that do not fit this repository.
 
 [[waiver]]
 id = "BLD-05"
-reason = "Kit skills live under .agents/skills/ with /kit:ship; no standalone UI app exists for .claude/skills/ui-change."
-expires = "2027-06-01"
-
-[[waiver]]
-id = "CI-02"
-reason = "Public open-source repo uses free GitHub-hosted ubuntu-latest runners instead of exposing self-hosted runners to forks."
-expires = "2027-06-01"
-
-[[waiver]]
-id = "CI-03"
-reason = "lib/stats/pyproject.toml is tested by bash suites via tests/run-all.sh in test.yml, not pytest/unittest/tox/nox."
+reason = ".agents/skills/ is the kit's shipped skill set: install.sh links each SKILL.md into every user's home, so a repokit ship-pr there would ship to all users beside /kit:ship, which this repo ships through; .claude/skills/ is gitignored."
 expires = "2027-06-01"
 
 [[waiver]]
 id = "MRG-06"
 reason = "Harness changes require a recorded non-author approving review on the head commit instead of a self-attested CLI flag."
-expires = "2027-06-01"
-
-[[waiver]]
-id = "OPS-01"
-reason = "Public open-source repo has no private daily stand-up digest or tracked _meta/BACKLOG.md."
 expires = "2027-06-01"
