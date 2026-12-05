@@ -16,9 +16,10 @@
 # The LLM call sits behind BACKLOG_STAGE_EXTRACTOR (a command that reads the prompt on stdin and
 # writes a JSON array on stdout; split like Python's shlex, never through a shell), so the dedup
 # and append logic is testable without a model. Default: `claude -p --model haiku
-# --setting-sources project`. The `--setting-sources project` is load-bearing: it stops the
-# spawned extractor from loading the USER settings.json, where this hook lives, so it cannot
-# re-fire SessionEnd and recurse.
+# --setting-sources project --tools ""`. The `--tools ""` turns every built-in tool off, so a
+# hostile transcript cannot make the extractor act. The `--setting-sources project` is
+# load-bearing: it stops the spawned extractor from loading the USER settings.json, where this
+# hook lives, so it cannot re-fire SessionEnd and recurse.
 #
 # SessionEnd fires while the CLI is already tearing down, and the extractor can take 120 s, well
 # past the hook's 30 s timeout. So the cheap local part (throttle, pre-filter) runs inline and the
@@ -123,7 +124,7 @@ Include ONLY items with explicit forward intent (add to backlog, we should, let'
 # as subprocess.run does. Returns 1 on a command string shlex refuses or one that holds no command
 # (both crash the Python).
 run_extractor() {
-  local cmd="${BACKLOG_STAGE_EXTRACTOR:-claude -p --model haiku --setting-sources project}" rc=0
+  local cmd="${BACKLOG_STAGE_EXTRACTOR:-claude -p --model haiku --setting-sources project --tools ''}" rc=0
   shlex_split "$cmd" || return 1
   [ "${#SHLEX_ARGV[@]}" -gt 0 ] || return 1
   : > "$2"
