@@ -17,6 +17,8 @@
 # scripts they call (lib/onboard-detect.sh, lib/adopt.sh).
 #
 # Run: bash tests/test-clean-room.sh
+# SC2319 is off for this file: `chk "name" "$([ cond ]; echo $?)"` passes the status of the condition on purpose.
+# shellcheck disable=SC2319
 set -uo pipefail
 
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -244,7 +246,7 @@ eq "adopt --dry-run exits 0" "$RC" "0"
 eq "adopt --dry-run writes nothing" "$(cr git -C "$REPO" status --porcelain | grep -vc '^?? .claude/$')" "0"
 run bash "$KIT/lib/adopt.sh" --with board "$REPO"
 eq "adopt exits 0" "$RC" "0"
-for f in AGENTS.md CLAUDE.md WORKFLOW.md .kit.toml docs/verification/README.md; do
+for f in AGENTS.md CLAUDE.md WORKFLOW.md kit.toml docs/verification/README.md; do
   chk "adopt wrote $f" "$([ -f "$REPO/$f" ]; echo $?)"
 done
 run bash "$KIT/lib/adopt.sh" --check "$REPO"
@@ -339,6 +341,7 @@ eq "no operator config appeared in the fake HOME" "$([ -e "$HOME_DIR/.config/dwa
 assert_no_host_leak "generated files" \
   "$HOME_DIR/.claude/settings.json" "$KIT/kit.toml" "$KIT/INSTALL-STAMP" \
   "$REPO/.kit.toml" "$REPO/AGENTS.md" "$REPO/CLAUDE.md" "$REPO/WORKFLOW.md" "$REPO/docs/verification/README.md"
+# shellcheck disable=SC2046  # split on purpose: one argument per log file, no spaces in these paths
 assert_no_host_leak "ledger" $(find "$HOME_DIR/.local/state" -type f -name '*.log' 2>/dev/null | head -20)
 eq "no command output names the host" "$(host_leak_hits < "$OUT_LOG")" ""
 

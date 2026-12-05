@@ -179,7 +179,7 @@ silently. Proof: `tests/test-gate-ledger-amend.sh`.
 
 ### The hard-path floor and what it ignores
 
-`ship_rule_floor` makes a diff that touches a hard path (migration, auth, secret, CI, infra or kit config) owe the full lane's gates, whatever lane the spec names. It does not count a diff
+`ship_rule_floor` makes a diff that touches a hard path (migration, auth, secret, CI, infra or kit config: `kit.toml`, `.kit.toml`, or a root `repokit.toml`) owe the full lane's gates, whatever lane the spec names. It does not count a diff
 that only changes documentation, or one whose changed lines in a non-doc file are blank lines
 or `#` comments (`lane-classify.sh floor`). Anything it cannot decide keeps the floor: a
 secret-pattern path, a symlink, a gitlink, an unknown file type, a mode change, a NUL byte, a
@@ -234,7 +234,7 @@ where a review sees it. Pulling a branch that flips a key flips it for your own 
 branch too. `adopt` seeds the block with the values that resolved at adopt time (operator, else
 the kit default), each key explained in a comment; delete a line to follow the operator setting
 again. The proof classifier treats a `.kit.toml`-only diff as inert, whatever key it touches:
-harness config owes no proof-of-done. Proof: `tests/test-gate-opt-out.sh`, `tests/test-gate-opt-in.sh`.
+harness config owes no proof-of-done. A `kit.toml` diff is not inert and still owes proof. Proof: `tests/test-gate-opt-out.sh`, `tests/test-gate-opt-in.sh`.
 
 ## The merged check
 

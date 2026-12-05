@@ -5,6 +5,8 @@
 # plain squash. mega-merge's cases live in tests/test-mega-merge.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
 # modules under test: lib/config/merge-command.sh lib/config/kit-config.sh lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/goal/stack-merge.sh
+# SC2319 is off for this file: `chk "name" "$([ cond ]; echo $?)"` passes the status of the condition on purpose.
+# shellcheck disable=SC2319
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
 
@@ -60,7 +62,7 @@ mc_repo_toml() {
 # mc_repo <name> <key yes|no> <script ok|refuse> -- a bare remote plus a clone on main. With key=yes the
 # .kit.toml sets [merge] command on the default branch; scripts/pr-merge.sh is committed either way.
 mc_repo() {
-  local name="$1" key="$2" mode="$3" work="$TMPD/mw-$1" bare="$TMPD/mbare-$1" clone="$TMPD/mclone-$1"
+  local key="$2" mode="$3" work="$TMPD/mw-$1" bare="$TMPD/mbare-$1" clone="$TMPD/mclone-$1"
   mkdir -p "$work/scripts"; git -C "$work" init -q; gitc "$work"
   git -C "$work" symbolic-ref HEAD refs/heads/main
   echo base > "$work/a.txt"
@@ -205,16 +207,26 @@ mkdir -p "$TMPD/shim"
 cat > "$TMPD/shim/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in
+  *contents/kit.toml*)
+    case "\${MC_SLUG_MODE:-}" in
+      kit_set) printf '[dev.merge]\ncommand = "bash scripts/kit-merge.sh"\n'; exit 0 ;;
+      kit_dotted) printf 'dev.merge.command = "bash scripts/kit-merge.sh"\n'; exit 0 ;;
+      set|dotted|none|hidden) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      *) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;
+    esac ;;
   *contents/.kit.toml*)
     case "\${MC_SLUG_MODE:-}" in
-      set) printf '[merge]\ncommand = "bash scripts/pr-merge.sh"\n'; exit 0 ;;
+      set|kit_set) printf '[merge]\ncommand = "bash scripts/pr-merge.sh"\n'; exit 0 ;;
       dotted) printf 'merge.command = "bash scripts/pr-merge.sh"\n'; exit 0 ;;
-      none|hidden) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      none|hidden|kit_dotted) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
       *) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;
     esac ;;
   *"contents/?ref="*)
-    # the directory listing of the same ref: readable for "none", also a 404 for "hidden" (no contents access)
-    if [ "\${MC_SLUG_MODE:-}" = none ]; then printf 'README.md\nsrc\n'; exit 0; fi
+    # the directory listing of the same ref: readable for "none"/"set"/"dotted", also a 404 for "hidden" (no contents access)
+    case "\${MC_SLUG_MODE:-}" in
+      none|set|dotted) printf 'README.md\nsrc\n'; exit 0 ;;
+      kit_dotted) printf 'README.md\nkit.toml\n'; exit 0 ;;
+    esac
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
 exec "$TMPD/stub/gh" "\$@"
@@ -231,6 +243,20 @@ PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=hidden kit_merge_command_slug owner/name ma
 chk "slug: a 404 on the file AND on the listing (no contents access): exit 2, not unset" "$([ "$rc" -eq 2 ]; echo $?)"
 PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=dotted kit_merge_command_slug owner/name main >/dev/null 2>&1; rc=$?
 chk "slug: the dotted form refuses (exit 2), not unset" "$([ "$rc" -eq 2 ]; echo $?)"
+cmd="$(PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=kit_set kit_merge_command_slug owner/name main)"; rc=$?
+chk "slug: unified kit.toml [dev.merge] wins over .kit.toml [merge]" "$rc"
+chk_has "slug: unified kit.toml [dev.merge] value" "$cmd" "bash scripts/kit-merge.sh"
+PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=kit_dotted kit_merge_command_slug owner/name main >/dev/null 2>&1; rc=$?
+chk "slug: unified kit.toml dotted dev.merge.command refuses (exit 2)" "$([ "$rc" -eq 2 ]; echo $?)"
+
+# Unified kit.toml [dev.merge] in a git repo beats .kit.toml [merge]
+R_UNI="$(mc_repo_toml uni '[merge]
+command = "bash scripts/legacy-merge.sh"')"
+printf '[repo]\nprofile = "public-app"\n\n[dev.merge]\ncommand = "bash scripts/unified-merge.sh"\n' > "$R_UNI/kit.toml"
+git -C "$R_UNI" add kit.toml; git -C "$R_UNI" commit -qm "add unified kit.toml"; git -C "$R_UNI" push -q origin main
+cmd="$(kit_merge_command "$R_UNI")"; rc=$?
+chk "repo: unified kit.toml [dev.merge] wins over .kit.toml [merge]" "$rc"
+chk_has "repo: unified kit.toml [dev.merge] value" "$cmd" "bash scripts/unified-merge.sh"
 
 # ===========================================================================
 echo "=== wrap merge --apply: the project command merges, the plain merge is never called ==="
@@ -468,7 +494,7 @@ eo="$(PATH="$TMPD/gitshim:$PATH" TMPDIR="$TMPD/mc-tmp-a" kit_merge_exec "$R9" "b
 chk "exec, worktree add fails: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "exec, worktree add fails: says so" "$eo" "cannot check out"
 chk "exec, worktree add fails: the command never ran" "$([ ! -s "$MC_LOG" ]; echo $?)"
-chk "exec, worktree add fails: no temp directory left behind" "$([ -z "$(ls "$TMPD/mc-tmp-a" | grep kit-merge-run)" ]; echo $?)"
+chk "exec, worktree add fails: no temp directory left behind" "$([ -z "$(find "$TMPD/mc-tmp-a" -maxdepth 1 -name "*kit-merge-run*")" ]; echo $?)"
 
 # an interrupt removes the temporary checkout and its worktree entry
 R10="$(mc_repo r10 yes slow)"; mkdir -p "$TMPD/mc-tmp-b"; : > "$MC_LOG"
@@ -479,9 +505,9 @@ set +m
 for _ in $(seq 1 40); do grep -q '^ran pr=72' "$MC_LOG" && break; sleep 0.5; done
 chk "interrupt: the slow command started" "$(grep -q '^ran pr=72' "$MC_LOG"; echo $?)"
 kill -TERM -- "-$BGPID" 2>/dev/null
-for _ in $(seq 1 40); do [ -z "$(ls "$TMPD/mc-tmp-b" 2>/dev/null | grep kit-merge-run)" ] && break; sleep 0.5; done
+for _ in $(seq 1 40); do [ -z "$(find "$TMPD/mc-tmp-b" -maxdepth 1 -name "*kit-merge-run*" 2>/dev/null)" ] && break; sleep 0.5; done
 wait "$BGPID" 2>/dev/null
-chk "interrupt: the temporary checkout is removed" "$([ -z "$(ls "$TMPD/mc-tmp-b" | grep kit-merge-run)" ]; echo $?)"
+chk "interrupt: the temporary checkout is removed" "$([ -z "$(find "$TMPD/mc-tmp-b" -maxdepth 1 -name "*kit-merge-run*")" ]; echo $?)"
 chk "interrupt: the worktree entry is gone from the repo" "$([ -z "$(git -C "$R10" worktree list --porcelain | grep kit-merge-run)" ]; echo $?)"
 
 echo

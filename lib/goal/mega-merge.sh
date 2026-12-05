@@ -211,6 +211,7 @@ _ship_rules_gate_head() {
 # order of spec_for_slug. Prints nothing when there is none.
 _spec_in_tree() {
   local root="$1" sha="$2" rid="$3" p rootpick="" colo="" n
+  # shellcheck source=lib/spec/spec-find.sh
   [ -r "$SPEC_FIND" ] && source "$SPEC_FIND" 2>/dev/null || return 0
   while IFS= read -r -d '' p; do
     case "$p" in *$'\n'*) continue ;; esac
@@ -390,11 +391,12 @@ _pr_files() {
 # which `mark` re-runs to confirm a hold landed and so must stay state-only.
 #   return 0 + a reason -> refuse;  return 1 -> clear;  return 2 -> the file list is unreadable or empty.
 _merge_config_guard() {
-  local files
+  local files hit
   files="$(_pr_files "$1")" || return 2
   [ -n "$files" ] || return 2
-  if printf '%s\n' "$files" | grep -qxF '.kit.toml'; then
-    echo "touches .kit.toml (hard-path and gate config); a human merges it"; return 0
+  hit="$(printf '%s\n' "$files" | grep -xE '\.?kit\.toml' | head -1)"
+  if [ -n "$hit" ]; then
+    echo "touches $hit (hard-path and gate config); a human merges it"; return 0
   fi
   return 1
 }

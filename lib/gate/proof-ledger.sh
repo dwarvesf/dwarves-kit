@@ -195,14 +195,14 @@ delivery_ratio() {
   [ -n "$root" ] && [ -n "$base" ] || { echo "usage: delivery-ratio <root> <base>" >&2; return 64; }
   git -C "$root" rev-parse --verify -q "$base" >/dev/null 2>&1 \
     || { echo "real=0 proof=0 | SKIP: base '$base' is not a commit"; return 0; }
-  local real=0 proof=0 add del path
-  while IFS=$'\t' read -r add del path; do
+  local real=0 proof=0 add path
+  while IFS=$'\t' read -r add _ path; do
     [ -n "$path" ] || continue
     [ "$add" = "-" ] && continue                            # binary file: no line count
     case "$path" in
       */proof-of-done.md|docs/proof/*|*/docs/proof/*|docs/verification/*|*/docs/verification/*|docs/specs/*|*/docs/specs/*|docs/implementation-notes/*|*/docs/implementation-notes/*|docs/runs/*|*/docs/runs/*|docs/decisions/*|*/docs/decisions/*|tests/*|*/tests/*)
         proof=$((proof+add)) ;;
-      *.lock|*/uv.lock|*/package-lock.json|*/pnpm-lock.yaml|*/Cargo.lock|*/go.sum)
+      *.lock|*/package-lock.json|*/pnpm-lock.yaml|*/go.sum)
         : ;;                                                # generated lockfiles: ignore
       *)
         real=$((real+add)) ;;
@@ -410,12 +410,18 @@ _green_marks() {
 # `full` weakens the gate, so like gate-policy.sh it counts only when .kit.toml is tracked and
 # clean; the operator and kit-root layers apply as-is. Anything unreadable or unknown means yes.
 _negctl_required() {
-  local root="$1" base="$2" slug="$3" mode pv spec lane changed
+  local root="$1" base="$2" slug="$3" mode pv pfile="" hit spec lane changed
   mode="$(KIT_PROJECT_ROOT=/nonexistent kit_config_get gate.negative_control always 2>/dev/null)" || mode=always
-  pv="$(_kit_toml_get "$root/.kit.toml" gate negative_control)"
+  hit="$(_kit_project_get_with_file "$root" gate negative_control)"
+  if [ -n "$hit" ]; then
+    pfile="${hit%%$'\t'*}"
+    pv="${hit#*$'\t'}"
+  else
+    pv=""
+  fi
   case "$pv" in
     always) mode=always ;;
-    full) kit_config_tracked_clean "$root/.kit.toml" && mode=full ;;
+    full) [ -n "$pfile" ] && kit_config_tracked_clean "$pfile" && mode=full ;;
   esac
   [ "$mode" = full ] || { echo yes; return 0; }
   [ -z "$slug" ] || spec="$(spec_for_slug "$root" "$slug")" # spec-active-ok: the enforcement name pick, the answer spec_active returns by default
@@ -497,10 +503,10 @@ _visual_proof() {
   # existing path; git ls-files decides tracked (a gitignored or untracked file, the
   # .kit/proof-assets/ cache, never counts), and membership in the branch's changed
   # files stops an old tracked public/logo.png from excusing a new UI diff forever.
-  local pf ilink ipath
+  local pf ipath
   while IFS= read -r pf; do
     [ -n "$pf" ] || continue
-    while IFS=$'\t' read -r ilink ipath; do
+    while IFS=$'\t' read -r _ ipath; do
       [ -n "$ipath" ] || continue
       git -C "$root" ls-files --error-unmatch "$ipath" >/dev/null 2>&1 \
         && grep -qxF "$ipath" < <(printf '%s\n' "$changed") && return 0
@@ -517,10 +523,14 @@ _visual_proof() {
   fi
   baseurl="${baseurl%/}"
 
-  local assets_local=no
-  if kit_config_tracked_clean "$root/.kit.toml" \
-     && [ "$(_kit_toml_get "$root/.kit.toml" proof assets)" = "local" ]; then
-    assets_local=yes
+  local assets_local=no assets_hit assets_file assets_val
+  assets_hit="$(_kit_project_get_with_file "$root" proof assets)"
+  if [ -n "$assets_hit" ]; then
+    assets_file="${assets_hit%%$'\t'*}"
+    assets_val="${assets_hit#*$'\t'}"
+    if [ "$assets_val" = "local" ] && kit_config_tracked_clean "$assets_file"; then
+      assets_local=yes
+    fi
   fi
 
   local reasons="" pending=0 fetches=0 m mfile mslug st url sha f by got
@@ -618,8 +628,16 @@ check() {
   local visual=no
   if [ "$class" = "behavioral" ] \
      && [ -n "$(_changed "$root" "$base" | grep -E '\.(tsx|jsx|vue|svelte|css|scss|html)$')" ]; then
-    if kit_config_tracked_clean "$root/.kit.toml"; then
-      [ "$(KIT_PROJECT_ROOT="$root" kit_config_get proof.visual false 2>/dev/null)" = "true" ] && visual=yes
+    local vhit vfile vval
+    vhit="$(_kit_project_get_with_file "$root" proof visual)"
+    if [ -n "$vhit" ]; then
+      vfile="${vhit%%$'\t'*}"
+      vval="${vhit#*$'\t'}"
+      if kit_config_tracked_clean "$vfile"; then
+        [ "$vval" = "true" ] && visual=yes
+      else
+        [ "$(kit_config_get_root proof.visual false 2>/dev/null)" = "true" ] && visual=yes
+      fi
     else
       [ "$(kit_config_get_root proof.visual false 2>/dev/null)" = "true" ] && visual=yes
     fi

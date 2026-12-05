@@ -117,6 +117,7 @@ agents="$TARGET/AGENTS.md"
 workflow="$TARGET/WORKFLOW.md"
 claude="$TARGET/CLAUDE.md"
 marker="$TARGET/docs/verification/README.md"
+kitfile="$TARGET/kit.toml"
 dotkit="$TARGET/.kit.toml"
 project_settings="$TARGET/.claude/settings.json"
 
@@ -187,8 +188,8 @@ fi
 # them, would send the read or the write to a file outside the project, so refuse the target.
 # shellcheck source=lib/config/safe-path.sh
 source "$SELF_DIR/config/safe-path.sh"
-claude_guard="$claude"; [ "$AGENTS_ONLY" -eq 1 ] && claude_guard=""   # never touched in agents-only mode
-kit_refuse_symlink_path "$TARGET" "$agents" ${claude_guard:+"$claude_guard"} "$workflow" "$marker" "$dotkit" \
+claude_guard="$claude"; [ "$AGENTS_ONLY" -eq 1 ] && claude_guard=""   # never touched on fresh adopt; shim cleanup checks ! -L
+kit_refuse_symlink_path "$TARGET" "$agents" ${claude_guard:+"$claude_guard"} "$workflow" "$marker" "$kitfile" "$dotkit" \
   "$project_settings" "$TARGET/.claude/output-styles" \
   || { echo "adopt: not adopting $TARGET" >&2; exit 1; }
 
@@ -390,6 +391,30 @@ elif [ "$REFRESH" -eq 1 ]; then
   fi
 fi
 
+# 3b. agents-only shim cleanup (--refresh only): Claude Code v2.1.277+ reads AGENTS.md natively
+# when no CLAUDE.md exists. Remove a pure 1-line `@AGENTS.md` shim cleanly without ever touching
+# a custom CLAUDE.md or a symlink.
+_is_pure_agents_shim() {
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  local trimmed
+  trimmed="$(tr -d '\r' < "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d')"
+  [ "$trimmed" = "@AGENTS.md" ]
+}
+if [ "$AGENTS_ONLY" -eq 1 ] && [ "$REFRESH" -eq 1 ] && _is_pure_agents_shim "$claude"; then
+  if [ "$DRY" -eq 1 ]; then
+    note "remove redundant 1-line @AGENTS.md shim CLAUDE.md (adopt.agents_only is on)"
+  else
+    if git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 \
+      && git -C "$TARGET" ls-files --error-unmatch CLAUDE.md >/dev/null 2>&1; then
+      git -C "$TARGET" rm -f -q CLAUDE.md >/dev/null 2>&1 || rm -f "$claude"
+    else
+      rm -f "$claude"
+    fi
+    echo "adopt: removed redundant 1-line @AGENTS.md shim CLAUDE.md (adopt.agents_only is on)"
+  fi
+  did=1
+fi
+
 # 4. proof marker -- presence opts this repo into the ship-gate. NEVER overwritten.
 if [ ! -f "$marker" ]; then
   if [ "$DRY" -eq 1 ]; then note "create docs/verification/README.md (proof marker)"; else
@@ -409,72 +434,275 @@ fi
 # kit_root_toml and the config resolver are already loaded up front (needed for the
 # single_source knob before this point too).
 
-# 5. Per-project .kit.toml -- an OPT-IN starter. Created only if absent; a
-# project's own config is NEVER overwritten by adopt, fresh or --refresh (same invariant as
-# AGENTS.md / the proof marker). --with (first run only) seeds the named modules `true`;
-# every other key seeds the kit-root default it would inherit anyway -- writing the line
-# explicitly just makes the override point visible and editable. The one exception is
-# [gate] proof_of_done and lane_gates: a fresh seed turns them ON (the kit root keeps them off
-# for a raw install). An existing .kit.toml is never touched, so a repo that set or deleted
-# either key keeps its choice.
-if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
-  if [ ! -f "$dotkit" ]; then
-    if [ "$DRY" -eq 1 ]; then
-      note "seed a starter .kit.toml (modules: ${WITH_ARG:-kit-root defaults})"
+# 5. Per-project unified kit.toml ([dev.*] sections; [repo] belongs to repokit and is preserved).
+# - Fresh adopt (neither kit.toml nor .kit.toml): seeds kit.toml with [dev.modules] and [dev.gate].
+# - Fresh adopt with existing kit.toml that has no [dev.*] sections (e.g. repokit [repo]): appends
+#   [dev.modules] and [dev.gate] without clobbering existing sections.
+# - --refresh when legacy .kit.toml exists: migrates .kit.toml into kit.toml under [dev.*]
+#   (preserving all values and any existing [repo] or [dev.*] sections in kit.toml), then removes
+#   .kit.toml (`git rm` if tracked, `rm` otherwise). Idempotent on re-run.
+# - Existing devkit config is otherwise never overwritten.
+_adopt_has_dev_sections() {
+  [ -f "$1" ] && grep -qE '^[[:space:]]*\[+[[:space:]]*dev(\.|])' "$1" 2>/dev/null
+}
+
+_adopt_render_dev_sections() {
+  local with_norm="" m g v
+  [ -n "$WITH_ARG" ] && with_norm=" $(echo "$WITH_ARG" | tr ',' ' ' | xargs) "
+  echo "# [dev.*] sections -- this project's devkit overrides of $KIT_REF/kit.toml."
+  echo "# [repo] / [repo.*] sections belong to repokit and are preserved untouched."
+  echo "# Re-run \`bash $KIT_REF/lib/adopt.sh --refresh <this repo>\` (or /kit:adopt) after"
+  echo "# editing [dev.modules] to re-wire this project's .claude/settings.json to match."
+  echo "# [dev.gate] is read when a hook fires: set a key to true/false and commit."
+  echo ""
+  echo "[dev.modules]"
+  for m in $KIT_KNOWN_MODULES; do
+    if [ -n "$with_norm" ]; then
+      case "$with_norm" in *" $m "*) v=true ;; *) v=false ;; esac
     else
-      with_norm=""
-      [ -n "$WITH_ARG" ] && with_norm=" $(echo "$WITH_ARG" | tr ',' ' ' | xargs) "
-      tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "modules.$m" "false")"
+    fi
+    echo "$m = $v"
+  done
+  echo ""
+  echo "[dev.gate]   # quality gates. An adopted repo starts with proof_of_done and lane_gates ON (the kit root"
+  echo "             # keeps them off for a raw install). The others are OPT-IN except board_row_gate,"
+  echo "             # fixture_identities and review_verdict (on by default). true turns a gate on for this repo,"
+  echo "             # false keeps it off (a false counts once this file is committed). To turn one of the two seeded"
+  echo "             # gates off, set \`proof_of_done = false\` or \`lane_gates = false\` below and commit. Safety gates have no key."
+  echo "             #   proof_of_done      ship-gate: a load-bearing diff needs a proof-of-done record (seeded true)"
+  echo "             #   lane_gates         ship-gate: the lane x phase required gates + the no-Lane refusal (seeded true)"
+  echo "             #   understanding_gate Stop hook: blocks a stop that rationalizes unfinished work"
+  echo "             #   commit_format      commit-subject lint (conventional type, <=72 chars)"
+  echo "             #   board_row_gate     a commit adding a new board row needs a board-row-ok: line"
+  echo "             #   fixture_identities ship-gate: refuses fixture git identities on new commits"
+  echo "             #   review_verdict     ship-gate: refuses push while spec last ## Review verdict is DO NOT SHIP"
+  for g in $(bash "$SELF_DIR/gate/gate-policy.sh" keys 2>/dev/null); do
+    case "$g" in
+      proof_of_done|lane_gates)
+        v="$(KIT_CONFIG_ROOT=/nonexistent KIT_PROJECT_ROOT=/nonexistent kit_config_get "gate.$g" "true")" ;;
+      *)
+        v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "gate.$g" "false")" ;;
+    esac
+    echo "$g = $v"
+  done
+}
+
+# _ADOPT_AWK_MAP_HDR: awk map_hdr(line), a .kit.toml section header renamed under dev.
+_ADOPT_AWK_MAP_HDR='
+  function map_hdr(line,   pre, br, name, tail, raw, arr) {
+    sub(/\r$/, "", line)
+    raw = line
+    sub(/^[[:space:]]*/, "", raw)
+    pre = substr(line, 1, length(line) - length(raw))
+    arr = (substr(raw, 1, 2) == "[[")
+    if (!match(raw, arr ? "^\\[\\[[^]#]+\\]\\]" : "^\\[[^]#]+\\]")) return line
+    br = substr(raw, 1, RLENGTH)
+    tail = substr(raw, RLENGTH + 1)
+    name = br; gsub(/^\[+[[:space:]]*|[[:space:]]*\]+$/, "", name)
+    if (name !~ /^(dev(\.|$)|repo(\.|$))/) name = "dev." name
+    return pre (arr ? "[[" name "]]" : "[" name "]") tail
+  }'
+
+# _adopt_ere_ok <value>: 0 when <value> is empty or compiles as an ERE.
+_adopt_ere_ok() {
+  local rc=0
+  [ -n "$1" ] || return 0
+  printf '' | grep -Eq -- "$1" 2>/dev/null || rc=$?
+  [ "$rc" -le 1 ]
+}
+
+# _adopt_migrate_dotkit <dotkit> <kitfile> <dest-tmp> -- transform <dotkit> sections to [dev.*]
+# and merge with <kitfile> KEY BY KEY: a key <kitfile> already sets wins, every other legacy key is
+# inserted into the matching [dev.*] section, and [repo] is left as it is. Three cases follow what
+# the readers did before the migration, so it cannot weaken a gate:
+#   - extra_hard_paths and hard_path_canaries are read from both files, so they are unioned;
+#   - a lane's `light` is not inserted when <kitfile> already sets that lane's `phases`;
+#   - a [[...]] table <kitfile> already declares hid the legacy ones, which are kept as comments.
+_adopt_migrate_dotkit() {
+  local src="$1" existing="$2" dest="$3"
+  if [ ! -f "$existing" ]; then
+    awk "$_ADOPT_AWK_MAP_HDR"'
       {
-        echo "# .kit.toml -- this PROJECT's override of the kit-root defaults."
-        echo "# Only the keys you set here matter; every key you omit inherits the kit-root"
-        echo "# default at $KIT_REF/kit.toml (lib/config/kit-config.sh: project keys WIN)."
-        echo "# Re-run \`bash $KIT_REF/lib/adopt.sh --refresh <this repo>\` (or /kit:adopt) after"
-        echo "# editing [modules] to re-wire this project's .claude/settings.json to match --"
-        echo "# adopt reads [modules] at adopt time. [gate] is read when a hook fires: set a key to"
-        echo "# true, commit, and that quality gate is on for this project (false keeps it off)."
-        echo ""
-        echo "[modules]"
-        for m in $KIT_KNOWN_MODULES; do
-          if [ -n "$with_norm" ]; then
-            case "$with_norm" in *" $m "*) v=true ;; *) v=false ;; esac
-          else
-            v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "modules.$m" "false")"
-          fi
-          echo "$m = $v"
-        done
-        echo ""
-        echo "[gate]   # quality gates. An adopted repo starts with proof_of_done and lane_gates ON (the kit root"
-        echo "         # keeps them off for a raw install). The others are OPT-IN except board_row_gate and"
-        echo "         # review_verdict (on by default). true turns a gate on for this repo, false keeps it off"
-        echo "         # (a false counts once this file is committed). To turn one of the two seeded gates off,"
-        echo "         # set \`proof_of_done = false\` or \`lane_gates = false\` below and commit. The other values are"
-        echo "         # what resolved at adopt time (operator ~/.config/dwarves-kit/kit.toml, else the kit default"
-        echo "         # false); delete a line to follow the operator setting again. Detail: the installed kit's"
-        echo "         # lib/gate/README.md, 'Turning a gate on'. Safety gates have no key."
-        echo "         #   proof_of_done      ship-gate: a load-bearing diff needs a proof-of-done record (seeded true)"
-        echo "         #   lane_gates         ship-gate: the lane x phase required gates + the no-Lane refusal (seeded true)"
-        echo "         #   understanding_gate Stop hook: blocks a stop that rationalizes unfinished work"
-        echo "         #   commit_format      commit-subject lint (conventional type, <=72 chars)"
-        echo "         #   board_row_gate     a commit adding a new board row needs a board-row-ok: line"
-        echo "         #   review_verdict     ship-gate: a spec whose last ## Review verdict is DO NOT SHIP refuses the push (on by default)"
-        for g in $(bash "$SELF_DIR/gate/gate-policy.sh" keys 2>/dev/null); do
-          case "$g" in
-            # An adopted repo defaults these two ON. An operator overlay that names the key still
-            # wins; the kit root (which keeps them off for a raw install) is skipped.
-            proof_of_done|lane_gates)
-              v="$(KIT_CONFIG_ROOT=/nonexistent KIT_PROJECT_ROOT=/nonexistent kit_config_get "gate.$g" "true")" ;;
-            *)
-              v="$(KIT_CONFIG_ROOT="$(dirname "$kit_root_toml")" KIT_PROJECT_ROOT="$TARGET" kit_config_get "gate.$g" "false")" ;;
-          esac
-          echo "$g = $v"
-        done
-      } > "$tmp"
-      mv "$tmp" "$dotkit"
+        line = $0; sub(/\r$/, "", line)
+        if (line ~ /^[[:space:]]*\[/) { print map_hdr(line); next }
+        print line
+      }
+    ' "$src" > "$dest"
+    return
+  fi
+  if ! _adopt_ere_ok "$(_kit_toml_get "$existing" dev.lanes extra_hard_paths)" \
+    || ! _adopt_ere_ok "$(_kit_toml_get "$src" lanes extra_hard_paths)"; then
+    echo "adopt: extra_hard_paths in $src or $existing is not a valid ERE; fix it, then re-run" >&2
+    return 1
+  fi
+  awk "$_ADOPT_AWK_MAP_HDR"'
+    function norm_hdr(s,   h) { h = s; sub(/[[:space:]]*#.*$/, "", h); gsub(/[[:space:]\r]/, "", h); return h }
+    # scan <line>: updates depth (open brackets of a value) and tq (inside a multi-line string).
+    function scan(s,   i, c, q) {
+      q = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (tq != "") { if (substr(s, i, 3) == tq) { tq = ""; i += 2 }; continue }
+        if (q != "") { if (c == "\\" && q == "\"") i++; else if (c == q) q = ""; continue }
+        if (substr(s, i, 3) == "\"\"\"" || substr(s, i, 3) == "\047\047\047") { tq = substr(s, i, 3); i += 2; continue }
+        if (c == "\"" || c == "\047") q = c
+        else if (c == "#") return
+        else if (c == "[" || c == "{") depth++
+        else if (c == "]" || c == "}") depth--
+      }
+    }
+    function open_value() { return depth > 0 || tq != "" }
+    function key_of(s,   k) {
+      if (s !~ /^[[:space:]]*[^#=[:space:]][^=]*=/) return ""
+      k = s; sub(/=.*$/, "", k); gsub(/[[:space:]]/, "", k); return k
+    }
+    # strings <text>: adds each quoted element of an array value to U, once.
+    function strings(text,   n, ln, i, s) {
+      n = split(text, ln, "\n")
+      for (i = 1; i <= n; i++) {
+        s = ln[i]
+        if (i == 1) sub(/^[^=]*=/, "", s)
+        while (match(s, /^[[:space:],\[\]]*("[^"]*"|\047[^\047]*\047)/)) {
+          el = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+          sub(/^[[:space:],\[\]]*/, "", el); el = substr(el, 2, length(el) - 2)
+          if (!(el in U)) { U[el] = 1; UL = UL (UL == "" ? "" : ", ") "\"" el "\"" }
+        }
+      }
+    }
+    function scalar(text,   s) {
+      s = text; sub(/^[^=]*=[[:space:]]*/, "", s); sub(/[[:space:]]*#.*$/, "", s); gsub(/^["\047]|["\047]$/, "", s); return s
+    }
+    function commented(text,   s) { s = text; gsub(/\n/, "\n# ", s); return "# " s }
+    # emit <entry>: one complete legacy `key = value` of section cur, <entry> holding every line of it.
+    function emit(entry,   k, id, a, b, i, n, old) {
+      if (mode == "new") { app = app pend entry "\n"; pend = ""; return }
+      if (mode == "inert") { app = app commented(pend entry) "\n"; pend = ""; return }
+      k = key_of(entry); id = cur SUBSEP k
+      if (!(id in kstart)) {
+        if (cur ~ /^\[dev\.lane\./ && k == "light" && ((cur SUBSEP "phases") in kstart))
+          ins[cur] = ins[cur] "# not in effect before the migration, so left off:\n" commented(entry) "\n"
+        else ins[cur] = ins[cur] pend entry "\n"
+      } else if ((cur == "[dev.lanes]" && k == "extra_hard_paths") || (cur == "[dev.gate]" && k == "hard_path_canaries")) {
+        old = ""
+        for (i = kstart[id]; i <= kend[id]; i++) old = old (old == "" ? "" : "\n") E[i]
+        if (k == "extra_hard_paths") {
+          a = scalar(old); b = scalar(entry)
+          if (b != "" && a != b) { repl[kstart[id]] = k " = \"" a (a == "" ? "" : "|") b "\""; for (i = kstart[id] + 1; i <= kend[id]; i++) gone[i] = 1 }
+        } else {
+          split("", U); UL = ""; strings(old); strings(entry)
+          repl[kstart[id]] = k " = [" UL "]"; for (i = kstart[id] + 1; i <= kend[id]; i++) gone[i] = 1
+        }
+      }
+      pend = ""
+    }
+    fid == 1 {
+      E[++ne] = $0
+      line = $0; sub(/\r$/, "", line)
+      if (!open_value() && line ~ /^[[:space:]]*\[/) { esec = norm_hdr(line); have[esec] = 1; last[esec] = ne; next }
+      if (!open_value()) {
+        if (line ~ /^[[:space:]]*(#|$)/) next
+        ekey = key_of(line); if (ekey != "") kstart[esec, ekey] = ne
+      }
+      scan(line)
+      if (ekey != "") kend[esec, ekey] = ne
+      if (esec != "") last[esec] = ne
+      next
+    }
+    FNR == 1 { depth = 0; tq = ""; mode = "preamble" }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (open_value()) { buf = buf "\n" line; scan(line); if (!open_value()) emit(buf); next }
+      if (line ~ /^[[:space:]]*\[/) {
+        mapped = map_hdr(line); cur = norm_hdr(mapped)
+        # pend holds the comments right above this header: they travel with it.
+        if (!(cur in have)) { mode = "new"; app = app (app == "" ? "" : "\n") pend mapped "\n" }
+        else if (substr(cur, 1, 2) == "[[") {
+          mode = "inert"
+          app = app (app == "" ? "" : "\n") pend "# Not migrated as live config: kit.toml already declares " cur ", which replaced these.\n# " mapped "\n"
+          print "adopt: note: " cur " entries from .kit.toml were not in effect (kit.toml declares its own); kept as comments" > "/dev/stderr"
+        } else mode = "merge"
+        pend = ""
+        next
+      }
+      if (line ~ /^[[:space:]]*(#|$)/) {
+        # Drop the auto-generated .kit.toml header boilerplate.
+        if (mode == "preamble") {
+          if (line ~ /^# \.kit\.toml --/ || line ~ /^# Only the keys you set here/ \
+              || line ~ /^# default at / || line ~ /^# Re-run `bash .*adopt\.sh/ \
+              || line ~ /^# editing \[modules\]/ || line ~ /^# adopt reads \[modules\]/ \
+              || line ~ /^# true, commit, and that quality gate/ || line ~ /^[[:space:]]*$/) next
+          app = app line "\n"
+        } else if (line ~ /^[[:space:]]*#/) pend = pend line "\n"
+        else if (mode == "merge") pend = ""
+        next
+      }
+      if (key_of(line) == "") next
+      buf = line; scan(line); if (!open_value()) emit(buf)
+    }
+    END {
+      for (s in ins) at[last[s]] = at[last[s]] ins[s]
+      for (i = 1; i <= ne; i++) {
+        if (i in repl) print repl[i]; else if (!(i in gone)) print E[i]
+        if (i in at) printf "%s", at[i]
+      }
+      if (mode != "merge") app = app pend
+      if (app != "") { if (ne) print ""; printf "%s", app }
+    }
+  ' fid=1 "$existing" fid=2 "$src" > "$dest"
+}
+
+if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then
+  if [ "$REFRESH" -eq 1 ] && [ -f "$dotkit" ]; then
+    if [ "$DRY" -eq 1 ]; then
+      note "migrate .kit.toml into kit.toml under [dev.*] and remove .kit.toml"
+    else
+      tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      if _adopt_migrate_dotkit "$dotkit" "$kitfile" "$tmp"; then
+        if [ -f "$kitfile" ]; then keep_mode "$kitfile" "$tmp"; else chmod 0644 "$tmp"; fi
+        mv "$tmp" "$kitfile"
+        if git -C "$TARGET" rev-parse --git-dir >/dev/null 2>&1 \
+          && git -C "$TARGET" ls-files --error-unmatch .kit.toml >/dev/null 2>&1; then
+          git -C "$TARGET" rm -f -q .kit.toml >/dev/null 2>&1 || rm -f "$dotkit"
+        else
+          rm -f "$dotkit"
+        fi
+        echo "adopt: migrated .kit.toml into kit.toml under [dev.*] and removed .kit.toml"
+      else
+        rm -f "$tmp"
+        echo "adopt: failed to migrate $dotkit into $kitfile" >&2
+        exit 1
+      fi
+    fi
+    did=1
+  elif [ ! -f "$kitfile" ] && [ ! -f "$dotkit" ]; then
+    if [ "$DRY" -eq 1 ]; then
+      note "seed a starter kit.toml (modules: ${WITH_ARG:-kit-root defaults})"
+    else
+      tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      _adopt_render_dev_sections > "$tmp"
+      chmod 0644 "$tmp"
+      mv "$tmp" "$kitfile"
+    fi
+    did=1
+  elif [ -f "$kitfile" ] && [ ! -f "$dotkit" ] && ! _adopt_has_dev_sections "$kitfile"; then
+    if [ "$DRY" -eq 1 ]; then
+      note "append [dev.modules] and [dev.gate] to existing kit.toml (modules: ${WITH_ARG:-kit-root defaults})"
+    else
+      tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      cat "$kitfile" > "$tmp"
+      if [ -s "$tmp" ]; then
+        [ -z "$(tail -c 1 "$tmp")" ] || printf '\n' >> "$tmp"
+        printf '\n' >> "$tmp"
+      fi
+      _adopt_render_dev_sections >> "$tmp"
+      keep_mode "$kitfile" "$tmp"
+      mv "$tmp" "$kitfile"
     fi
     did=1
   elif [ -n "$WITH_ARG" ]; then
-    echo "adopt: note: $dotkit already exists; --with ignored (edit the file's [modules] section directly)" >&2
+    existing_cfg="$kitfile"; _adopt_has_dev_sections "$kitfile" || existing_cfg="$dotkit"
+    echo "adopt: note: $existing_cfg already exists; --with ignored (edit the file's [dev.modules] section directly)" >&2
   fi
 fi
 

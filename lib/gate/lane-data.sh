@@ -145,9 +145,9 @@ lane_effective() {
   printf '%s\t%s\t%s\t%s\n' "$lane" "$src" "${hdr:--}" "$chk"
 }
 
-# lane_project_applies: 0 when the project .kit.toml is tracked and unmodified.
+# lane_project_applies [<file>]: 0 when the project config file is tracked and unmodified.
 lane_project_applies() {
-  local pf; pf="$(kit_config_project)"
+  local pf="${1:-$(kit_config_project)}"
   [ -f "$pf" ] || return 1
   kit_config_tracked_clean "$pf"
 }
@@ -177,43 +177,61 @@ _ld_kit_has_required() {
 # Exit 1 when the lane is unknown or its data is malformed. Mode `kit` reads the kit root ONLY
 # (no operator overlay, no project); `nopro` skips just the project layer.
 lane_resolve() {
-  # KIT_LANE_PROJECT_AT=<rev>: read the project layer from the .kit.toml committed at <rev> (the merge
-  # base at ship time), never the working tree, so a change under review cannot rewrite its own lanes.
-  local _ld_at_file="" _ld_rc=0
+  # KIT_LANE_PROJECT_AT=<rev>: read the project layer from the kit.toml / .kit.toml committed at <rev>
+  # (the merge base at ship time), never the working tree, so a change under review cannot rewrite its own lanes.
+  local _ld_at_kit="" _ld_at_leg="" _ld_rc=0 _pd
   if [ -n "${KIT_LANE_PROJECT_AT:-}" ]; then
-    _ld_at_file="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
-    kit_config_show_at "$(dirname "$(kit_config_project)")" "$KIT_LANE_PROJECT_AT" > "$_ld_at_file" 2>/dev/null || : > "$_ld_at_file"
+    _pd="$(kit_config_project_dir)"
+    _ld_at_kit="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
+    _ld_at_leg="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$_ld_at_kit"; return 1; }
+    kit_config_show_kit_at "$_pd" "$KIT_LANE_PROJECT_AT" > "$_ld_at_kit" 2>/dev/null || : > "$_ld_at_kit"
+    kit_config_show_legacy_at "$_pd" "$KIT_LANE_PROJECT_AT" > "$_ld_at_leg" 2>/dev/null || : > "$_ld_at_leg"
   fi
-  _ld_at_file="$_ld_at_file" _lane_resolve_layers "$@" || _ld_rc=$?
-  [ -z "$_ld_at_file" ] || command rm -f "$_ld_at_file"
+  _ld_at_kit="$_ld_at_kit" _ld_at_leg="$_ld_at_leg" _lane_resolve_layers "$@" || _ld_rc=$?
+  [ -z "$_ld_at_kit" ] || command rm -f "$_ld_at_kit"
+  [ -z "$_ld_at_leg" ] || command rm -f "$_ld_at_leg"
   return "$_ld_rc"
 }
 _lane_resolve_layers() {
-  local lane="$1" mode="${2:-}" layer f raw lraw ph known
+  local lane="$1" mode="${2:-}" layer f sec raw lraw ph known pd
   LANE_PHASES=""; LANE_LIGHT=""
   # Only the five kit lanes exist here. A committed `[lane.mega]` block must not make `mega` a
   # lane whose gate check passes; drop-in lanes answer `plan` only, through lanes.d.
   case " $LANE_NAMES " in *" $lane "*) ;; *) return 1 ;; esac
-  for layer in project operator kit; do
+  pd="$(kit_config_project_dir)"
+  for layer in project_kit project_legacy operator kit; do
     case "$layer" in
-      project)  [ -n "$mode" ] && continue; f="$(kit_config_project)"; [ -z "${_ld_at_file:-}" ] || f="$_ld_at_file" ;;
-      operator) [ "$mode" = kit ] && continue; f="$(_ld_operator_file)" ;;
-      kit)      f="$(_ld_kit_file)" ;;
+      project_kit)
+        [ -n "$mode" ] && continue
+        f="$pd/kit.toml"; [ -z "${_ld_at_kit:-}" ] || f="$_ld_at_kit"
+        sec="dev.lane.$lane" ;;
+      project_legacy)
+        [ -n "$mode" ] && continue
+        f="$pd/.kit.toml"; [ -z "${_ld_at_leg:-}" ] || f="$_ld_at_leg"
+        sec="lane.$lane" ;;
+      operator)
+        [ "$mode" = kit ] && continue
+        f="$(_ld_operator_file)"; sec="lane.$lane" ;;
+      kit)
+        f="$(_ld_kit_file)"; sec="lane.$lane" ;;
     esac
-    raw="$(_kit_toml_get "$f" "lane.$lane" phases)"
+    raw="$(_kit_toml_get "$f" "$sec" phases)"
     [ -n "$raw" ] || continue
-    if [ "$layer" = project ] && [ -z "${_ld_at_file:-}" ] && ! lane_project_applies; then
-      echo "lane-data: [lane.$lane] in $f is ignored: the file is not committed and clean" >&2
-      continue
+    if { [ "$layer" = project_kit ] && [ -z "${_ld_at_kit:-}" ]; } \
+       || { [ "$layer" = project_legacy ] && [ -z "${_ld_at_leg:-}" ]; }; then
+      if ! lane_project_applies "$f"; then
+        echo "lane-data: [$sec] in $f is ignored: the file is not committed and clean" >&2
+        continue
+      fi
     fi
     LANE_PHASES="$(_ld_array "$raw")" || { LANE_PHASES=""; return 1; }
-    lraw="$(_kit_toml_get "$f" "lane.$lane" light)"
+    lraw="$(_kit_toml_get "$f" "$sec" light)"
     if [ -n "$lraw" ]; then LANE_LIGHT="$(_ld_array "$lraw")" || { LANE_PHASES=""; LANE_LIGHT=""; return 1; }; fi
     if [ "$layer" != kit ]; then
       # An override may not empty a lane that carries required gates: `phases = []` would waive
       # every one of them.
       if [ -z "$LANE_PHASES" ] && _ld_kit_has_required "$lane"; then
-        echo "lane-data: [lane.$lane] in $f sets no phases but the kit lane has required gates; override ignored, kit lane used" >&2
+        echo "lane-data: [$sec] in $f sets no phases but the kit lane has required gates; override ignored, kit lane used" >&2
         LANE_PHASES=""; LANE_LIGHT=""
         continue
       fi
@@ -221,7 +239,7 @@ _lane_resolve_layers() {
       while IFS= read -r ph; do
         [ -n "$ph" ] || continue
         if ! printf '%s\n' "$known" | grep -qxF -- "$ph"; then
-          echo "lane-data: [lane.$lane] in $f names unknown phase '$ph'; override ignored, kit lane used" >&2
+          echo "lane-data: [$sec] in $f names unknown phase '$ph'; override ignored, kit lane used" >&2
           LANE_PHASES=""; LANE_LIGHT=""
           continue 2
         fi
@@ -258,10 +276,12 @@ lane_dropped() {
 
 # lane_default: the lane classify returns when no rule picks another.
 lane_default() {
-  local v pf; pf="$(kit_config_project)"
-  v="$(_kit_toml_get "$pf" lanes default)"
-  if [ -n "$v" ]; then
-    if lane_project_applies; then :; else
+  local v="" pf="" hit
+  hit="$(_kit_project_get_with_file "$(kit_config_project_dir)" lanes default)"
+  if [ -n "$hit" ]; then
+    pf="${hit%%$'\t'*}"
+    v="${hit#*$'\t'}"
+    if ! lane_project_applies "$pf"; then
       echo "lane-data: [lanes] default in $pf is ignored: the file is not committed and clean" >&2
       v=""
     fi
@@ -272,22 +292,87 @@ lane_default() {
   case " $LANE_NAMES " in *" $v "*) printf '%s' "$v" ;; *) printf 'normal' ;; esac
 }
 
-# lane_extra_hard_paths: every ERE from [lanes] extra_hard_paths, one per line. The union of all
-# layers, including both the working-tree and the HEAD copy of the project file, so a dirty edit
-# that deletes an entry cannot drop it. KIT_FLOOR_CONFIG_AT=<rev> (the mega gate's PR-head mode) adds the
-# copy committed at <rev>, so a stale checkout cannot drop an entry the base-branch tip carries. An
-# invalid ERE is skipped with one stderr line.
-lane_extra_hard_paths() {
-  local pf d v r; pf="$(kit_config_project)"; d="$(dirname "$pf")"
+# _ld_door_to_ere: convert newline-separated repo-relative door paths on stdin to anchored EREs.
+# Escapes ERE metacharacters so literal dots (deploy/macos/firewall.sh) match only literal dots.
+# A trailing `/` matches every file under that directory (`^<esc>`); any other path matches the
+# exact path or files beneath it (`^<esc>(/|$)`).
+_ld_door_to_ere() {
+  awk '
+    {
+      p = $0
+      sub(/^\.\//, "", p)
+      sub(/^\/+/, "", p)
+      if (p == "") next
+      out = ""
+      n = length(p)
+      for (i = 1; i <= n; i++) {
+        c = substr(p, i, 1)
+        if (index("\\.^$*+?()[]{}|", c) > 0) out = out "\\" c
+        else out = out c
+      }
+      if (substr(p, n, 1) == "/") print "^" out
+      else print "^" out "(/|$)"
+    }
+  '
+}
+
+# _ld_door_paths_pair <kit-toml> <repokit-toml>: emit door_paths EREs from <kit-toml> [repo],
+# falling back to <repokit-toml> (top-level or [repo]) only when [repo].door_paths is not declared
+# in <kit-toml>.
+_ld_door_paths_pair() {
+  local kf="$1" rf="$2" arr
+  if arr="$(_kit_toml_get_array "$kf" repo door_paths 2>/dev/null)"; then
+    [ -n "$arr" ] && printf '%s\n' "$arr" | _ld_door_to_ere
+    return 0
+  fi
+  if arr="$(_kit_toml_get_array "$rf" "" door_paths 2>/dev/null)"; then
+    [ -n "$arr" ] && printf '%s\n' "$arr" | _ld_door_to_ere
+    return 0
+  fi
+}
+
+# lane_door_hard_paths: EREs auto-inherited from [repo].door_paths in kit.toml (or repokit.toml
+# fallback). Unions working-tree, HEAD, and KIT_FLOOR_CONFIG_AT so an uncommitted edit cannot
+# drop a door path.
+lane_door_hard_paths() {
+  local d r tmpk tmpr
+  d="$(kit_config_project_dir)"
   {
-    _kit_toml_get "$pf" lanes extra_hard_paths
+    _ld_door_paths_pair "$d/kit.toml" "$d/repokit.toml"
     if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      local tmp; tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      tmpk="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      tmpr="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
       for r in HEAD ${KIT_FLOOR_CONFIG_AT:-}; do
-        kit_config_show_at "$d" "$r" > "$tmp" && _kit_toml_get "$tmp" lanes extra_hard_paths
+        git -C "$d" show "$r:kit.toml" > "$tmpk" 2>/dev/null || : > "$tmpk"
+        git -C "$d" show "$r:repokit.toml" > "$tmpr" 2>/dev/null || : > "$tmpr"
+        _ld_door_paths_pair "$tmpk" "$tmpr"
+      done
+      rm -f "$tmpk" "$tmpr"
+    fi
+  } | sed '/^$/d' | sort -u
+}
+
+# lane_extra_hard_paths: every ERE from [dev.lanes]/[lanes] extra_hard_paths PLUS auto-inherited
+# [repo].door_paths (kit.toml, or repokit.toml fallback), one per line. Unions all layers,
+# including both the working-tree and the HEAD copy of the project files, so a dirty edit that
+# deletes an entry cannot drop it. KIT_FLOOR_CONFIG_AT=<rev> (the mega gate's PR-head mode) adds
+# the copy committed at <rev>, so a stale checkout cannot drop an entry the base-branch tip carries.
+# An invalid ERE is skipped with one stderr line.
+lane_extra_hard_paths() {
+  local d v r tmp
+  d="$(kit_config_project_dir)"
+  {
+    _kit_toml_get "$d/kit.toml" dev.lanes extra_hard_paths
+    _kit_toml_get "$d/.kit.toml" lanes extra_hard_paths
+    if git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"
+      for r in HEAD ${KIT_FLOOR_CONFIG_AT:-}; do
+        kit_config_show_kit_at "$d" "$r" > "$tmp" 2>/dev/null && _kit_toml_get "$tmp" dev.lanes extra_hard_paths
+        kit_config_show_legacy_at "$d" "$r" > "$tmp" 2>/dev/null && _kit_toml_get "$tmp" lanes extra_hard_paths
       done
       rm -f "$tmp"
     fi
+    lane_door_hard_paths
     _kit_toml_get "$(_ld_operator_file)" lanes extra_hard_paths
     _kit_toml_get "$(_ld_kit_file)" lanes extra_hard_paths
   } | while IFS= read -r v; do
@@ -298,17 +383,20 @@ lane_extra_hard_paths() {
   done | sort -u
 }
 
-# lane_hard_path_exempt <root> <rev>: the hard-path exemption records from the .kit.toml committed at
-# <rev>, else nothing. Only that copy counts: no working tree, no operator overlay, no kit root.
+# lane_hard_path_exempt <root> <rev>: the hard-path exemption records from the project config committed
+# at <rev>, else nothing. Only those copies count: no working tree, no operator overlay, no kit root.
 # Callers pass the merge base, so a PR cannot exempt its own push. The config is the array of
-# tables [[gate.hard_path_exempt]] (keys paths, kinds, reason; kinds auth or migration only).
+# tables [[dev.gate.hard_path_exempt]] in kit.toml, or [[gate.hard_path_exempt]] in .kit.toml (keys
+# paths, kinds, reason; kinds auth or migration only). Entries come from ONE file: kit.toml when it
+# declares such a table, else .kit.toml. Canaries come from BOTH. In kit.toml only [dev.*] sections
+# are read, and a full-line comment never declares anything.
 # Everything is validated before anything prints: any invalid entry refuses the WHOLE config (stdout
 # empty, one stderr line per problem). Exit 0 always. Records, one per (entry, kind), TAB-separated:
 #   <entry number> <kind> <ere> <globs joined by ", "> <reason>
 # Not a TOML parser: it accepts exactly one-line arrays and double-quoted strings, and refuses the rest.
 # A glob uses A-Z a-z 0-9 . _ - / @ + ~ * ?; `*` and `?` stay in one segment, `**` is a whole segment
 # and crosses directories, and the match is anchored. An entry whose glob matches a canary is invalid:
-# the built-in list below plus [gate] hard_path_canaries (literal paths) from the same <rev>.
+# the built-in list below plus [dev.gate] / [gate] hard_path_canaries (literal paths) from the same <rev>.
 _LD_EXEMPT_CANARIES='src/auth/login.ts
 lib/session.ts
 app/auth.py
@@ -317,13 +405,24 @@ config/secrets/prod.txt
 db/migrations/0001_init.sql
 .github/workflows/ci.yml
 Dockerfile'
+# _ld_mentions_exempt <file>: 0 when a non-comment line mentions an exemption or canary key.
+_ld_mentions_exempt() {
+  [ -n "$(awk '!/^[[:space:]]*#/ && /hard_path_(exempt|canaries)/ { print; exit }' "$1" 2>/dev/null)" ]
+}
 lane_hard_path_exempt() {
-  local root="$1" rev="$2" tmp can sha
+  local root="$1" rev="$2" kit leg can sha kit_ent=0 leg_ent=1
   [ -n "$root" ] && [ -n "$rev" ] || return 0
-  tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 0
-  kit_config_show_at "$root" "$rev" > "$tmp"
-  if ! grep -q 'hard_path_exempt\|hard_path_canaries' "$tmp"; then command rm -f "$tmp"; return 0; fi
-  can="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$tmp"; return 0; }
+  kit="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 0
+  leg="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$kit"; return 0; }
+  kit_config_show_kit_at "$root" "$rev" >| "$kit" 2>/dev/null || : >| "$kit"
+  kit_config_show_legacy_at "$root" "$rev" >| "$leg" 2>/dev/null || : >| "$leg"
+  if ! _ld_mentions_exempt "$kit" && ! _ld_mentions_exempt "$leg"; then
+    command rm -f "$kit" "$leg"; return 0
+  fi
+  if grep -Eq '^[[:space:]]*\[+[[:space:]]*dev[[:space:]]*\.[[:space:]]*gate[[:space:]]*\.[[:space:]]*hard_path_exempt' "$kit"; then
+    kit_ent=1; leg_ent=0
+  fi
+  can="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$kit" "$leg"; return 0; }
   printf '%s\n' "$_LD_EXEMPT_CANARIES" > "$can"
   sha="$(git -C "$root" rev-parse --short "$rev" 2>/dev/null || printf '%s' "$rev")"
   awk -v sha="$sha" -v BOM="$(printf '\357\273\277')" '
@@ -399,21 +498,25 @@ lane_hard_path_exempt() {
       return out
     }
     NR == FNR { can[++nc] = $0; next }
+    # pfx, ent and fid are set per file on the command line. Section state never crosses a file.
+    FNR == 1 { sec = (pfx == "") ? "other" : "outside" }
     { line = $0; sub(/\r$/, "", line); if (FNR == 1 && index(line, BOM) == 1) line = substr(line, 1 + length(BOM)); t = trim(line) }
     t == "" || t ~ /^#/ { next }
-    index(t, "\"\"\"") || index(t, "\047\047\047") { tq = 1 }
+    index(t, "\"\"\"") || index(t, "\047\047\047") { tq[fid] = 1 }
     t ~ /^\[/ {
       h = t; sub(/[[:space:]]*#.*$/, "", h); hn = h; gsub(/[[:space:]]/, "", hn)
-      sec = "other"
-      if (hn == "[[gate.hard_path_exempt]]") {
-        hdr = 1
-        if (h != "[[gate.hard_path_exempt]]") cfgerr("line " FNR ": the header must be exactly [[gate.hard_path_exempt]]")
+      sec = (pfx != "" && hn !~ /^\[+dev[.\]]/) ? "outside" : "other"
+      if (!ent && index(hn, pfx "gate.hard_path_exempt]")) next
+      if (hn == "[[" pfx "gate.hard_path_exempt]]") {
+        hdr[fid] = 1
+        if (h != "[[" pfx "gate.hard_path_exempt]]") cfgerr("line " FNR ": the header must be exactly [[" pfx "gate.hard_path_exempt]]")
         else { cur = ++ne; sec = "ent" }
-      } else if (hn == "[gate.hard_path_exempt]") {
-        hdr = 1; cfgerr("line " FNR ": use the array-of-tables header [[gate.hard_path_exempt]], not [gate.hard_path_exempt]")
-      } else if (hn == "[gate]") sec = "gate"
+      } else if (hn == "[" pfx "gate.hard_path_exempt]") {
+        hdr[fid] = 1; cfgerr("line " FNR ": use the array-of-tables header [[" pfx "gate.hard_path_exempt]], not [" pfx "gate.hard_path_exempt]")
+      } else if (hn == "[" pfx "gate]") sec = "gate"
       next
     }
+    sec == "outside" && t !~ /^dev[ \t]*\./ { next }   # kit.toml: only [dev.*] and dotted dev. keys are project config
     sec == "ent" {
       if (t !~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=/) { eerr(cur, "line " FNR ": expected a key = value line"); next }
       key = t; sub(/[[:space:]]*=.*$/, "", key); val = t; sub(/^[^=]*=[[:space:]]*/, "", val)
@@ -438,7 +541,7 @@ lane_hard_path_exempt() {
     }
     index(t, "hard_path_canaries") { cfgerr("line " FNR ": hard_path_canaries is read only as a key under [gate]") }
     END {
-      if (tq && hdr) cfgerr("the file holds a multi-line string; a table inside one cannot be told from an entry")
+      if ((tq[1] && hdr[1]) || (tq[2] && hdr[2])) cfgerr("the file holds a multi-line string; a table inside one cannot be told from an entry")
       if (ne > 32) cfgerr(ne " entries; the limit is 32")
       for (e = 1; e <= ne; e++) {
         m = err[e]
@@ -468,7 +571,7 @@ lane_hard_path_exempt() {
         for (x = 1; x <= NK[e]; x++) { k = K[e, x]; if (done[k]++) continue; print e "\t" k "\t" ere "\t" globs "\t" R[e] }
       }
     }
-  ' "$can" "$tmp"
-  command rm -f "$tmp" "$can"
+  ' "$can" fid=1 pfx=dev. ent="$kit_ent" "$kit" fid=2 pfx= ent="$leg_ent" "$leg"
+  command rm -f "$kit" "$leg" "$can"
   return 0
 }

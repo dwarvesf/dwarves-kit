@@ -116,7 +116,7 @@ bash "$P" >/dev/null 2>&1; rc=$?; [ $rc -eq 64 ] && pass "no verb -> usage, exit
 echo "== adopt seeds the block with the resolved values =="
 A="$TMP/adopt"; bare "$A"
 bash "$KIT_DIR/lib/adopt.sh" "$A" >/dev/null 2>&1
-{ grep -q '^\[gate\]' "$A/.kit.toml" && grep -q '^proof_of_done = true$' "$A/.kit.toml"; } && pass "fresh adopt under a gates-on overlay seeds [gate] proof_of_done = true (the preset follows the operator)" || fail "adopt seed shape wrong: $(grep -n 'gate\|proof_of_done' "$A/.kit.toml" 2>&1 | head -3)"
+{ grep -q '^\[dev\.gate\]' "$A/kit.toml" && grep -q '^proof_of_done = true$' "$A/kit.toml"; } && pass "fresh adopt under a gates-on overlay seeds [dev.gate] proof_of_done = true (the preset follows the operator)" || fail "adopt seed shape wrong: $(grep -n 'gate\|proof_of_done' "$A/kit.toml" 2>&1 | head -3)"
 
 echo "== safety gate has no key =="
 S="$TMP/safety"; bare "$S"

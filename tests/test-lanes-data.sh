@@ -125,7 +125,7 @@ case_suggest_records() {
   err="$(lcx classify --rid sr-1 "add a users table migration" 2>&1 >/dev/null)"
   led="$(cat "$LOGD/runs/sr-1.log" 2>/dev/null)"
   lcx classify "add a users table migration" >/dev/null 2>&1
-  extra="$(ls "$LOGD/runs" 2>/dev/null | grep -vc '^sr-1\.log$' || true)"
+  extra="$(find "$LOGD/runs" -mindepth 1 -maxdepth 1 ! -name '.*' ! -name sr-1.log 2>/dev/null | wc -l | tr -d ' ')"
   if [ "$out" = normal ] && printf '%s' "$err" | grep -qF 'LANE-SUGGEST: full (data-model)' \
      && printf '%s' "$led" | grep -qF '| ACTION | lane-suggest full flags=data-model' && [ "$extra" = 0 ]; then pass suggest-records
   else fail suggest-records "out=$out err=$err ledger=$led extra-ledgers=$extra"; fi
@@ -233,7 +233,6 @@ case_floor_invalid_extra_ere() {
 # ---------------------------------------------------------------------------
 # Lane data overrides (project layer), the base-pinned gate switch, and the ship-gate wiring.
 # ---------------------------------------------------------------------------
-NORMAL_PHASES='["think", "spec", "validate", "design-record", "test-plan", "build", "review", "docs", "ship"]'
 # commit_kit_toml <content>: write .kit.toml (always keeps the lane_gates switch on) and commit it.
 commit_kit_toml() { printf '[gate]\nlane_gates = true\n%s\n' "$1" > "$ROOT/.kit.toml"; _commit "chore: kit config"; }
 plan_phases() { KIT_PROJECT_ROOT="$ROOT" gl plan "$1" 2>/dev/null | awk '{print $2}' | tr '\n' ' '; }
@@ -1097,7 +1096,7 @@ exempt_repo() {
   printf '[gate]\nlane_gates = true\n%s\n' "$(ent "$1" "$2" "${3:-\"r\"}")" > "$ROOT/.kit.toml"; _commit "chore: exempt"
   _git checkout -q -B feat/x >/dev/null 2>&1
 }
-floor_err() { lcx floor "$ROOT" main 2>&1 >/dev/null; }
+floor_err() { { lcx floor "$ROOT" main >/dev/null; } 2>&1; }
 # floor_both: one floor run; prints stdout, leaves stderr in $FLOOR_ERRF.
 FLOOR_ERRF="$(_mk)/floor-err"   # made here, in the main shell: floor_both runs inside $(...)
 floor_both() { lcx floor "$ROOT" main 2>"$FLOOR_ERRF"; }
@@ -1413,7 +1412,7 @@ SQ_SAMPLE='for bad in "x'"'"'; DROP TABLE alerts;--" "Kit_Regression" ""; do'
 SQ_LINE='for b in "x'"'"'; DROP TABLE t;--"; do'
 sqx() { env KIT_FLOOR_SQLI_CARVEOUT=1 KIT_CONFIG_OPERATOR=/nonexistent DWARVES_KIT_LOG_DIR="${LOGD:-/nonexistent}" bash "$LC" "$@"; }
 sq_out() { sqx floor "$ROOT" main 2>/dev/null; }
-sq_err() { sqx floor "$ROOT" main 2>&1 >/dev/null; }
+sq_err() { { sqx floor "$ROOT" main >/dev/null; } 2>&1; }
 # sq_rows <case>: `path|content|want` rows on stdin, each in a fresh repo, floor run with the flag.
 sq_rows() {
   local name="$1" bad="" path content want out
@@ -1713,6 +1712,129 @@ case_lane_rank_one_source() {
   fi
 }
 
+# Unified kit.toml ([dev.*]) + [repo].door_paths and repokit.toml door_paths auto-inheritance.
+case_door_paths_kit_toml() {
+  local out bad=""
+  mkrepo
+  _git checkout -q main >/dev/null 2>&1
+  rm -f "$ROOT/.kit.toml"
+  cat > "$ROOT/kit.toml" <<'TOML'
+[repo]
+profile = "public-app"
+door_paths = [
+  "deploy/macos/firewall.sh", # inline comment
+  "internal/ghauth/",
+  "SECURITY.md",
+]
+
+[dev.gate]
+lane_gates = true
+TOML
+  _commit "chore: unified kit.toml with door_paths"
+  _git checkout -q -B feat/x >/dev/null 2>&1
+  # Exact file path in door_paths raises floor to full (zero extra_hard_paths)
+  addfile deploy/macos/firewall.sh "echo fw"
+  out="$(floor_out)"
+  case "$out" in "full extra: deploy/macos/firewall.sh") ;; *) bad="$bad [firewall.sh => '$out']" ;; esac
+  # Literal dot escaping: firewallXsh must NOT match deploy/macos/firewall.sh
+  mkrepo_keep_config; addfile deploy/macos/firewallXsh "echo not-dot"
+  out="$(floor_out)"; [ -z "$out" ] || bad="$bad [firewallXsh should not hit: '$out']"
+  # Directory prefix matches nested files
+  mkrepo_keep_config; addfile internal/ghauth/sub/token.go "package ghauth"
+  out="$(floor_out)"
+  case "$out" in "full extra: internal/ghauth/sub/token.go") ;; *) bad="$bad [ghauth => '$out']" ;; esac
+  # Directory prefix does NOT match sibling with shared prefix
+  mkrepo_keep_config; addfile internal/ghauth2/app.go "package ghauth2"
+  out="$(floor_out)"; [ -z "$out" ] || bad="$bad [ghauth2 should not hit: '$out']"
+  # Exact .md door path (SECURITY.md) raises floor to full
+  mkrepo_keep_config; addfile SECURITY.md "policy"
+  out="$(floor_out)"
+  case "$out" in "full extra: SECURITY.md") ;; *) bad="$bad [SECURITY.md => '$out']" ;; esac
+  # Negative control: unrelated path stays non-full
+  mkrepo_keep_config; addfile src/app.go "package app"
+  out="$(floor_out)"; [ -z "$out" ] || bad="$bad [src/app.go should not hit: '$out']"
+  # Negative control: removing the door_paths entry drops the floor
+  _git checkout -q main >/dev/null 2>&1
+  cat > "$ROOT/kit.toml" <<'TOML'
+[repo]
+profile = "public-app"
+door_paths = []
+
+[dev.gate]
+lane_gates = true
+TOML
+  _commit "chore: clear door_paths"
+  _git checkout -q -B feat/x >/dev/null 2>&1
+  addfile deploy/macos/firewall.sh "echo fw"
+  out="$(floor_out)"; [ -z "$out" ] || bad="$bad [cleared door_paths should drop floor: '$out']"
+  [ -z "$bad" ] && pass door-paths-kit-toml || fail door-paths-kit-toml "$bad"
+}
+
+case_door_paths_repokit_fallback_and_precedence() {
+  local out bad=""
+  mkrepo
+  _git checkout -q main >/dev/null 2>&1
+  printf 'door_paths = ["legacy/door.sh", "ops/firewall/"]\n' > "$ROOT/repokit.toml"
+  _commit "chore: add repokit.toml"
+  _git checkout -q -B feat/x >/dev/null 2>&1
+  addfile legacy/door.sh "echo x"
+  out="$(floor_out)"
+  case "$out" in "full extra: legacy/door.sh") ;; *) bad="$bad [repokit fallback => '$out']" ;; esac
+  mkrepo_keep_config; addfile ops/firewall/rules.sh "echo r"
+  out="$(floor_out)"
+  case "$out" in "full extra: ops/firewall/rules.sh") ;; *) bad="$bad [repokit dir => '$out']" ;; esac
+  # Precedence: kit.toml [repo].door_paths wins over repokit.toml AND unions with [dev.lanes] extra_hard_paths
+  _git checkout -q main >/dev/null 2>&1
+  cat > "$ROOT/kit.toml" <<'TOML'
+[repo]
+door_paths = ["new/door.sh"]
+
+[dev.lanes]
+extra_hard_paths = "^billing/"
+TOML
+  _commit "chore: add kit.toml door_paths + extra_hard_paths"
+  _git checkout -q -B feat/x >/dev/null 2>&1
+  addfile new/door.sh "echo new"
+  out="$(floor_out)"
+  case "$out" in "full extra: new/door.sh") ;; *) bad="$bad [kit.toml door_paths => '$out']" ;; esac
+  mkrepo_keep_config; addfile billing/charge.py "x=1"
+  out="$(floor_out)"
+  case "$out" in "full extra: billing/charge.py") ;; *) bad="$bad [extra_hard_paths union => '$out']" ;; esac
+  mkrepo_keep_config; addfile legacy/door.sh "echo old"
+  out="$(floor_out)"; [ -z "$out" ] || bad="$bad [kit.toml should beat repokit.toml: '$out']"
+  [ -z "$bad" ] && pass door-paths-repokit-fallback-and-precedence || fail door-paths-repokit-fallback-and-precedence "$bad"
+}
+
+case_unified_kit_toml_exempt_and_lane() {
+  local out bad=""
+  mkrepo; new_log
+  _git checkout -q main >/dev/null 2>&1
+  rm -f "$ROOT/.kit.toml"
+  cat > "$ROOT/kit.toml" <<'TOML'
+[dev.gate]
+lane_gates = true
+
+[dev.lane.normal]
+phases = ["spec", "build", "ship"]
+
+[[dev.gate.hard_path_exempt]]
+paths = ["tools/demo/*"]
+kinds = ["auth"]
+reason = "public demo script"
+TOML
+  _commit "chore: unified kit.toml lane + exempt"
+  _git checkout -q -B feat/x >/dev/null 2>&1
+  addfile tools/demo/login.sh "echo hi"
+  out="$(floor_out)"; [ -z "$out" ] || bad="$bad [dev.gate.hard_path_exempt failed: '$out']"
+  local req; req="$(KIT_PROJECT_ROOT="$ROOT" gl required normal 2>/dev/null | tr '\n' ' ')"
+  [ "$req" = "spec build ship " ] || bad="$bad [dev.lane.normal required='$req']"
+  # Editing kit.toml itself hits kit-config hard path
+  mkrepo_keep_config; printf '\n# edit\n' >> "$ROOT/kit.toml"; _commit "chore: touch kit.toml"
+  out="$(floor_out)"
+  case "$out" in "full kit-config: kit.toml") ;; *) bad="$bad [kit.toml hard path => '$out']" ;; esac
+  [ -z "$bad" ] && pass unified-kit-toml-exempt-and-lane || fail unified-kit-toml-exempt-and-lane "$bad"
+}
+
 # ---------------------------------------------------------------------------
 run_case() {
   local fn="case_${1//-/_}"
@@ -1720,7 +1842,7 @@ run_case() {
 }
 # `parity` (byte-identical against the baseline) holds only at the refactor commit; after the
 # flip the standing check is parity-after-flip.
-ALL="lane-rank-one-source parity-after-flip plan-flip four-false-hits webhook-signature-suggests suggest-records explain-suggest-line classify-files-full escalate-suggest floor-paths floor-rename-counts-both-sides floor-data-loss floor-extra-paths-union floor-invalid-extra-ere override-drop-review override-uncommitted override-typo override-no-light pinned-root malformed-array-fails-closed policy-at-base ship-migration-blocks ship-migration-absent-quiet ship-switch-off-on-base ship-flip-gate-in-pr ship-hollow-full-override ship-data-loss ship-no-spec-blocks ship-suggest-advisory workflow-view floor-timing floor-non-ascii hook-timeout floor-submodule override-empty-phases ship-operator-hollow-full ship-push-forms ship-base-is-origin-head ship-checks-pushed-ref ship-slug-quoted risk-verb significance-uses-risk floor-no-leaks override-unknown-lane-name toml-valid ship-merge-base-once override-operator-precedence default-lane-layers start-no-duplicate-skips ship-fail-closed-refs floor-diff-hardening floor-plus-line floor-where-boundary floor-timing-30k default-rejects-tiny safety-push-forms ship-marker-collisions ship-continuation-and-heredoc ship-marker-at-base exempt-reader-rejects exempt-glob-semantics floor-test-paths-not-auth floor-test-paths-other-kinds floor-test-path-notice floor-exempt-fixture-quiet floor-exempt-glob-bounded floor-exempt-per-kind floor-exempt-migration-only floor-exempt-notice-rules floor-exempt-real-auth-still-hits floor-exempt-working-tree-ignored floor-exempt-forbidden-kinds-rejected floor-exempt-reason-required floor-exempt-canary-rejected floor-exempt-malformed-rejected floor-exempt-never-kit-config floor-exempt-old-shape-ignored floor-exempt-data-loss-still-hits classify-files-exempt ship-exempt-in-pr-blocks ship-exempt-logged ship-test-path-skip-visible ship-notices-env-ignored ship-rid-folded floor-data-loss-sqli-canonical floor-data-loss-sqli-guards floor-data-loss-sqli-paths floor-data-loss-sqli-crossline floor-data-loss-sqli-show-fails floor-data-loss-sqli-cap floor-data-loss-sqli-optin floor-data-loss-sqli-payload floor-data-loss-sqli-tab-path floor-data-loss-sqli-review-repros floor-data-loss-sqli-awk-fails ship-sqli-skip-visible floor-data-loss-sqli-long-line floor-data-loss-sqli-many-lines floor-data-loss-sqli-big-head kit-own-session-not-auth"
+ALL="lane-rank-one-source parity-after-flip plan-flip four-false-hits webhook-signature-suggests suggest-records explain-suggest-line classify-files-full escalate-suggest floor-paths floor-rename-counts-both-sides floor-data-loss floor-extra-paths-union floor-invalid-extra-ere override-drop-review override-uncommitted override-typo override-no-light pinned-root malformed-array-fails-closed policy-at-base ship-migration-blocks ship-migration-absent-quiet ship-switch-off-on-base ship-flip-gate-in-pr ship-hollow-full-override ship-data-loss ship-no-spec-blocks ship-suggest-advisory workflow-view floor-timing floor-non-ascii hook-timeout floor-submodule override-empty-phases ship-operator-hollow-full ship-push-forms ship-base-is-origin-head ship-checks-pushed-ref ship-slug-quoted risk-verb significance-uses-risk floor-no-leaks override-unknown-lane-name toml-valid ship-merge-base-once override-operator-precedence default-lane-layers start-no-duplicate-skips ship-fail-closed-refs floor-diff-hardening floor-plus-line floor-where-boundary floor-timing-30k default-rejects-tiny safety-push-forms ship-marker-collisions ship-continuation-and-heredoc ship-marker-at-base exempt-reader-rejects exempt-glob-semantics floor-test-paths-not-auth floor-test-paths-other-kinds floor-test-path-notice floor-exempt-fixture-quiet floor-exempt-glob-bounded floor-exempt-per-kind floor-exempt-migration-only floor-exempt-notice-rules floor-exempt-real-auth-still-hits floor-exempt-working-tree-ignored floor-exempt-forbidden-kinds-rejected floor-exempt-reason-required floor-exempt-canary-rejected floor-exempt-malformed-rejected floor-exempt-never-kit-config floor-exempt-old-shape-ignored floor-exempt-data-loss-still-hits classify-files-exempt ship-exempt-in-pr-blocks ship-exempt-logged ship-test-path-skip-visible ship-notices-env-ignored ship-rid-folded floor-data-loss-sqli-canonical floor-data-loss-sqli-guards floor-data-loss-sqli-paths floor-data-loss-sqli-crossline floor-data-loss-sqli-show-fails floor-data-loss-sqli-cap floor-data-loss-sqli-optin floor-data-loss-sqli-payload floor-data-loss-sqli-tab-path floor-data-loss-sqli-review-repros floor-data-loss-sqli-awk-fails ship-sqli-skip-visible floor-data-loss-sqli-long-line floor-data-loss-sqli-many-lines floor-data-loss-sqli-big-head kit-own-session-not-auth door-paths-kit-toml door-paths-repokit-fallback-and-precedence unified-kit-toml-exempt-and-lane"
 if [ "$#" -eq 0 ]; then set -- $ALL; fi
 for c in "$@"; do run_case "$c"; done
 [ "$FAILS" -eq 0 ]

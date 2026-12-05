@@ -15,9 +15,9 @@
 # ADOPT_PATHS when it equals a listed file or sits under the listed directory; R3c
 # and R3k read it as a pathspec list and the apply-path guard matches the same list.
 ADOPT_BRANCH="chore/kit-adopt"
-ADOPT_PATHS="AGENTS.md CLAUDE.md WORKFLOW.md .kit.toml docs/verification/README.md .claude/settings.json .claude/output-styles/"
+ADOPT_PATHS="AGENTS.md CLAUDE.md WORKFLOW.md kit.toml .kit.toml docs/verification/README.md .claude/settings.json .claude/output-styles/"
 ADOPT_COMMIT_SUBJECT="chore: adopt the dwarves-kit operate-contract"
-ADOPT_COMMIT_BODY="AGENTS.md pointer, CLAUDE.md loader (none under adopt.agents_only), WORKFLOW pointer, proof marker, starter .kit.toml, kit hook wiring."
+ADOPT_COMMIT_BODY="AGENTS.md pointer, CLAUDE.md loader (none under adopt.agents_only), WORKFLOW pointer, proof marker, starter kit.toml, kit hook wiring."
 OVERRIDE_REASON="written by wrap adopt --apply: adoption scaffold only, every path in ADOPT_PATHS (R6); .claude/settings.json changes limited to kit hook commands and outputStyle (R6a); no other file changed"
 # Passed to jq as --arg re and applied with test(): \A and \z reject an embedded
 # newline, which ^ and $ would let past. Matches the two command shapes the kit's
@@ -66,15 +66,13 @@ _adopt_style_of() {
 # file is read as COMMITTED at that ref, because the worktree adopt runs in is built from
 # origin/<default>: a key that is only in the main checkout must not decide the preflight.
 _adopt_agents_only() {
-  local dir="$1" ref="${2:-}" proj="$1" tmp="" v kroot="${KIT_CONFIG_ROOT:-}"
+  local dir="$1" ref="${2:-}" v kroot="${KIT_CONFIG_ROOT:-}"
   [ -f "$LIB_ROOT/../kit.toml" ] && kroot="$(cd "$LIB_ROOT/.." && pwd)"
   if [ -n "$ref" ]; then
-    tmp="$(mktemp -d "${TMPDIR:-/tmp}/kit-adopt-ao.XXXXXX")" || return 1
-    kit_config_show_at "$dir" "$ref" >| "$tmp/.kit.toml" 2>/dev/null || : >| "$tmp/.kit.toml"
-    proj="$tmp"
+    v="$(KIT_CONFIG_ROOT="$kroot" kit_config_get_at "$dir" "$ref" adopt.agents_only false)"
+  else
+    v="$(KIT_CONFIG_ROOT="$kroot" KIT_PROJECT_ROOT="$dir" kit_config_get adopt.agents_only false)"
   fi
-  v="$(KIT_CONFIG_ROOT="$kroot" KIT_PROJECT_ROOT="$proj" kit_config_get adopt.agents_only false)"
-  if [ -n "$tmp" ]; then rm -f "$tmp/.kit.toml"; rmdir "$tmp" 2>/dev/null || :; fi
   [ "$v" = "true" ]
 }
 
@@ -90,7 +88,7 @@ _adopt_paths() {
 _adopt_path_ok() {
   [ "$1" = "CLAUDE.md" ] && [ "${ADOPT_AO:-0}" = 1 ] && return 1
   case "$1" in
-    AGENTS.md|CLAUDE.md|WORKFLOW.md|.kit.toml|docs/verification/README.md|.claude/settings.json) return 0 ;;
+    AGENTS.md|CLAUDE.md|WORKFLOW.md|kit.toml|.kit.toml|docs/verification/README.md|.claude/settings.json) return 0 ;;
     .claude/output-styles/*)
       [ -n "$2" ] && [ "$1" = ".claude/output-styles/$2.md" ] ;;
     *) return 1 ;;
@@ -364,7 +362,7 @@ _adopt_preflight() {
   # check-ignore: a tracked path answers 1 and still stages, so it passes; the
   # style file joins only when the dry run reports one (repos ignore .claude/* and
   # re-include .claude/settings.json).
-  for p in AGENTS.md CLAUDE.md WORKFLOW.md .kit.toml docs/verification/README.md .claude/settings.json; do
+  for p in AGENTS.md CLAUDE.md WORKFLOW.md kit.toml docs/verification/README.md .claude/settings.json; do
     [ "$p" = CLAUDE.md ] && [ "$ADOPT_AO" = 1 ] && continue
     git -C "$repo" check-ignore -q -- "$p" 2>/dev/null && _pf_add "$p is gitignored"
   done
@@ -446,8 +444,8 @@ _adopt_one() {
   # built from fresh origin/<def>, whose ignore rules R3k's main-checkout read
   # can miss. git prints a collapsed directory (`!! .claude/`) when one is
   # ignored whole.
-  ig="AGENTS.md CLAUDE.md WORKFLOW.md .kit.toml docs/verification/README.md .claude/settings.json"
-  [ "$ADOPT_AO" = 1 ] && ig="AGENTS.md WORKFLOW.md .kit.toml docs/verification/README.md .claude/settings.json"
+  ig="AGENTS.md CLAUDE.md WORKFLOW.md kit.toml docs/verification/README.md .claude/settings.json"
+  [ "$ADOPT_AO" = 1 ] && ig="AGENTS.md WORKFLOW.md kit.toml docs/verification/README.md .claude/settings.json"
   [ -n "$style" ] && ig="$ig .claude/output-styles/${style}.md"
   miss="$(git -C "$wt" status --porcelain --ignored -- $ig 2>/dev/null | sed -n 's/^!! //p' | sed -n 1p)"
   if [ -n "$miss" ]; then

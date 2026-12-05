@@ -26,7 +26,7 @@ run() { # $1=hook -> "<rc>:<stdout>"; layers come from the env the caller set
     bash "$T/kit/hooks/anchor-root.sh" "$T/kit/hooks/$1.sh" </dev/null)"; rc=$?
   echo "$rc:$out"
 }
-reset() { rm -f "$T/proj/.kit.toml" "$T/op/kit.toml" "$T/root/kit.toml"; }
+reset() { rm -f "$T/proj/kit.toml" "$T/proj/.kit.toml" "$T/op/kit.toml" "$T/root/kit.toml"; }
 want() { # $1=label $2=hook $3=ran|skipped
   local got; got="$(run "$2")"
   case "$3:$got" in
@@ -65,6 +65,14 @@ printf '[modules]\nmoney_gate = true\n' > "$T/proj/.kit.toml"
 want "an underscore module key matches (money_gate)" money-gate ran
 printf '[modules]\nsafety = false\nspine = false\n' > "$T/proj/.kit.toml"
 want "spine cannot be turned off" safety-gate ran
+
+reset
+printf '[dev.modules]\ncosmetic = true\n' > "$T/proj/kit.toml"
+printf '[modules]\ncosmetic = false\n' > "$T/proj/.kit.toml"
+want "unified kit.toml [dev.modules] beats .kit.toml [modules]" slop-cleaner ran
+reset
+printf '[modules]\ncosmetic = true\n' > "$T/proj/kit.toml"
+want "unprefixed [modules] in project kit.toml is ignored (kit-root isolation)" slop-cleaner skipped
 
 reset
 rm -f "$T/kit/lib/config/modules.tsv"
