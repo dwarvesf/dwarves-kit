@@ -841,7 +841,7 @@ if [ ! -e "$AO11/CLAUDE.md" ] && ! git -C "$AO11" ls-files --error-unmatch CLAUD
 else
   no "agents_only tracked shim removal ($OUT_AO11)"
 fi
-git -C "$AO11" commit -qm "chore: remove shim"
+git -C "$AO11" -c user.email=t@t -c user.name=t commit -qm "chore: remove shim"
 bash lib/adopt.sh --refresh "$AO11" >/dev/null 2>&1
 if git -C "$AO11" diff --quiet && [ -z "$(git -C "$AO11" status --porcelain)" ]; then
   ok "agents_only: second --refresh after shim removal is a clean no-op"

@@ -50,7 +50,7 @@ test-hooks                                     ok (130s)
 test-lanes-data                                ok (216s)
 run-all: all 118 suites passed, 0 skipped for missing tooling
 ```
-Run on f1edec97, the last commit that changes code or tests. `test-adopt.sh`, `test-config.sh`, `test-hooks.sh` and `test-unified-kit-toml.sh` also exit 0 when run alone.
+Run on f1edec97. `test-adopt.sh`, `test-config.sh`, `test-hooks.sh` and `test-unified-kit-toml.sh` also exit 0 when run alone. One later test-only change gives a fixture commit in `test-adopt.sh` its own git identity: CI Ubuntu failed there because Linux git does not guess one. In an `ubuntu:26.04` container `test-adopt.sh` then reports PASS=98 FAIL=0 and `test-unified-kit-toml.sh` PASS=21 FAIL=0.
 Verdict: PASS
 
 ## Negative controls
