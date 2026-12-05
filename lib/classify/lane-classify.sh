@@ -116,7 +116,7 @@ _HP_auth='(^|/)(auth(entication|orization|orisation|n|z|[_-][a-z_-]*)?|oauth|rba
 _HP_secret='(^|/)\.env(\.(local|dev|development|prod|production|staging|test))?$|(^|/)secrets?/|\.(pem|key|p12|pfx)$|(^|/)[^/]*credentials?[^/]*$'
 _HP_ci='(^|/)\.github/'
 _HP_infra='(^|/)Dockerfile[^/]*$|(^|/)[^/]*(iam|role|polic)[^/]*\.tf$|(^|/)(iam|policies)/[^/]*\.tf$'
-_HP_kitconfig='(^|/)\.kit\.toml$'
+_HP_kitconfig='(^|/)\.?kit\.toml$'
 # Test paths never count as kind `auth` (every other kind still matches them). Fixed, case-sensitive,
 # not configurable: a config hook here would be a second, unreviewed exemption path.
 # The data-loss sqli carve-out keeps its own _HL_sqli_testpath below; neither list feeds the other.
@@ -165,7 +165,7 @@ _load_exempt() {
   [ "$_EXEMPT_LOADED" = 1 ] && return 0
   _EXEMPT_LOADED=1
   local top base recs
-  top="$(git -C "$(dirname "$(kit_config_project)")" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  top="$(git -C "$(kit_config_project_dir)" rev-parse --show-toplevel 2>/dev/null)" || return 0
   base="$(git -C "$top" merge-base HEAD "$(_deesc_default_branch "$top")" 2>/dev/null)" || return 0
   [ -n "$base" ] || return 0
   recs="$(lane_hard_path_exempt "$top" "$base" 2>/dev/null)"
@@ -1074,6 +1074,14 @@ _floor_scan() {
   lane_hard_path_exempt "$root" "${KIT_FLOOR_CONFIG_AT:-$base}" > "$tmp/recs" || true   # KIT_FLOOR_CONFIG_AT: the mega gate reads config at the base-branch tip, not the PR-chosen base
   # A secret-shaped path is never a doc, whatever its extension or directory.
   grep -Ein -e "$(_hp_re secret)" "$tmp/paths" 2>/dev/null | cut -d: -f1 >> "$tmp/nosoft" || true
+  # Exact doc-named door_paths entries (e.g. SECURITY.md) stay floor-eligible (never blanked as generic docs).
+  local _dlist; _dlist="$(lane_door_hard_paths)"
+  if [ -n "$_dlist" ]; then
+    printf '%s\n' "$_dlist" | grep -E '\\\.(md|markdown)\(/\|\$\)$' > "$tmp/doormd" 2>/dev/null || true
+    if [ -s "$tmp/doormd" ]; then
+      grep -Ein -f "$tmp/doormd" "$tmp/paths" 2>/dev/null | cut -d: -f1 >> "$tmp/nosoft" || true
+    fi
+  fi
   # The unblanked list, for the added-workflow rule: a doc or a comment-only file beside the workflow still counts.
   cp "$tmp/paths" "$tmp/paths.all"
   # Docs never trip a hard path: blank them (line numbers stay valid) before any pattern runs.

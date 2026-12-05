@@ -205,16 +205,26 @@ mkdir -p "$TMPD/shim"
 cat > "$TMPD/shim/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in
+  *contents/kit.toml*)
+    case "\${MC_SLUG_MODE:-}" in
+      kit_set) printf '[dev.merge]\ncommand = "bash scripts/kit-merge.sh"\n'; exit 0 ;;
+      kit_dotted) printf 'dev.merge.command = "bash scripts/kit-merge.sh"\n'; exit 0 ;;
+      set|dotted|none|hidden) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      *) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;
+    esac ;;
   *contents/.kit.toml*)
     case "\${MC_SLUG_MODE:-}" in
-      set) printf '[merge]\ncommand = "bash scripts/pr-merge.sh"\n'; exit 0 ;;
+      set|kit_set) printf '[merge]\ncommand = "bash scripts/pr-merge.sh"\n'; exit 0 ;;
       dotted) printf 'merge.command = "bash scripts/pr-merge.sh"\n'; exit 0 ;;
-      none|hidden) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      none|hidden|kit_dotted) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
       *) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;
     esac ;;
   *"contents/?ref="*)
-    # the directory listing of the same ref: readable for "none", also a 404 for "hidden" (no contents access)
-    if [ "\${MC_SLUG_MODE:-}" = none ]; then printf 'README.md\nsrc\n'; exit 0; fi
+    # the directory listing of the same ref: readable for "none"/"set"/"dotted", also a 404 for "hidden" (no contents access)
+    case "\${MC_SLUG_MODE:-}" in
+      none|set|dotted) printf 'README.md\nsrc\n'; exit 0 ;;
+      kit_dotted) printf 'README.md\nkit.toml\n'; exit 0 ;;
+    esac
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
 esac
 exec "$TMPD/stub/gh" "\$@"
@@ -231,6 +241,20 @@ PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=hidden kit_merge_command_slug owner/name ma
 chk "slug: a 404 on the file AND on the listing (no contents access): exit 2, not unset" "$([ "$rc" -eq 2 ]; echo $?)"
 PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=dotted kit_merge_command_slug owner/name main >/dev/null 2>&1; rc=$?
 chk "slug: the dotted form refuses (exit 2), not unset" "$([ "$rc" -eq 2 ]; echo $?)"
+cmd="$(PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=kit_set kit_merge_command_slug owner/name main)"; rc=$?
+chk "slug: unified kit.toml [dev.merge] wins over .kit.toml [merge]" "$rc"
+chk_has "slug: unified kit.toml [dev.merge] value" "$cmd" "bash scripts/kit-merge.sh"
+PATH="$TMPD/shim:$PATH" MC_SLUG_MODE=kit_dotted kit_merge_command_slug owner/name main >/dev/null 2>&1; rc=$?
+chk "slug: unified kit.toml dotted dev.merge.command refuses (exit 2)" "$([ "$rc" -eq 2 ]; echo $?)"
+
+# Unified kit.toml [dev.merge] in a git repo beats .kit.toml [merge]
+R_UNI="$(mc_repo_toml uni '[merge]
+command = "bash scripts/legacy-merge.sh"')"
+printf '[repo]\nprofile = "public-app"\n\n[dev.merge]\ncommand = "bash scripts/unified-merge.sh"\n' > "$R_UNI/kit.toml"
+git -C "$R_UNI" add kit.toml; git -C "$R_UNI" commit -qm "add unified kit.toml"; git -C "$R_UNI" push -q origin main
+cmd="$(kit_merge_command "$R_UNI")"; rc=$?
+chk "repo: unified kit.toml [dev.merge] wins over .kit.toml [merge]" "$rc"
+chk_has "repo: unified kit.toml [dev.merge] value" "$cmd" "bash scripts/unified-merge.sh"
 
 # ===========================================================================
 echo "=== wrap merge --apply: the project command merges, the plain merge is never called ==="

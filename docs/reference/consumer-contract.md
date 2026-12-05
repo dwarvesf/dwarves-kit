@@ -15,8 +15,8 @@ idempotently. The step numbers match the `# N.` comments in `lib/adopt.sh`.
 | 2 | `WORKFLOW.md` | Pointer to the installed kit's lane x phase gate matrix | Yes, on `--refresh` (written atomically) |
 | 3 | `CLAUDE.md` (managed block) | `@AGENTS.md` import + the classify/gate one-liners, inside `<!-- kit:adopt --> ... <!-- /kit:adopt -->` markers | Yes, on `--refresh` (block replaced; rest of the file untouched) |
 | 4 | `docs/verification/README.md` | The proof-of-done marker; its presence opts the repo into the ship-gate | Never |
-| 5 | `.kit.toml` | Opt-in per-project starter, seeded once (see below) | Never; an existing file is not touched |
-| 6 | `<repo>/.claude/settings.json` | Hook wiring for the enabled modules, a targeted `jq` merge | Every run, from the current `.kit.toml` |
+| 5 | `kit.toml` (`[dev.*]`) | Unified project config starter (`[dev.modules]` + `[dev.gate]`), seeded once or appended alongside `[repo]` (see below) | Legacy `.kit.toml` migrated into `kit.toml` on `--refresh`; existing `[dev.*]` / `[repo]` preserved |
+| 6 | `<repo>/.claude/settings.json` | Hook wiring for the enabled modules, a targeted `jq` merge | Every run, from the current `kit.toml` (or `.kit.toml`) |
 | 6b | `<repo>/.claude/settings.json`, `<repo>/.claude/output-styles/` | The `[output] style` pick, when set | Every run, when a style is set |
 
 Only `AGENTS.md` (bar the opt-in old-copy swap), the proof marker and an existing `.kit.toml` are never overwritten. The
@@ -27,8 +27,7 @@ hook. `--single-source` folds the block into `AGENTS.md` and skips step 1.
 Claude Code auto-loads `CLAUDE.md`, not `AGENTS.md`, which is why the loader block exists: it
 `@AGENTS.md`-imports the real contract so an agent session actually reads it.
 
-A repo may opt out of the loader with `[adopt] agents_only = true` in its `.kit.toml`. Then adopt never
-writes or edits `CLAUDE.md`, the managed block lands in `AGENTS.md`, and row 3 above does not apply.
+A repo may opt out of the loader with `[dev.adopt] agents_only = true` in its `kit.toml` (or `[adopt] agents_only = true` in legacy `.kit.toml`). Then adopt never creates `CLAUDE.md`, `--refresh` removes a pure 1-line `@AGENTS.md` shim while leaving custom `CLAUDE.md` files untouched, the managed block lands in `AGENTS.md`, and row 3 above does not apply.
 Claude Code v2.1.277 and later reads `AGENTS.md` directly when no `CLAUDE.md` exists in the working
 directory or above it; before v2.1.281 some sessions (Bedrock, telemetry off) read only `CLAUDE.md`.
 
@@ -48,15 +47,9 @@ Pick **shared** (default) when several adopted projects should feed one run corp
 `/kit:retro` and the effectiveness eval. Pick **isolated** (or an explicit path) when a
 project's ledger must not mix with anything else on the machine.
 
-## The optional `<project>/.kit.toml` override
+## The unified `<project>/kit.toml` override (and legacy `.kit.toml`)
 
-Seeded once by `/kit:adopt` (opt-in; never overwritten after creation; `--with a,b,c` seeds
-those modules `true` instead of inheriting the kit-root default). A fresh seed also writes
-`[gate] lane_gates = true` and `proof_of_done = true`, so an adopted repo enforces both gates;
-a raw install keeps the `kit.toml` defaults, both off. Only the keys you set win;
-everything you omit inherits the operator `kit.toml`, then the kit-root `kit.toml` default
-(`lib/config/kit-config.sh` resolves project > operator > kit-root > default; a missing file
-at any layer is skipped).
+Seeded once by `/kit:adopt` under `[dev.*]` (never overwritten after creation; appends `[dev.modules]` and `[dev.gate]` if `kit.toml` already exists with `[repo]`; `--with a,b,c` seeds those modules `true` instead of inheriting the kit-root default). A fresh seed also writes `[dev.gate] lane_gates = true` and `proof_of_done = true`, so an adopted repo enforces both gates; a raw install keeps the `kit.toml` defaults, both off. Only the keys you set win; everything you omit inherits legacy `.kit.toml` (`[*]`), then the operator `kit.toml`, then the kit-root `kit.toml` default (`lib/config/kit-config.sh` resolves project `kit.toml [dev.*]` > project `.kit.toml [*]` > operator > kit-root > default; a missing file at any layer is skipped). `[repo].door_paths` in `kit.toml` (or `door_paths` in `repokit.toml`) is automatically inherited into devkit's hard-path lane floor alongside `[dev.lanes] extra_hard_paths`.
 
 The operator file lives at `${XDG_CONFIG_HOME:-$HOME/.config}/dwarves-kit/kit.toml`
 (`KIT_CONFIG_OPERATOR` overrides the directory). It holds the keys that name per-operator

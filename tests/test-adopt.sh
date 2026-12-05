@@ -118,24 +118,25 @@ if ! command -v jq >/dev/null 2>&1; then
   echo "skip - SPEC-192 module-wiring tests need jq; not found on PATH"
 else
 
-# 12. Fresh adopt seeds a starter .kit.toml with a [modules] section naming every known module.
+# 12. Fresh adopt seeds a starter kit.toml with [dev.modules] and [dev.gate].
 T8="$(newrepo)"
 bash lib/adopt.sh "$T8" >/dev/null
-if [ -f "$T8/.kit.toml" ] && grep -q '^\[modules\]' "$T8/.kit.toml" \
-  && grep -qE '^board[[:space:]]*=' "$T8/.kit.toml" && grep -qE '^cosmetic[[:space:]]*=' "$T8/.kit.toml"; then
-  ok "fresh adopt seeds a starter .kit.toml with a [modules] section"
+if [ -f "$T8/kit.toml" ] && [ ! -e "$T8/.kit.toml" ] && grep -q '^\[dev\.modules\]' "$T8/kit.toml" \
+  && grep -q '^\[dev\.gate\]' "$T8/kit.toml" \
+  && grep -qE '^board[[:space:]]*=' "$T8/kit.toml" && grep -qE '^cosmetic[[:space:]]*=' "$T8/kit.toml"; then
+  ok "fresh adopt seeds a starter kit.toml with [dev.modules] and [dev.gate]"
 else
-  no "fresh adopt did not seed .kit.toml with the expected [modules] section"
+  no "fresh adopt did not seed kit.toml with the expected [dev.modules] and [dev.gate] sections"
 fi
 # 12b. The seeded modules are exactly the module table's toggleable modules, in table order: the
 # ones the old private table lacked (worktree, money_gate, prose_rag, sync) are in, the folded
 # bridge is out.
-SEEDED="$(awk '/^\[modules\]/ { s = 1; next } /^\[/ { s = 0 } s && /^[a-z_]+ = / { printf "%s ", $1 }' "$T8/.kit.toml" | sed 's/ $//')"
+SEEDED="$(awk '/^\[dev\.modules\]/ { s = 1; next } /^\[/ { s = 0 } s && /^[a-z_]+ = / { printf "%s ", $1 }' "$T8/kit.toml" | sed 's/ $//')"
 TABLE_MODS="$(bash -c "source lib/config/modules.sh; kit_modules_known")"
 if [ "$SEEDED" = "$TABLE_MODS" ] && ! printf '%s' "$SEEDED" | grep -qw bridge && printf '%s' "$SEEDED" | grep -qw money_gate; then
   ok "fresh adopt seeds exactly the module table's modules (incl. money_gate, prose_rag, worktree, sync; no bridge)"
 else
-  no "seeded [modules] differ from the module table: [$SEEDED] vs [$TABLE_MODS]"
+  no "seeded [dev.modules] differ from the module table: [$SEEDED] vs [$TABLE_MODS]"
 fi
 
 # 13. That same fresh adopt wires the core modules' hooks into the project's settings.json
@@ -154,14 +155,14 @@ fi
 # kit-root default is false (cosmetic defaults false; --with cosmetic turns it on for THIS repo).
 T9="$(newrepo)"
 bash lib/adopt.sh --with cosmetic "$T9" >/dev/null
-if grep -qx 'cosmetic = true' "$T9/.kit.toml" \
+if grep -qx 'cosmetic = true' "$T9/kit.toml" \
   && { trap '' PIPE; printf '%s\n' "$(wired_hooks "$T9/.claude/settings.json")" 2>/dev/null || :; } | grep -qx auto-format.sh; then
   ok "--with cosmetic on a fresh repo seeds cosmetic=true and wires its hook"
 else
   no "--with cosmetic did not seed/wire cosmetic for a fresh repo"
 fi
 
-# 15. THE Done= proof: a project .kit.toml [modules] board=false results in that project NOT
+# 15. THE Done= proof: a project kit.toml [dev.modules] board=false results in that project NOT
 # wiring the board hook (backlog-stage.sh), verified via its settings.json.
 T10="$(newrepo)"
 bash lib/adopt.sh --with board,session "$T10" >/dev/null
@@ -169,14 +170,14 @@ W15_BEFORE="$(wired_hooks "$T10/.claude/settings.json")"
 { trap '' PIPE; printf '%s\n' "$W15_BEFORE" 2>/dev/null || :; } | grep -qx backlog-stage.sh \
   && ok "precondition: board's hook is wired before the override (--with board,session)" \
   || no "precondition failed: board's hook was never wired to begin with"
-sed -i.bak 's/^board = true$/board = false/' "$T10/.kit.toml" && rm -f "$T10/.kit.toml.bak"
-grep -qx 'board = false' "$T10/.kit.toml" || no "test setup: could not flip board=false in $T10/.kit.toml"
+sed -i.bak 's/^board = true$/board = false/' "$T10/kit.toml" && rm -f "$T10/kit.toml.bak"
+grep -qx 'board = false' "$T10/kit.toml" || no "test setup: could not flip board=false in $T10/kit.toml"
 bash lib/adopt.sh --refresh "$T10" >/dev/null
 W15_AFTER="$(wired_hooks "$T10/.claude/settings.json")"
 if ! { trap '' PIPE; printf '%s\n' "$W15_AFTER" 2>/dev/null || :; } | grep -qx backlog-stage.sh; then
-  ok "DONE=: project .kit.toml [modules] board=false -> board's hook is NOT wired (settings.json)"
+  ok "DONE=: project kit.toml [dev.modules] board=false -> board's hook is NOT wired (settings.json)"
 else
-  no "DONE=: board=false in .kit.toml did not stop board's hook from being wired"
+  no "DONE=: board=false in kit.toml did not stop board's hook from being wired"
 fi
 # session's hook must be untouched by the board-only edit (surgical re-wiring, not a full reset).
 if { trap '' PIPE; printf '%s\n' "$W15_AFTER" 2>/dev/null || :; } | grep -qx context-readiness.sh; then
@@ -203,26 +204,26 @@ else
   no "a re-run after the anchor migration was not a no-op"
 fi
 
-# 16. THE Done= proof, second clause: a [ledger] override in the project .kit.toml is honored
+# 16. THE Done= proof, second clause: a [dev.ledger] override in the project kit.toml is honored
 # by a command reading it (the resolver from goal 01, exercised end-to-end through a real
 # adopted project directory rather than a synthetic fixture).
 T11="$(newrepo)"
 bash lib/adopt.sh "$T11" >/dev/null
-printf '\n[ledger]\nlocation = "isolated"\n' >> "$T11/.kit.toml"
+printf '\n[dev.ledger]\nlocation = "isolated"\n' >> "$T11/kit.toml"
 KIT_REPO_ROOT="$(pwd)"
 LEDGER_VAL="$(KIT_CONFIG_ROOT="$KIT_REPO_ROOT" KIT_PROJECT_ROOT="$T11" bash -c "source '$KIT_REPO_ROOT/lib/config/kit-config.sh'; kit_config_get ledger.location")"
 if [ "$LEDGER_VAL" = "isolated" ]; then
-  ok "DONE=: a [ledger] override in the project .kit.toml is honored by the resolver"
+  ok "DONE=: a [dev.ledger] override in the project kit.toml is honored by the resolver"
 else
-  no "DONE=: [ledger] override was not honored (got [$LEDGER_VAL], want isolated)"
+  no "DONE=: [dev.ledger] override was not honored (got [$LEDGER_VAL], want isolated)"
 fi
 
-# 17. --with is ignored (never clobbers) once <project>/.kit.toml already exists.
+# 17. --with is ignored (never clobbers) once <project>/kit.toml already has [dev.*].
 bash lib/adopt.sh --with cosmetic "$T11" >/dev/null 2>&1
-if ! grep -qx 'cosmetic = true' "$T11/.kit.toml"; then
-  ok "--with is ignored once .kit.toml already exists (never overwritten)"
+if ! grep -qx 'cosmetic = true' "$T11/kit.toml"; then
+  ok "--with is ignored once kit.toml already exists (never overwritten)"
 else
-  no "--with clobbered an existing .kit.toml"
+  no "--with clobbered an existing kit.toml"
 fi
 
 # 18. Idempotent re-run after a config edit: re-running adopt again with NO further edits is a
@@ -274,9 +275,9 @@ T15="$(newrepo)"
 CD21="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
 mkdir -p "$CD21/plugins/cache/dwarves-marketplace/kit/1.0.0/lib"
 OUT21="$(CLAUDE_DIR="$CD21" bash lib/adopt.sh --with board,session "$T15" 2>&1)"
-if [ ! -f "$T15/.claude/settings.json" ] && grep -qx 'board = true' "$T15/.kit.toml" && grep -qx 'session = true' "$T15/.kit.toml" \
+if [ ! -f "$T15/.claude/settings.json" ] && grep -qx 'board = true' "$T15/kit.toml" && grep -qx 'session = true' "$T15/kit.toml" \
   && printf '%s' "$OUT21" | grep -q 'the kit plugin already registers'; then
-  ok "plugin machine: .kit.toml records the modules, no project settings.json is written, adopt names why"
+  ok "plugin machine: kit.toml records the modules, no project settings.json is written, adopt names why"
 else
   no "plugin machine wiring wrong: $OUT21"
 fi
@@ -318,11 +319,11 @@ if [ ! -f "$T12/.claude/output-styles/adhd.md" ] \
 else
   no "empty output.style still wrote a style into the project"
 fi
-printf '\n[output]\nstyle = "adhd"\n' >> "$T12/.kit.toml"
+printf '\n[dev.output]\nstyle = "adhd"\n' >> "$T12/kit.toml"
 bash lib/adopt.sh --refresh "$T12" >/dev/null
 if [ -f "$T12/.claude/output-styles/adhd.md" ] && cmp -s output-styles/adhd.md "$T12/.claude/output-styles/adhd.md" \
   && [ "$(jq -r '.outputStyle' "$T12/.claude/settings.json")" = "adhd" ]; then
-  ok "project .kit.toml [output] style=adhd copies the kit style in and sets outputStyle"
+  ok "project kit.toml [dev.output] style=adhd copies the kit style in and sets outputStyle"
 else
   no "output.style=adhd did not wire the style file + settings key"
 fi
@@ -335,7 +336,7 @@ else
   no "re-running adopt --refresh churned the style file or settings.json"
 fi
 # Negative control (name the kit does not ship): the key is set, nothing is copied.
-sed -i.bak 's/^style = "adhd"/style = "Explanatory"/' "$T12/.kit.toml" && rm -f "$T12/.kit.toml.bak"
+sed -i.bak 's/^style = "adhd"/style = "Explanatory"/' "$T12/kit.toml" && rm -f "$T12/kit.toml.bak"
 bash lib/adopt.sh --refresh "$T12" >/dev/null
 if [ "$(jq -r '.outputStyle' "$T12/.claude/settings.json")" = "Explanatory" ] \
   && [ ! -f "$T12/.claude/output-styles/Explanatory.md" ]; then
@@ -344,7 +345,7 @@ else
   no "non-kit style name mishandled"
 fi
 # A name with a path component is refused: nothing copied, the key left as it was.
-sed -i.bak 's#^style = "Explanatory"#style = "../../etc/passwd"#' "$T12/.kit.toml" && rm -f "$T12/.kit.toml.bak"
+sed -i.bak 's#^style = "Explanatory"#style = "../../etc/passwd"#' "$T12/kit.toml" && rm -f "$T12/kit.toml.bak"
 bash lib/adopt.sh --refresh "$T12" >/dev/null 2>&1
 if [ "$(jq -r '.outputStyle' "$T12/.claude/settings.json")" = "Explanatory" ] \
   && [ ! -e "$T12/.claude/output-styles/../../etc/passwd" ] && [ ! -e "$T12/etc/passwd" ]; then
@@ -729,7 +730,7 @@ CLAUDE_PLUGIN_ROOT="$NSEMPTY" bash "$NS/lib/adopt.sh" "$NSTARGET" >/dev/null 2>&
 if [ "$r11" -eq 0 ] && cmp -s "$NSTARGET/AGENTS.md" "$POINTER"; then ok "no source contract"; else no "no source contract (rc=$r11)"; fi
 
 # --- adopt.agents_only: AGENTS.md is the repo's one instruction file; CLAUDE.md is never written ---
-ao_repo() { local d; d="$(newrepo)"; printf '[adopt]\nagents_only = true\n' > "$d/.kit.toml"; echo "$d"; }
+ao_repo() { local d; d="$(newrepo)"; printf '[dev.adopt]\nagents_only = true\n' > "$d/kit.toml"; echo "$d"; }
 
 # AO1: a fresh adopt writes the pointer, the marker and the hook wiring, but no CLAUDE.md;
 # --check passes; a second run is a clean no-op.
@@ -828,7 +829,144 @@ printf '<!-- kit:adopt -->\nstale\n<!-- /kit:adopt -->\n' >> "$AO10/AGENTS.md"
 bash lib/adopt.sh --refresh "$AO10" >/dev/null 2>&1; m2="$(stat -c %a "$AO10/AGENTS.md" 2>/dev/null || stat -f %Lp "$AO10/AGENTS.md")"
 if [ "$m1" = 640 ] && [ "$m2" = 640 ]; then ok "agents_only: the block append keeps the AGENTS.md mode (640)"; else no "agents_only mode after append/refresh ($m1/$m2)"; fi
 
-rm -rf "$AO1" "$AO2" "$AO3" "$AO4" "$AO5" "$AO5N" "$AO6" "$AO7" "$AO8" "$AO9" "$AO9B" "$AO10" "$OPAO"
+# AO11: --refresh with agents_only = true removes a tracked pure 1-line @AGENTS.md CLAUDE.md shim.
+AO11="$(ao_repo)"; printf '@AGENTS.md\n' > "$AO11/CLAUDE.md"
+bash lib/adopt.sh "$AO11" >/dev/null 2>&1
+git -C "$AO11" add -A; git -C "$AO11" -c user.email=t@t -c user.name=t commit -qm "chore: init with shim"
+OUT_AO11="$(bash lib/adopt.sh --refresh "$AO11" 2>&1)"
+if [ ! -e "$AO11/CLAUDE.md" ] && ! git -C "$AO11" ls-files --error-unmatch CLAUDE.md >/dev/null 2>&1 \
+  && echo "$OUT_AO11" | grep -q 'removed redundant 1-line @AGENTS.md shim' \
+  && bash lib/adopt.sh --check "$AO11" >/dev/null; then
+  ok "agents_only: --refresh git-rms a tracked 1-line @AGENTS.md CLAUDE.md shim and --check passes"
+else
+  no "agents_only tracked shim removal ($OUT_AO11)"
+fi
+git -C "$AO11" commit -qm "chore: remove shim"
+bash lib/adopt.sh --refresh "$AO11" >/dev/null 2>&1
+if git -C "$AO11" diff --quiet && [ -z "$(git -C "$AO11" status --porcelain)" ]; then
+  ok "agents_only: second --refresh after shim removal is a clean no-op"
+else
+  no "agents_only second --refresh after shim removal was not a no-op"
+fi
+
+# AO12: --refresh with agents_only = true removes an untracked whitespace/CRLF @AGENTS.md shim;
+# --dry-run plans the removal without deleting the file.
+AO12="$(ao_repo)"; printf '  @AGENTS.md  \r\n\n' > "$AO12/CLAUDE.md"
+OUT_AO12D="$(bash lib/adopt.sh --dry-run --refresh "$AO12" 2>&1)"
+if [ -f "$AO12/CLAUDE.md" ] && echo "$OUT_AO12D" | grep -q 'would remove redundant 1-line @AGENTS.md shim'; then
+  ok "agents_only: --dry-run --refresh plans shim removal and leaves CLAUDE.md untouched"
+else
+  no "agents_only dry-run shim removal ($OUT_AO12D)"
+fi
+bash lib/adopt.sh --refresh "$AO12" >/dev/null 2>&1
+if [ ! -e "$AO12/CLAUDE.md" ]; then
+  ok "agents_only: --refresh removes an untracked whitespace/CRLF @AGENTS.md shim"
+else
+  no "agents_only untracked shim was not removed"
+fi
+
+# AO13 (negative control): --refresh with agents_only = true NEVER removes a custom CLAUDE.md
+# even when it contains @AGENTS.md plus other content.
+AO13="$(ao_repo)"; printf '@AGENTS.md\n\nCustom repo instructions.\n' > "$AO13/CLAUDE.md"
+cp "$AO13/CLAUDE.md" "$AO13/CLAUDE.before"
+bash lib/adopt.sh --refresh "$AO13" >/dev/null 2>&1
+if [ -f "$AO13/CLAUDE.md" ] && cmp -s "$AO13/CLAUDE.md" "$AO13/CLAUDE.before"; then
+  ok "agents_only [NC]: --refresh never removes a custom CLAUDE.md with extra content"
+else
+  no "agents_only [NC] unexpectedly touched custom CLAUDE.md"
+fi
+
+# --- Unified kit.toml: append beside [repo] + --refresh migration from .kit.toml ---
+# UK1: fresh adopt on a repo that already has kit.toml with [repo] appends [dev.modules] and
+# [dev.gate] without clobbering [repo].
+UK1="$(newrepo)"
+cat > "$UK1/kit.toml" <<'TOML'
+[repo]
+profile = "public-app"
+door_paths = ["deploy/macos/firewall.sh", "internal/ghauth/"]
+TOML
+bash lib/adopt.sh "$UK1" >/dev/null 2>&1
+if grep -q '^\[repo\]' "$UK1/kit.toml" && grep -q 'profile = "public-app"' "$UK1/kit.toml" \
+  && grep -q 'deploy/macos/firewall.sh' "$UK1/kit.toml" \
+  && grep -q '^\[dev\.modules\]' "$UK1/kit.toml" && grep -q '^\[dev\.gate\]' "$UK1/kit.toml" \
+  && [ ! -e "$UK1/.kit.toml" ]; then
+  ok "unified kit.toml: fresh adopt appends [dev.*] beside existing [repo] without clobbering it"
+else
+  no "unified kit.toml append beside [repo]"; cat "$UK1/kit.toml"
+fi
+
+# UK2: --refresh migrates a tracked .kit.toml into kit.toml under [dev.*], preserving existing
+# [repo] in kit.toml and all user values (including nested sections and [[gate.hard_path_exempt]]),
+# removes .kit.toml via git rm, and is idempotent on re-run.
+UK2="$(newrepo)"
+cat > "$UK2/kit.toml" <<'TOML'
+[repo]
+profile = "private-app"
+door_paths = ["infra/"]
+TOML
+cat > "$UK2/.kit.toml" <<'TOML'
+[modules]
+board = true
+cosmetic = true
+
+[gate]
+proof_of_done = true
+lane_gates = false
+
+[adopt]
+agents_only = true
+
+[lane.normal]
+phases = ["spec", "build", "ship"]
+
+[[gate.hard_path_exempt]]
+paths = ["tools/demo/*"]
+kinds = ["auth"]
+reason = "demo only"
+TOML
+printf '@AGENTS.md\n' > "$UK2/CLAUDE.md"
+git -C "$UK2" add -A; git -C "$UK2" -c user.email=t@t -c user.name=t commit -qm "chore: legacy config"
+OUT_UK2D="$(bash lib/adopt.sh --dry-run --refresh "$UK2" 2>&1)"
+if [ -f "$UK2/.kit.toml" ] && echo "$OUT_UK2D" | grep -q 'would migrate .kit.toml into kit.toml'; then
+  ok "unified kit.toml: --dry-run --refresh plans .kit.toml migration without modifying files"
+else
+  no "unified kit.toml dry-run migration ($OUT_UK2D)"
+fi
+bash lib/adopt.sh --refresh "$UK2" >/dev/null 2>&1
+if [ ! -e "$UK2/.kit.toml" ] && ! git -C "$UK2" ls-files --error-unmatch .kit.toml >/dev/null 2>&1 \
+  && [ ! -e "$UK2/CLAUDE.md" ] \
+  && grep -q '^\[repo\]' "$UK2/kit.toml" && grep -q 'profile = "private-app"' "$UK2/kit.toml" \
+  && grep -q '^\[dev\.modules\]' "$UK2/kit.toml" && grep -q '^cosmetic = true$' "$UK2/kit.toml" \
+  && grep -q '^\[dev\.gate\]' "$UK2/kit.toml" && grep -q '^lane_gates = false$' "$UK2/kit.toml" \
+  && grep -q '^\[dev\.adopt\]' "$UK2/kit.toml" && grep -q '^agents_only = true$' "$UK2/kit.toml" \
+  && grep -q '^\[dev\.lane\.normal\]' "$UK2/kit.toml" \
+  && grep -q '^\[\[dev\.gate\.hard_path_exempt\]\]' "$UK2/kit.toml" \
+  && bash lib/adopt.sh --check "$UK2" >/dev/null; then
+  ok "unified kit.toml: --refresh migrates .kit.toml -> kit.toml [dev.*], preserves [repo], git-rms .kit.toml + shim"
+else
+  no "unified kit.toml --refresh migration"; cat "$UK2/kit.toml"
+fi
+git -C "$UK2" add -A; git -C "$UK2" -c user.email=t@t -c user.name=t commit -qm "chore: migrated"
+bash lib/adopt.sh --refresh "$UK2" >/dev/null 2>&1
+if git -C "$UK2" diff --quiet && [ -z "$(git -C "$UK2" status --porcelain)" ]; then
+  ok "unified kit.toml: second --refresh after migration is a clean idempotent no-op"
+else
+  no "unified kit.toml second --refresh dirtied tree"
+fi
+
+# UK3: --refresh migrates an untracked .kit.toml when no kit.toml exists yet.
+UK3="$(newrepo)"
+printf '[modules]\nboard = false\n[gate]\nproof_of_done = true\n' > "$UK3/.kit.toml"
+bash lib/adopt.sh --refresh "$UK3" >/dev/null 2>&1
+if [ ! -e "$UK3/.kit.toml" ] && [ -f "$UK3/kit.toml" ] \
+  && grep -q '^\[dev\.modules\]' "$UK3/kit.toml" && grep -q '^board = false$' "$UK3/kit.toml" \
+  && grep -q '^\[dev\.gate\]' "$UK3/kit.toml"; then
+  ok "unified kit.toml: --refresh migrates untracked .kit.toml into fresh kit.toml"
+else
+  no "unified kit.toml untracked migration"
+fi
+
+rm -rf "$AO1" "$AO2" "$AO3" "$AO4" "$AO5" "$AO5N" "$AO6" "$AO7" "$AO8" "$AO9" "$AO9B" "$AO10" "$AO11" "$AO12" "$AO13" "$UK1" "$UK2" "$UK3" "$OPAO"
 rm -rf "$T1" "$T2" "$T3" "$T4" "$T5" "$T6" "$T7" "$T13" "$T14" "$T15" "$T16" "$T17" "$T18" "$T19"
 
 # ------------------------------------------------------------------------------------------
@@ -926,7 +1064,7 @@ if command -v jq >/dev/null 2>&1; then
   OUT_PLUG="$(HOME="$H_PLUG" CLAUDE_DIR="$H_PLUG/.claude" CLAUDE_PLUGIN_ROOT="" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
     bash "$H_PLUG/.claude/dwarves-kit/lib/adopt.sh" "$R_PLUG" 2>&1)"
   if [ -L "$H_PLUG/.claude/dwarves-kit/settings.json" ] && [ -f "$H_PLUG/.claude/dwarves-kit/settings.json" ] \
-    && [ ! -f "$R_PLUG/.claude/settings.json" ] && [ -f "$R_PLUG/.kit.toml" ] \
+    && [ ! -f "$R_PLUG/.claude/settings.json" ] && [ -f "$R_PLUG/kit.toml" ] \
     && printf '%s\n' "$OUT_PLUG" | grep -q 'the kit plugin already registers' \
     && ! printf '%s\n' "$OUT_PLUG" | grep -qi 'settings\.json.*not found'; then
     ok "plugin compat install symlinks settings.json and leaves project settings.json alone without warning"
@@ -941,7 +1079,7 @@ if command -v jq >/dev/null 2>&1; then
   R_PLUG2="$(newrepo)"
   OUT_PLUG2="$(HOME="$H_PLUG2" CLAUDE_DIR="$H_PLUG2/.claude" CLAUDE_PLUGIN_ROOT="$H_PLUG2/.claude/plugins/cache/dwarves-marketplace/kit/1.0.0" KIT_CONFIG_OPERATOR="$NO_OPERATOR" \
     bash "$H_PLUG2/.claude/plugins/cache/dwarves-marketplace/kit/1.0.0/lib/adopt.sh" "$R_PLUG2" 2>&1)"
-  if [ ! -f "$R_PLUG2/.claude/settings.json" ] && [ -f "$R_PLUG2/.kit.toml" ] \
+  if [ ! -f "$R_PLUG2/.claude/settings.json" ] && [ -f "$R_PLUG2/kit.toml" ] \
     && printf '%s\n' "$OUT_PLUG2" | grep -q 'the kit plugin already registers' \
     && ! printf '%s\n' "$OUT_PLUG2" | grep -qi 'settings\.json.*not found'; then
     ok "in-place plugin cache install leaves project settings.json alone without warning"

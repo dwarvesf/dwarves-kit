@@ -27,14 +27,15 @@
 _tsv="${KIT_MODULES_FILE:-${0%/*}/modules.tsv}"
 [ -f "$_tsv" ] || exit 1
 _files=("$_tsv"); _layers="t"
-for _l in "p:${KIT_PROJECT_ROOT:-$PWD}/.kit.toml" \
+for _l in "k:${KIT_PROJECT_ROOT:-$PWD}/kit.toml" \
+          "p:${KIT_PROJECT_ROOT:-$PWD}/.kit.toml" \
           "o:${KIT_CONFIG_OPERATOR:-${XDG_CONFIG_HOME:-$HOME/.config}/dwarves-kit}/kit.toml" \
           "r:${KIT_CONFIG_ROOT:-${DWARVES_KIT:-$HOME/.claude/dwarves-kit}}/kit.toml"; do
   [ -s "${_l#*:}" ] && { _files+=("${_l#*:}"); _layers="$_layers ${_l%%:*}"; }
 done
 [ "$(awk -F'\t' -v hook="$2" -v layers="$_layers" '
   BEGIN { split(layers, L, " ") }
-  FNR == 1 { n++ }
+  FNR == 1 { n++; insec = 0 }
   L[n] == "t" {
     if ($0 ~ /^#/ || NF < 4 || mod != "") next
     c = split($3, t, " ")
@@ -43,13 +44,13 @@ done
   }
   mod == "" { next }
   { line = $0; sub(/#.*/, "", line); gsub(/[ \t\r]/, "", line) }
-  line ~ /^\[/ { insec = (line == "[modules]"); next }
+  line ~ /^\[/ { insec = (L[n] == "k" ? (line == "[dev.modules]") : (line == "[modules]")); next }
   insec && index(line, mod "=") == 1 && !(L[n] in val) {
     v = substr(line, length(mod) + 2); gsub(/"/, "", v)
     if (v == "true" || v == "false") val[L[n]] = v
   }
   END {
     if (mod == "" || mod == "spine") exit
-    r = ("p" in val) ? val["p"] : ("o" in val) ? val["o"] : ("r" in val) ? val["r"] : (def == "core" ? "true" : "false")
+    r = ("k" in val) ? val["k"] : ("p" in val) ? val["p"] : ("o" in val) ? val["o"] : ("r" in val) ? val["r"] : (def == "core" ? "true" : "false")
     if (r == "false") print "off"
   }' "${_files[@]}" 2>/dev/null)" = off ]

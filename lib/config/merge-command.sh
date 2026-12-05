@@ -92,46 +92,59 @@ _kit_mc_base_ref() {
   printf '%s' "$ref"
 }
 
-# _kit_mc_shape <toml-file> -- exit 0 when the file names `merge` only in the one shape the reader
-# reads (or not at all), 1 otherwise. It looks at the raw lines, because the reader returns empty
-# for the forms it cannot parse and empty would read as "unset".
+# _kit_mc_shape <toml-file> [<section>] -- exit 0 when the file names <section> (default `merge`;
+# `dev.merge` for unified project kit.toml) only in the one shape the reader reads (or not at all),
+# 1 otherwise. It looks at the raw lines, because the reader returns empty for the forms it cannot
+# parse and empty would read as "unset".
 _kit_mc_shape() {
-  [ -s "$1" ] || return 0
-  awk -v q="'" '
+  local f="$1" sec="${2:-merge}"
+  [ -s "$f" ] || return 0
+  awk -v q="'" -v sec="$sec" '
     function bad() { exit 1 }
     # key text with leading blanks and one layer of quotes around the first word removed
     function firstword(k,   w) { w = k; sub(/[ \t]*[.=].*$/, "", w); gsub(/"/, "", w); gsub(q, "", w); return w }
+    function lhs_norm(k,   w) { w = k; sub(/[ \t]*=.*$/, "", w); gsub(/[ \t]/, "", w); gsub(/"/, "", w); gsub(q, "", w); return w }
     /^[ \t]*#/ { next }
     {
       line = $0
       h = line; sub(/[ \t]+#.*$/, "", h); gsub(/[ \t\r]/, "", h); gsub(/"/, "", h); gsub(q, "", h)
     }
     h ~ /^\[/ {
-      if (h ~ /^\[\[merge/) bad()
-      if (h == "[merge]") { if (seen++) bad(); insec = 1; ncmd = 0; next }
-      if (h ~ /^\[merge\./) bad()
+      if (h == "[[" sec "]]" || index(h, "[[" sec ".") == 1) bad()
+      if (h == "[" sec "]") { if (seen++) bad(); insec = 1; ncmd = 0; next }
+      if (index(h, "[" sec ".") == 1) bad()
       insec = 0; next
     }
     {
       k = line; sub(/^[ \t]+/, "", k)
-      if (!insec) { if (firstword(k) == "merge" && k ~ /[.=]/) bad(); next }
+      if (!insec) {
+        if (sec == "merge") {
+          if (firstword(k) == "merge" && k ~ /[.=]/) bad()
+        } else if (index(k, "=")) {
+          lh = lhs_norm(k)
+          if (lh == sec || index(lh, sec ".") == 1) bad()
+        }
+        next
+      }
       if (firstword(k) == "command" && k ~ /[.=]/) {
         if (++ncmd > 1) bad()
         sub(/\r$/, "", line)
         if (line !~ /^[ \t]*command[ \t]*=[ \t]*"[^"\\#]*"[ \t]*(#.*)?$/) bad()
       }
     }
-  ' "$1"
+  ' "$f"
 }
 
-# _kit_mc_resolve <project-toml-file> -- project value, else operator, else kit-root. Exit 0 and
-# the value, 1 nothing set, 2 a file names `merge` in a shape the reader cannot read.
+# _kit_mc_resolve <project-kit-file> <project-legacy-file> -- project kit.toml [dev.merge],
+# else project .kit.toml [merge], else operator kit.toml [merge], else kit-root [merge].
+# Exit 0 and the value, 1 nothing set, 2 a file names the merge section in an unreadable shape.
 _kit_mc_resolve() {
-  local f v
-  for f in "$1" "$(kit_config_operator)" "$(kit_config_root)"; do
+  local pkit="$1" pleg="${2:-/nonexistent}" f sec v
+  for pair in "dev.merge:$pkit" "merge:$pleg" "merge:$(kit_config_operator)" "merge:$(kit_config_root)"; do
+    sec="${pair%%:*}"; f="${pair#*:}"
     [ -s "$f" ] || continue
-    _kit_mc_shape "$f" || { echo "merge command: $f names [merge] in a form the kit cannot read (use a plain [merge] table with command = \"...\", no # or backslash in the value); refusing to merge" >&2; return 2; }
-    v="$(_kit_toml_get "$f" merge command)"
+    _kit_mc_shape "$f" "$sec" || { echo "merge command: $f names [$sec] in a form the kit cannot read (use a plain [$sec] table with command = \"...\", no # or backslash in the value); refusing to merge" >&2; return 2; }
+    v="$(_kit_toml_get "$f" "$sec" command)"
     [ -z "$v" ] || { printf '%s' "$v"; return 0; }
   done
   return 1
@@ -159,54 +172,65 @@ _kit_mc_finish() {
 }
 
 kit_merge_command() {
-  local repo="${1:-}" def="${2:-}" ref tmp v r
+  local repo="${1:-}" def="${2:-}" ref tmpk tmpl v r
   [ -n "$repo" ] && [ -d "$repo" ] || { echo "merge command: no repo dir to read the project merge command from; refusing to merge" >&2; return 2; }
-  tmp="$(mktemp "${TMPDIR:-/tmp}/kit-merge-cmd.XXXXXX")" || return 2
+  tmpk="$(mktemp "${TMPDIR:-/tmp}/kit-merge-cmd.XXXXXX")" || return 2
+  tmpl="$(mktemp "${TMPDIR:-/tmp}/kit-merge-cmd.XXXXXX")" || { rm -f "$tmpk"; return 2; }
   if ref="$(_kit_mc_base_ref "$repo" "$def")"; then
     # ls-tree separates "the file is not there" (exit 0, no line) from a real read failure.
-    if ! v="$(_kit_mc_git -C "$repo" ls-tree --name-only "$ref" -- .kit.toml 2>/dev/null)"; then rm -f "$tmp"; return 2; fi
+    if ! v="$(_kit_mc_git -C "$repo" ls-tree --name-only "$ref" -- kit.toml 2>/dev/null)"; then rm -f "$tmpk" "$tmpl"; return 2; fi
     if [ -n "$v" ]; then
-      _kit_mc_git -C "$repo" show "$ref:.kit.toml" >| "$tmp" 2>/dev/null || { rm -f "$tmp"; return 2; }
+      _kit_mc_git -C "$repo" show "$ref:kit.toml" >| "$tmpk" 2>/dev/null || { rm -f "$tmpk" "$tmpl"; return 2; }
     fi
-    v="$(_kit_mc_resolve "$tmp")"; r=$?
-    rm -f "$tmp"
+    if ! v="$(_kit_mc_git -C "$repo" ls-tree --name-only "$ref" -- .kit.toml 2>/dev/null)"; then rm -f "$tmpk" "$tmpl"; return 2; fi
+    if [ -n "$v" ]; then
+      _kit_mc_git -C "$repo" show "$ref:.kit.toml" >| "$tmpl" 2>/dev/null || { rm -f "$tmpk" "$tmpl"; return 2; }
+    fi
+    v="$(_kit_mc_resolve "$tmpk" "$tmpl")"; r=$?
+    rm -f "$tmpk" "$tmpl"
     _kit_mc_finish "$r" "$v"; return $?
   fi
   # No default-branch commit to read: operator and kit-root are still read; a project key in the
   # working tree cannot be verified.
-  rm -f "$tmp"
-  v="$(_kit_mc_resolve /nonexistent)"; r=$?
+  rm -f "$tmpk" "$tmpl"
+  v="$(_kit_mc_resolve /nonexistent /nonexistent)"; r=$?
   if [ "$r" -ne 1 ]; then _kit_mc_finish "$r" "$v"; return $?; fi
-  if [ -n "$(_kit_toml_get "$repo/.kit.toml" merge command)" ] || ! _kit_mc_shape "$repo/.kit.toml"; then
+  if [ -n "$(_kit_toml_get "$repo/kit.toml" dev.merge command)" ] || ! _kit_mc_shape "$repo/kit.toml" dev.merge \
+     || [ -n "$(_kit_toml_get "$repo/.kit.toml" merge command)" ] || ! _kit_mc_shape "$repo/.kit.toml" merge; then
     echo "merge command: $repo names [merge] but origin's default branch cannot be read to verify it (run git fetch); refusing to merge" >&2
     return 2
   fi
   return 1
 }
 
-kit_merge_command_slug() {
-  local slug="${1:-}" def="${2:-}" tmp out err names enc v r
-  [ -n "$slug" ] && [ -n "$def" ] || return 2
-  tmp="$(mktemp "${TMPDIR:-/tmp}/kit-merge-cmd.XXXXXX")" || return 2
-  err="$(mktemp "${TMPDIR:-/tmp}/kit-merge-err.XXXXXX")" || { rm -f "$tmp"; return 2; }
-  enc="$(jq -rn --arg d "$def" '$d|@uri')"
-  if out="$(gh api -H 'Accept: application/vnd.github.raw' "repos/${slug}/contents/.kit.toml?ref=${enc}" 2>"$err")"; then
-    printf '%s\n' "$out" >| "$tmp"
+# _kit_mc_slug_fetch <slug> <enc-ref> <filename> <dest-file> -- fetch <filename> from GitHub API.
+# 404 is believed only when the root directory listing at <enc-ref> is readable and omits <filename>.
+_kit_mc_slug_fetch() {
+  local slug="$1" enc="$2" fname="$3" dest="$4" err out names
+  err="$(mktemp "${TMPDIR:-/tmp}/kit-merge-err.XXXXXX")" || return 2
+  if out="$(gh api -H 'Accept: application/vnd.github.raw' "repos/${slug}/contents/${fname}?ref=${enc}" 2>"$err")"; then
+    printf '%s\n' "$out" >| "$dest"
+    rm -f "$err"; return 0
   elif grep -q 'HTTP 404' "$err"; then
-    # A 404 is also what a token without contents access gets. Believe "no file" only when the
-    # directory listing of the same ref is readable and does not hold it.
     if names="$(gh api "repos/${slug}/contents/?ref=${enc}" --jq '.[].name' 2>/dev/null)" \
-       && ! printf '%s\n' "$names" | grep -qxF .kit.toml; then
-      : >| "$tmp"
-    else
-      rm -f "$tmp" "$err"; return 2
+       && ! printf '%s\n' "$names" | grep -qxF "$fname"; then
+      : >| "$dest"
+      rm -f "$err"; return 0
     fi
-  else
-    rm -f "$tmp" "$err"; return 2
   fi
-  rm -f "$err"
-  v="$(_kit_mc_resolve "$tmp")"; r=$?
-  rm -f "$tmp"
+  rm -f "$err"; return 2
+}
+
+kit_merge_command_slug() {
+  local slug="${1:-}" def="${2:-}" tmpk tmpl enc v r
+  [ -n "$slug" ] && [ -n "$def" ] || return 2
+  tmpk="$(mktemp "${TMPDIR:-/tmp}/kit-merge-cmd.XXXXXX")" || return 2
+  tmpl="$(mktemp "${TMPDIR:-/tmp}/kit-merge-cmd.XXXXXX")" || { rm -f "$tmpk"; return 2; }
+  enc="$(jq -rn --arg d "$def" '$d|@uri')"
+  _kit_mc_slug_fetch "$slug" "$enc" "kit.toml" "$tmpk" || { rm -f "$tmpk" "$tmpl"; return 2; }
+  _kit_mc_slug_fetch "$slug" "$enc" ".kit.toml" "$tmpl" || { rm -f "$tmpk" "$tmpl"; return 2; }
+  v="$(_kit_mc_resolve "$tmpk" "$tmpl")"; r=$?
+  rm -f "$tmpk" "$tmpl"
   _kit_mc_finish "$r" "$v"
 }
 

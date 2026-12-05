@@ -2049,13 +2049,19 @@ def observe_config(key, cli_value=None):
     if key == "push_url":
         xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
         op_dir = os.environ.get("KIT_CONFIG_OPERATOR") or os.path.join(xdg, "dwarves-kit")
-        sources = (Path(op_dir) / "kit.toml", kit_root)
+        sources = ((Path(op_dir) / "kit.toml", False), (kit_root, False))
     else:
-        sources = (Path.cwd() / ".kit.toml", kit_root)
-    for p in sources:
+        sources = ((Path.cwd() / "kit.toml", True), (Path.cwd() / ".kit.toml", False), (kit_root, False))
+    for p, dev_prefix in sources:
         if not os.path.lexists(p): continue
         try:
-            obs = tomllib.loads(p.read_text()).get("observe", {})
+            data = tomllib.loads(p.read_text())
+            if dev_prefix:
+                dev_tbl = data.get("dev", {})
+                if not isinstance(dev_tbl, dict): raise ValueError("invalid [dev]")
+                obs = dev_tbl.get("observe", {})
+            else:
+                obs = data.get("observe", {})
             if not isinstance(obs, dict): raise ValueError("invalid [observe]")
             if key in obs and (key == "repos" or obs[key]):
                 return None if (key == "repos" and p == kit_root and obs[key] == "") else obs[key]

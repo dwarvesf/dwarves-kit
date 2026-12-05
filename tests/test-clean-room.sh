@@ -244,7 +244,7 @@ eq "adopt --dry-run exits 0" "$RC" "0"
 eq "adopt --dry-run writes nothing" "$(cr git -C "$REPO" status --porcelain | grep -vc '^?? .claude/$')" "0"
 run bash "$KIT/lib/adopt.sh" --with board "$REPO"
 eq "adopt exits 0" "$RC" "0"
-for f in AGENTS.md CLAUDE.md WORKFLOW.md .kit.toml docs/verification/README.md; do
+for f in AGENTS.md CLAUDE.md WORKFLOW.md kit.toml docs/verification/README.md; do
   chk "adopt wrote $f" "$([ -f "$REPO/$f" ]; echo $?)"
 done
 run bash "$KIT/lib/adopt.sh" --check "$REPO"

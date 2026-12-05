@@ -102,7 +102,7 @@ _subjects() { git -C "$1" log "$2"..HEAD --format='%s' 2>/dev/null || true; }
 _nondoc_paths() {
   awk '{ lc = tolower($0) }
     lc ~ /(^|\/)[^\/]*credentials?[^\/]*$|(^|\/)secrets?\/|\.(pem|key|p12|pfx)$|(^|\/)\.env/ { print; next }
-    $0 ~ /\.(md|txt|markdown)$/ || $0 ~ /(^|\/)\.kit\.toml$/ { next }
+    $0 ~ /\.(md|txt|markdown)$/ || $0 ~ /(^|\/)\.?kit\.toml$/ { next }
     ($0 ~ /(^|\/)docs\// && $0 ~ /\.(rst|adoc|png|jpe?g|gif|webp|pdf|csv)$/) || ($0 ~ /^docs\// && $0 ~ /\.(html?|svg)$/) { next }
     { print }'
 }
@@ -410,12 +410,18 @@ _green_marks() {
 # `full` weakens the gate, so like gate-policy.sh it counts only when .kit.toml is tracked and
 # clean; the operator and kit-root layers apply as-is. Anything unreadable or unknown means yes.
 _negctl_required() {
-  local root="$1" base="$2" slug="$3" mode pv spec lane changed
+  local root="$1" base="$2" slug="$3" mode pv pfile="" hit spec lane changed
   mode="$(KIT_PROJECT_ROOT=/nonexistent kit_config_get gate.negative_control always 2>/dev/null)" || mode=always
-  pv="$(_kit_toml_get "$root/.kit.toml" gate negative_control)"
+  hit="$(_kit_project_get_with_file "$root" gate negative_control)"
+  if [ -n "$hit" ]; then
+    pfile="${hit%%$'\t'*}"
+    pv="${hit#*$'\t'}"
+  else
+    pv=""
+  fi
   case "$pv" in
     always) mode=always ;;
-    full) kit_config_tracked_clean "$root/.kit.toml" && mode=full ;;
+    full) [ -n "$pfile" ] && kit_config_tracked_clean "$pfile" && mode=full ;;
   esac
   [ "$mode" = full ] || { echo yes; return 0; }
   [ -z "$slug" ] || spec="$(spec_for_slug "$root" "$slug")" # spec-active-ok: the enforcement name pick, the answer spec_active returns by default
@@ -517,10 +523,14 @@ _visual_proof() {
   fi
   baseurl="${baseurl%/}"
 
-  local assets_local=no
-  if kit_config_tracked_clean "$root/.kit.toml" \
-     && [ "$(_kit_toml_get "$root/.kit.toml" proof assets)" = "local" ]; then
-    assets_local=yes
+  local assets_local=no assets_hit assets_file assets_val
+  assets_hit="$(_kit_project_get_with_file "$root" proof assets)"
+  if [ -n "$assets_hit" ]; then
+    assets_file="${assets_hit%%$'\t'*}"
+    assets_val="${assets_hit#*$'\t'}"
+    if [ "$assets_val" = "local" ] && kit_config_tracked_clean "$assets_file"; then
+      assets_local=yes
+    fi
   fi
 
   local reasons="" pending=0 fetches=0 m mfile mslug st url sha f by got
@@ -618,8 +628,16 @@ check() {
   local visual=no
   if [ "$class" = "behavioral" ] \
      && [ -n "$(_changed "$root" "$base" | grep -E '\.(tsx|jsx|vue|svelte|css|scss|html)$')" ]; then
-    if kit_config_tracked_clean "$root/.kit.toml"; then
-      [ "$(KIT_PROJECT_ROOT="$root" kit_config_get proof.visual false 2>/dev/null)" = "true" ] && visual=yes
+    local vhit vfile vval
+    vhit="$(_kit_project_get_with_file "$root" proof visual)"
+    if [ -n "$vhit" ]; then
+      vfile="${vhit%%$'\t'*}"
+      vval="${vhit#*$'\t'}"
+      if kit_config_tracked_clean "$vfile"; then
+        [ "$vval" = "true" ] && visual=yes
+      else
+        [ "$(kit_config_get_root proof.visual false 2>/dev/null)" = "true" ] && visual=yes
+      fi
     else
       [ "$(kit_config_get_root proof.visual false 2>/dev/null)" = "true" ] && visual=yes
     fi

@@ -46,23 +46,26 @@ enabled() {
   # What the operator overlay and the kit root say, with the project file out of the picture.
   local def=false; case " $DEFAULT_ON " in *" $key "*) def=true ;; esac
   local rest; rest="$(KIT_PROJECT_ROOT=/nonexistent kit_config_get "gate.$key" "$def" 2>/dev/null)" || return 0
-  local pfile="$root/.kit.toml" tmp=""
+  local pv="" pfile="" hit=""
   if [ -n "$at" ]; then
-    tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")"; pfile="$tmp"
-    kit_config_show_at "$root" "$at" > "$tmp" || : > "$tmp"
+    pv="$(_kit_project_get_at "$root" "$at" gate "$key")"
+  else
+    hit="$(_kit_project_get_with_file "$root" gate "$key")"
+    if [ -n "$hit" ]; then
+      pfile="${hit%%$'\t'*}"
+      pv="${hit#*$'\t'}"
+    fi
   fi
-  local pv; pv="$(_kit_toml_get "$pfile" gate "$key")"
-  [ -z "$tmp" ] || rm -f "$tmp"
   case "$pv" in
     true) return 0 ;;
     false)
       # At a base, the file is committed by definition: no clean check.
       [ -n "$at" ] && return 1
-      # A project-level off over an operator on: only when the file is tracked and unmodified.
-      if kit_config_tracked_clean "$root/.kit.toml"; then
+      # A project-level off over an operator on: only when the winning file is tracked and unmodified.
+      if [ -n "$pfile" ] && kit_config_tracked_clean "$pfile"; then
         return 1
       fi
-      [ "$rest" = "true" ] && echo "gate-policy: [gate] $key = false in $root/.kit.toml is not applied until the file is committed and clean" >&2
+      [ "$rest" = "true" ] && echo "gate-policy: [gate] $key = false in ${pfile:-$root/kit.toml} is not applied until the file is committed and clean" >&2
       ;;
   esac
   [ "$rest" = "true" ]

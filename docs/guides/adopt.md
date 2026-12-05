@@ -12,7 +12,7 @@ _Figure: adoption writes a few small pointer files. The engine stays in the kit 
 - `/kit:adopt` is the part that writes. It calls `lib/adopt.sh`, which only creates files and never overwrites one you wrote.
 - The files are small pointers. `AGENTS.md` carries four default rules, which apply only where the repo states no rule of its own, and a link to the full contract. `WORKFLOW.md` points at the installed lane matrix.
 - `CLAUDE.md` gets a loader block, because Claude Code reads `CLAUDE.md` and not `AGENTS.md`.
-- The proof marker `docs/verification/README.md` is what makes the ship gate engage. A fresh `.kit.toml` turns `proof_of_done` and `lane_gates` on for the repo.
+- The proof marker `docs/verification/README.md` is what makes the ship gate engage. A fresh `kit.toml` (`[dev.gate]`) turns `proof_of_done` and `lane_gates` on for the repo. If `kit.toml` already exists with `[repo]`, `[dev.modules]` and `[dev.gate]` are appended without touching `[repo]`.
 
 ## What you do
 
@@ -33,20 +33,20 @@ _Figure: adoption writes a few small pointer files. The engine stays in the kit 
 5. Commit what adoption wrote. `lib/adopt.sh` does not commit. To adopt several repos and land one PR each, use `bin/wrap adopt <repo>...`; it is a dry run until you add `--apply`.
 6. Open a session in the adopted repo and say `/kit:start`.
 
-**Refresh.** After you edit `[modules]` in `.kit.toml`, run `/kit:adopt --refresh`. It re-syncs the `WORKFLOW.md` pointer and the `CLAUDE.md` block and re-wires the project settings file to match. An existing `AGENTS.md`, `.kit.toml`, and proof marker are never touched. An old, unmodified kit `AGENTS.md` is replaced only with `--refresh --swap-agents`.
+**Refresh.** After you edit `[dev.modules]` in `kit.toml`, run `/kit:adopt --refresh`. It re-syncs the `WORKFLOW.md` pointer and the `CLAUDE.md` block and re-wires the project settings file to match. If the repo still uses a legacy `.kit.toml`, `--refresh` migrates it into `kit.toml` under `[dev.*]` (preserving `[repo]` if present) and removes `.kit.toml`. An existing `AGENTS.md` and proof marker are never touched. An old, unmodified kit `AGENTS.md` is replaced only with `--refresh --swap-agents`.
 
 **Undo.** Nothing removes adoption for you. Delete the files it created, or revert the commit that added them. Removing `docs/verification/README.md` takes the repo out of the ship gate. Remove the `kit:adopt` block from `CLAUDE.md` by hand.
 
 **One guide file.** `--single-source` folds `CLAUDE.md` into `AGENTS.md` and leaves `CLAUDE.md` as a one-line import. If both files exist and differ, it refuses and writes nothing.
 
-**No CLAUDE.md at all.** A repo that wants `AGENTS.md` as its only instruction file sets one key in its `.kit.toml`:
+**No CLAUDE.md at all.** A repo that wants `AGENTS.md` as its only instruction file sets one key in its `kit.toml` (or `[adopt]` in legacy `.kit.toml`):
 
 ```toml
-[adopt]
+[dev.adopt]
 agents_only = true
 ```
 
-With the key set, `adopt` and `adopt --refresh` never create or restore `CLAUDE.md`, and an existing `CLAUDE.md` is left exactly as found. The operate-contract block lands in `AGENTS.md` (the same managed block `--single-source` writes), `adopt --check` stops asking for `CLAUDE.md`, and `bin/wrap adopt` stops counting a dirty `CLAUDE.md` as a collision. The key wins over `--single-source`. The default is `false`, so no other repo changes.
+With the key set, `adopt` never creates a `CLAUDE.md` shim, and `adopt --refresh` removes an existing pure 1-line `@AGENTS.md` `CLAUDE.md` shim while leaving any custom `CLAUDE.md` untouched. The operate-contract block lands in `AGENTS.md` (the same managed block `--single-source` writes), `adopt --check` stops asking for `CLAUDE.md`, and `bin/wrap adopt` stops counting a dirty `CLAUDE.md` as a collision. The key wins over `--single-source`. The default is `false`, so no other repo changes.
 
 This needs Claude Code v2.1.277 or later. From that version Claude Code reads `AGENTS.md` directly when no `CLAUDE.md` exists in the working directory or above it ([docs](https://code.claude.com/docs/en/memory), section "AGENTS.md"). Before v2.1.281 some sessions, such as Bedrock or telemetry off, read only `CLAUDE.md`. If your team runs older builds, leave the key off. The session-start check in `hooks/context-readiness.sh` no longer warns about a missing `CLAUDE.md` when `AGENTS.md` exists. Detail: `kit.toml` `[adopt] agents_only`.
 
@@ -80,10 +80,10 @@ adopt: AGENTS.md is not a kit file, 1 lines (left alone)
 | `/kit:onboard` says the kit is not installed | Install it first: `/plugin marketplace add consolelabs/devkit`, then `/plugin install kit@dwarves-marketplace`. Run `/kit:onboard` again. |
 | `onboard` warns that a plugin and a bash install are both present | The hooks fire twice. Keep one path; the warning names how to remove the other. |
 | `AGENTS.md is not a kit file ... (left alone)` | Expected. Your file stays. The operate-contract block lands in `CLAUDE.md`. |
-| A module change had no effect | Edit `[modules]` in `.kit.toml`, then run `/kit:adopt --refresh`. On a plugin machine the plugin registers every hook, so the choice is recorded but adds no project hooks. |
+| A module change had no effect | Edit `[dev.modules]` in `kit.toml` (or `[modules]` in `.kit.toml`), then run `/kit:adopt --refresh`. On a plugin machine the plugin registers every hook, so the choice is recorded but adds no project hooks. |
 | The ship gate never engages | Run `--check`. If it says not adopted, check that `docs/verification/README.md` exists. |
 | `--single-source` exits 1 | Both guide files exist and differ. Merge them by hand, then run it again. |
-| `adopt` keeps writing `CLAUDE.md` and you want it gone | Set `[adopt] agents_only = true` in the repo's `.kit.toml`, delete the loader block from `CLAUDE.md` by hand, and re-run `/kit:adopt --refresh`. |
+| `adopt` keeps writing `CLAUDE.md` and you want it gone | Set `[dev.adopt] agents_only = true` in the repo's `kit.toml` and run `/kit:adopt --refresh` (removes a pure 1-line `@AGENTS.md` shim automatically; remove custom blocks by hand). |
 
 ## Related
 

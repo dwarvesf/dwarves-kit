@@ -215,19 +215,30 @@ _resolve() {
     ENV_SET=1; ENV_VAL="$ev"
   fi
 
-  PROJ_VAL=""; PROJ_SET=0; OP_VAL=""; OP_SET=0; ROOT_VAL=""; ROOT_SET=0
+  PROJ_VAL=""; PROJ_SET=0; PROJ_FILE=""; PROJ_LABEL="project kit.toml"; OP_VAL=""; OP_SET=0; ROOT_VAL=""; ROOT_SET=0
   IS_ROOT_ONLY=0
   if [ "$tomlkey" != "env-only" ] && [ "$tomlkey" != "-" ]; then
-    section="${tomlkey%%.*}"; key="${tomlkey#*.}"
-    # Root-only keys never consult the project layer: a project .kit.toml rides inside an
+    section="${tomlkey%.*}"; key="${tomlkey##*.}"
+    # Root-only keys never consult the project layer: a project config rides inside an
     # untrusted PR, and a row like understand.teach names code a command runs. Same fence
     # kit_config_get_root applies; kit_config_get_root's own layer order (operator, then
     # kit-root) is what this branch reproduces for a root-only row.
     if _is_root_only "$row"; then
       IS_ROOT_ONLY=1
     else
-      PROJ_VAL="$(_kit_toml_get "$(kit_config_project)" "$section" "$key")"
-      [ -n "$PROJ_VAL" ] && PROJ_SET=1
+      local pf_hit
+      pf_hit="$(_kit_project_get_with_file "$(kit_config_project_dir)" "$section" "$key")"
+      if [ -n "$pf_hit" ]; then
+        PROJ_FILE="${pf_hit%%$'\t'*}"
+        PROJ_VAL="${pf_hit#*$'\t'}"
+        PROJ_SET=1
+      fi
+    fi
+    if [ -n "$PROJ_FILE" ]; then
+      PROJ_LABEL="project $(basename "$PROJ_FILE")"
+    else
+      PROJ_FILE="$(kit_config_project)"
+      PROJ_LABEL="project $(basename "$PROJ_FILE")"
     fi
     OP_VAL="$(_kit_toml_get "$(kit_config_operator)" "$section" "$key")"
     [ -n "$OP_VAL" ] && OP_SET=1
@@ -236,7 +247,7 @@ _resolve() {
   fi
 
   if [ "$ENV_SET" = 1 ]; then EFFECTIVE="$ENV_VAL"; PROVENANCE="env"
-  elif [ "$PROJ_SET" = 1 ]; then EFFECTIVE="$PROJ_VAL"; PROVENANCE="project .kit.toml"
+  elif [ "$PROJ_SET" = 1 ]; then EFFECTIVE="$PROJ_VAL"; PROVENANCE="$PROJ_LABEL"
   elif [ "$OP_SET" = 1 ]; then EFFECTIVE="$OP_VAL"; PROVENANCE="operator kit.toml"
   elif [ "$ROOT_SET" = 1 ]; then EFFECTIVE="$ROOT_VAL"; PROVENANCE="kit-root kit.toml"
   else EFFECTIVE="$defaultval"; PROVENANCE="default"
@@ -452,15 +463,15 @@ cmd_explain() {
 
   if [ "$tomlkey" != "env-only" ] && [ "$tomlkey" != "-" ]; then
     if [ "$IS_ROOT_ONLY" = 1 ]; then
-      printf '  2. project .kit.toml %-19s (not read: root-only key)\n' "[$tomlkey]"
-    elif [ "$PROJ_SET" = 1 ]; then printf '  2. project .kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$PROJ_VAL" "$(kit_config_project)"
-    else printf '  2. project .kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_project)"; fi
+      printf '  2. %-17s %-19s (not read: root-only key)\n' "$PROJ_LABEL" "[$tomlkey]"
+    elif [ "$PROJ_SET" = 1 ]; then printf '  2. %-17s %-19s = %s   [%s]\n' "$PROJ_LABEL" "[$tomlkey]" "$PROJ_VAL" "$PROJ_FILE"
+    else printf '  2. %-17s %-19s = (unset)   [%s]\n' "$PROJ_LABEL" "[$tomlkey]" "$PROJ_FILE"; fi
     if [ "$OP_SET" = 1 ]; then printf '  3. operator kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$OP_VAL" "$(kit_config_operator)"
     else printf '  3. operator kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_operator)"; fi
     if [ "$ROOT_SET" = 1 ]; then printf '  4. kit-root kit.toml %-19s = %s   [%s]\n' "[$tomlkey]" "$ROOT_VAL" "$(kit_config_root)"
     else printf '  4. kit-root kit.toml %-19s = (unset)   [%s]\n' "[$tomlkey]" "$(kit_config_root)"; fi
   else
-    printf '  2. project .kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
+    printf '  2. project kit.toml  n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
     printf '  3. operator kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
     printf '  4. kit-root kit.toml n/a (this key has no kit.toml backing: %s)\n' "$tomlkey"
   fi
