@@ -104,3 +104,21 @@ Verdict: RED, as expected
 
 Broke: for f in lib/adopt.sh lib/gate/lane-data.sh lib/classify/lane-classify.sh lib/gate/proof-ledger.sh; do git show 7bcbadef:$f > $f; done (changed: lib/adopt.sh, lib/classify/lane-classify.sh, lib/gate/lane-data.sh, lib/gate/proof-ledger.sh). Restored with git checkout; the tree is clean and the test is green again (exit 0).
 ```
+
+## Rollback
+
+**The change itself:** revert the squash commit of this pull request. The readers then use `.kit.toml` only, as before. The kit stores no data in a new format.
+
+**A repo that already ran `adopt.sh --refresh`:** revert its migration commit, which restores `.kit.toml` and `kit.toml`. Do this before or together with reverting the kit, because the old readers ignore `[dev.*]`. A `.kit.toml` that was never committed is not recoverable from git: its keys are in `kit.toml` under `[dev.*]` and have to be copied back by hand.
+
+Rollback exercised on a scratch repo (tracked `.kit.toml`, migrate, commit, `git revert`, compare with the pre-migration commit):
+
+```text
+Command: bash rollback.sh   (init repo, adopt.sh --refresh, commit, git revert, git diff --quiet)
+Exit: 0
+Output:
+after migration: .kit.toml=absent
+after revert: .kit.toml=present
+tree identical to the pre-migration commit
+Verdict: PASS
+```
