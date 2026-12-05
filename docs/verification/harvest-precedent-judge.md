@@ -36,6 +36,8 @@ Long tuning set only. The task's two named options did not meet the bar on their
 | first three slug words, first code hit (no model) | 9/16 | 10/18 |
 | **chosen: slug windows, then a batched judge** | **9/16** | **17/18** |
 
+Against the no-model leading-words option the judge buys precision at equal recall: the same 9/16, with 7 more gold-free rows left without a wrong ENHANCE.
+
 ## Speed and cost
 
 The Mini, load average about 8.5 right after a reboot.
@@ -66,7 +68,7 @@ Output:
   PASS J7: eleven candidates cost two judge calls
   ...
   === Results ===
-  Passed: 661 / 661
+  Passed: 663 / 663
 ```
 
 ```text
@@ -101,7 +103,9 @@ Exit: 0 (green after restore)
 
 ## Review
 
-One blockers-only review on a fresh context (Opus): no blockers in `hooks/harvest_sweep.py` (prompt injection can only steer the pick among listed hits; every failure falls back; the judge runs through `_spawn` with `HARVEST_SWEEP_CHILD=1`, the extractor flags and the state-dir cwd; `NEW (precedent: no hit fits)` passes `report-lint.sh`). One blocker in the tests, fixed above. One advisory, not taken: the judge still runs when the run already stopped on an auth or usage limit; it costs at most one more extractor call per 10 candidates (120s cap each) and then falls back.
+One blockers-only review on a fresh context (Opus): no blockers in `hooks/harvest_sweep.py` (prompt injection can only steer the pick among listed hits; every failure falls back; the judge runs through `_spawn` with `HARVEST_SWEEP_CHILD=1`, the extractor flags and the state-dir cwd; `NEW (precedent: no hit fits)` passes `report-lint.sh`). One blocker in the tests, fixed above. One advisory, taken: the judge no longer runs when the run already stopped on an auth or usage limit (J6, two cases).
+
+A design critique on a fresh context (Sonnet) said sound with concerns: the judge buys precision, not recall, over the no-model leading-words option (both 9/16 on the long tuning rows; gold-free rows kept 17/18 against 10/18); the hold-out is 8 rows, so one row is within noise; the duplicate skill copies are left open (gap 1).
 
 ## Test plan coverage
 
@@ -112,10 +116,10 @@ One blockers-only review on a fresh context (Opus): no blockers in `hooks/harves
 | J3 | round-robin, cap, numbered prompt, no prose in the prompt: PASS |
 | J4 | number picks the hit; 0 reports NEW (precedent: no hit fits): PASS |
 | J5 | out of range, negative, bool, string, float, another slug, no `picks`, failed call: PASS, each ending on the whole-slug query |
-| J6 | no code hit, no judge call: PASS |
+| J6 | no code hit, no judge call; a stopped run, no judge call and the whole-slug path: PASS |
 | J7 | 2 candidates 1 call, 11 candidates 2 calls: PASS |
 | J8 | the recall table above |
-| J9 | the full suite, 661/661 |
+| J9 | the full suite, 663/663 |
 
 ## Remaining gaps
 

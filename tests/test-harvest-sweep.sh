@@ -2644,6 +2644,13 @@ P("noncode_calls", calls)
 P("noncode_prec", got["aa-bb-cc-dd"])
 
 write_hits(["tools/one/bin/one  , first tool", "tools/two/bin/two  , second tool"])
+os.environ["STUB_OUT"] = json.dumps({"picks": {"aa-bb-cc-dd": 2}})
+if os.path.exists(CALLS):
+    os.remove(CALLS)
+stopped, _ = hs.annotate_candidates([cand("aa-bb-cc-dd")], "run-j", NOW, judge=False)
+P("stopped_calls", len(open(CALLS).read().splitlines()) if os.path.exists(CALLS) else 0)
+P("stopped_prec", "%s|%s" % (stopped[0]["precedent"], last_argv() == SLUG_ARGV))
+
 eleven = [cand("cand-%02d-xx-yy" % i) for i in range(11)]
 got, calls = judge({"picks": {c["pattern"]: 2 for c in eleven}}, eleven)
 P("batch_calls", calls)
@@ -2674,6 +2681,8 @@ assert_eq "J5: a reply with no picks object keeps the whole-slug path" "ENHANCE 
 assert_eq "J5: a failed judge call keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_fail)"
 assert_eq "J6: no code hit means no judge call" "0" "$(t11b noncode_calls)"
 assert_eq "J6: an all-prose candidate still homes the prose hit" "ENHANCE memory/notes/p.md" "$(t11b noncode_prec)"
+assert_eq "J6: a run stopped on auth or a limit makes no judge call" "0" "$(t11b stopped_calls)"
+assert_eq "J6: a stopped run keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b stopped_prec)"
 assert_eq "J7: eleven candidates cost two judge calls" "2" "$(t11b batch_calls)"
 assert_eq "J7: every candidate of both batches gets its pick" "True" "$(t11b batch_all)"
 

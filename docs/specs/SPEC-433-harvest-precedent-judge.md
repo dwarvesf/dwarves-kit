@@ -38,7 +38,7 @@ The judge picked the gold every time retrieval showed it (8 of 8 in run 1). Ever
 
 ### Chosen approach + why
 
-Retrieve-then-judge. Retrieval stays lexical and local: one precedent call per candidate on the slug's sliding three-word windows, joined by `; ` and run with `--clauses --limit 10`, so each window scores on its own. The judge is the agent: one call through the existing extractor seam per batch of up to 10 candidates. It sees each candidate's slug and newest evidence line, then up to 20 numbered code homes with their summaries, and answers a number per slug, or 0 for none. Fuzzy matching (does this friction belong to that tool?) is model work; the model only chooses among homes precedent listed, so it cannot name a home that does not exist.
+Retrieve-then-judge. Against the no-model leading-words option it buys precision at equal recall (both 9/16; 17/18 gold-free rows kept against 10/18). Retrieval stays lexical and local: one precedent call per candidate on the slug's sliding three-word windows, joined by `; ` and run with `--clauses --limit 10`, so each window scores on its own. The judge is the agent: one call through the existing extractor seam per batch of up to 10 candidates. It sees each candidate's slug and newest evidence line, then up to 20 numbered code homes with their summaries, and answers a number per slug, or 0 for none. Fuzzy matching (does this friction belong to that tool?) is model work; the model only chooses among homes precedent listed, so it cannot name a home that does not exist.
 
 Cost: one extra `claude -p` call per sweep run per 10 candidates (mean 8.5 candidates, so one call), on the same seam and model as the extractor. No paid API call per search. A precedent call stays one per candidate, about 2.4s on the loaded Mini.
 
@@ -46,6 +46,7 @@ Cost: one extra `claude -p` call per sweep run per 10 candidates (mean 8.5 candi
 
 - A candidate whose window query lists at least one code home goes to the judge. The judge's number picks that hit: `ENHANCE <home>`. A 0 reports `NEW (precedent: no hit fits)`.
 - A candidate with no code home in the window query, or one the judge left out (failed call, no `picks` object, a number that is not an int in range, a bool), keeps today's path exactly: the whole-slug query, first code hit, else the first prose hit and the PROSE-ONLY bullet, else `NEW (precedent: nothing matched)`.
+- A run that already stopped on an auth or usage limit skips the judge; every candidate takes the old path.
 - The lane classifier input is unchanged (slug words plus evidence).
 
 ### Design record
@@ -95,7 +96,7 @@ old path            judge_picks: one extractor call per <= 10 candidates
 - AC3: the judge sees code hits only, first per home, round-robin across sections, at most 20.
 - AC4: a judge number n picks hit n: `ENHANCE <its home>`; 0 reports `NEW (precedent: no hit fits)`.
 - AC5: a judge reply that fails, lacks `picks`, or gives a number out of range, a bool, or a non-int leaves that candidate on the whole-slug path, unchanged from before.
-- AC6: a candidate with no code hit in the window query never reaches the judge.
+- AC6: a candidate with no code hit in the window query never reaches the judge, and a run stopped on auth or a limit makes no judge call.
 - AC7: one judge call per 10 candidates.
 - AC8: on the hold-out, scored once after the design froze, the judged pick is gold for at least 6 of 8; the long set keeps at least 15/18 gold-free rows; the short set and joined replay score as before.
 - AC9: every existing case in `tests/test-harvest-sweep.sh` stays green.
@@ -114,7 +115,7 @@ old path            judge_picks: one extractor call per <= 10 candidates
 | J3 | AC3 | judge: code hits are round-robin, prose dropped, capped | unit |
 | J4 | AC4 | judge: a picked number reports ENHANCE that hit; 0 reports NEW (no hit fits) | positive |
 | J5 | AC5 | judge: out of range, bool, string, failed call fall back to the slug pick | negative |
-| J6 | AC6 | judge: no code hit, no judge call | negative |
+| J6 | AC6 | judge: no code hit, no judge call; a stopped run, no judge call | negative |
 | J7 | AC7 | judge: 11 candidates, 2 calls | boundary |
 | J8 | AC8 | replay on the four labelled sets plus the hold-out (proof file) | acceptance |
 | J9 | AC9 | the full suite | regression |

@@ -1268,15 +1268,16 @@ def _append_proposed(c, run_id, now):
             fcntl.flock(lockf, fcntl.LOCK_UN)
 
 
-def annotate_candidates(cands, run_id, now=None):
+def annotate_candidates(cands, run_id, now=None, judge=True):
     """Precedent + lane per candidate (DEC-51, DEC-59, DEC-77), each annotated in
     place and recorded REPORTED in proposed.jsonl with `reported: phase 1 reports
     only` in the bullet. Returns (cands, prose_only_slugs): a candidate whose
     hits are all prose lands in the slug list the report turns into the single
-    PROSE-ONLY: bullet. Top code hit beats every prose hit in one list."""
+    PROSE-ONLY: bullet. Top code hit beats every prose hit in one list. judge=False
+    (a run already stopped on auth or a usage limit) skips the judge call."""
     now = _now() if now is None else now
     prose_only = []
-    judged = pick_homes(cands)
+    judged = pick_homes(cands) if judge else {}
     for c in cands:
         words = c["pattern"].replace("-", " ")
         if c["pattern"] in judged:
@@ -1992,7 +1993,8 @@ def run_report(result):
     run_id, now = run["run_id"], run["now"]
     cursor = load_cursor()
     sources = [s for s, _, _ in _sources() if s in result]
-    cands, prose_only = annotate_candidates(candidates(now), run_id, now)
+    cands, prose_only = annotate_candidates(candidates(now), run_id, now,
+                                            judge=run["stop"] is None)
     queued = _queued_learnings()
     text = _report_text(result, cursor, cands, prose_only, queued)
     path = _write_run_file(run_id, "report.md", text)
