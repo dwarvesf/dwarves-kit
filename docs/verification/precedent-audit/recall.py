@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Recall eval for `precedent find --surface inventory` on the live registry.
 
-Usage: python3 recall.py <queries.json> <kit-root> <repo-root> [--show]
+Usage: python3 recall.py <queries.json> <kit-root> <repo-root> [--show] [--picks FILE]
+
+--picks FILE scores the harvest sweep's judged pick instead (a judge_replay.py output): a
+row the judge answered uses its frozen pick, and hit@5 reads the first five code hits the
+judge saw; a row it left out runs the slug query below, as the sweep falls back to it.
 
 A query with a "clauses" list is a /kit:wrap step 7b call: the ;-joined words run once with
 --clauses and --limit 3 per clause, as commands/wrap.md says, and each labelled clause scores on its own:
@@ -52,6 +56,8 @@ def run(kit, root, words, limit=None, clauses=False):
 def main():
     qfile, kit, root = sys.argv[1:4]
     show = "--show" in sys.argv
+    judged = json.load(open(sys.argv[sys.argv.index("--picks") + 1]))["picks"] \
+        if "--picks" in sys.argv else {}
     qs = json.load(open(qfile))["queries"]
     if any("clauses" in q for q in qs):
         return joined(qs, kit, root, show)
@@ -63,11 +69,16 @@ def main():
     logged = {"p1": 0, "n": 0}
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(int(os.environ.get("RECALL_JOBS", "1"))) as ex:
-        results = list(ex.map(lambda q: run(kit, root, q["words"]), qs))
+        results = list(ex.map(lambda q: ([], 0.0) if q["words"].replace(" ", "-") in judged
+                              else run(kit, root, q["words"]), qs))
     for q, (homes, dt) in zip(qs, results):
         times.append(dt)
         code = next((h for h in homes if not PROSE.search(h.lower())), None)
         pick = code if code is not None else (homes[0] if homes else "")
+        j = judged.get(q["words"].replace(" ", "-"))
+        if j is not None:
+            homes, pick = j["hits"], j["pick"]
+            homes = homes if pick or q["gold"] else []
         if q["gold"]:
             ok1 = bool(pick) and is_gold(pick, q["gold"])
             ok5 = any(is_gold(h, q["gold"]) for h in homes[:5])
