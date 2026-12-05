@@ -2555,6 +2555,129 @@ assert_eq "AC23: the lane call itself is risk plus the one query arg" "risk" "$(
 
 # ============================================================
 echo ""
+echo "=== T11b judged precedent pick ==="
+
+# SPEC-433: a long slug retrieves with its three-word windows in one --clauses call, and
+# one extractor call per 10 candidates picks a listed code hit by number, or 0 for none.
+# Anything else from the judge keeps the whole-slug path (T11 above).
+T11B_OUT=$(KIT_DIR="$KIT_DIR" TD="$TD" T5_NOW="$T5_NOW" python3 - <<'PY'
+import importlib.util, json, os
+spec = importlib.util.spec_from_file_location("hs", os.path.join(os.environ["KIT_DIR"], "hooks", "harvest_sweep.py"))
+hs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hs)
+KIT, TD, NOW = (os.environ["KIT_DIR"], os.environ["TD"], int(os.environ["T5_NOW"]))
+FIX = os.path.join(KIT, "tests", "fixtures", "harvest-sweep")
+P = lambda k, v: print("%s=%s" % (k, v))
+base = os.path.join(TD, "t11b")
+os.makedirs(base, exist_ok=True)
+os.environ["HARVEST_STATE_DIR"] = os.path.join(base, "state")
+os.environ["HARVEST_SWEEP_NOW"] = str(NOW)
+os.environ["HARVEST_SWEEP_PRECEDENT"] = os.path.join(FIX, "stub-precedent.sh")
+os.environ["HARVEST_SWEEP_LANE_CLASSIFY"] = os.path.join(FIX, "stub-lane-classify.sh")
+os.environ["STUB_PRECEDENT_RECORD"] = os.path.join(base, "prec-rec")
+os.environ["STUB_LANE"] = "normal"
+HITS_FILE = os.path.join(base, "hits.json")
+os.environ["STUB_PRECEDENT_HITS_FILE"] = HITS_FILE
+CALLS = os.path.join(base, "calls")
+os.environ["STUB_CALLS"] = CALLS
+os.environ["STUB_RECORD"] = os.path.join(base, "ext-rec")
+
+def write_hits(arr):
+    with open(HITS_FILE, "w") as fh:
+        json.dump(arr, fh)
+
+def judge(out, cands, mode="ok"):
+    os.environ["STUB_OUT"] = json.dumps(out)
+    os.environ["STUB_MODE"] = mode
+    if os.path.exists(CALLS):
+        os.remove(CALLS)
+    annotated, _ = hs.annotate_candidates([dict(c) for c in cands], "run-j", NOW)
+    calls = len(open(CALLS).read().splitlines()) if os.path.exists(CALLS) else 0
+    return {c["pattern"]: c["precedent"] for c in annotated}, calls
+
+def cand(p, ev="ev"):
+    return {"pattern": p, "evidence": ev, "kind": "repeat"}
+
+P("win_long", hs.retrieval_query("alpha-beta-gamma-delta-eps"))
+P("win_short", hs.retrieval_query("alpha-beta"))
+P("win_three", hs.retrieval_query("alpha-beta-gamma"))
+secs = [["skills/a  , A", "skills/b  , B", "skills/c  , C"],
+        ["memory/x.md  , note", "tools/t  , T"],
+        ["tools/t  , T again", "bin/u  , U"]]
+P("rr", "|".join(hs._home_of(h) for h in hs._code_hits(secs)))
+cap = hs.JUDGE_MAX_HITS
+hs.JUDGE_MAX_HITS = 2
+P("rr_cap", "|".join(hs._home_of(h) for h in hs._code_hits(secs)))
+hs.JUDGE_MAX_HITS = cap
+
+write_hits(["memory/notes/p.md  , prose", "tools/one/bin/one  , first tool",
+            "tools/two/bin/two  , second tool"])
+got, calls = judge({"picks": {"wrap-apply-flag-retry-loop": 2, "zz-no-fit-here-now": 0}},
+                   [cand("wrap-apply-flag-retry-loop", ev="ran `wrap apply` twice $HOME <x>"),
+                    cand("zz-no-fit-here-now")])
+P("pick_two", got["wrap-apply-flag-retry-loop"])
+P("pick_zero", got["zz-no-fit-here-now"])
+P("calls_one", calls)
+prompt = open(os.path.join(base, "ext-rec", "prompt")).read()
+P("prompt_block", "## wrap-apply-flag-retry-loop | ran wrap apply twice HOME x" in prompt)
+P("prompt_hits", "1. tools/one/bin/one  , first tool\n2. tools/two/bin/two  , second tool" in prompt)
+P("prompt_no_prose", "memory/notes/p.md" in prompt)
+got, _ = judge({"picks": {"aa-bb-cc-dd": 1}}, [cand("aa-bb-cc-dd")])
+P("argv_last_judged", "|".join(open(os.path.join(base, "prec-rec", "argv")).read().splitlines()))
+
+for name, picks in (("range", {"aa-bb-cc-dd": 3}), ("neg", {"aa-bb-cc-dd": -1}),
+                    ("bool", {"aa-bb-cc-dd": True}), ("str", {"aa-bb-cc-dd": "1"}),
+                    ("float", {"aa-bb-cc-dd": 1.0}), ("other_slug", {"ee-ff": 1})):
+    got, _ = judge({"picks": picks}, [cand("aa-bb-cc-dd")])
+    P("bad_" + name, got["aa-bb-cc-dd"])
+P("argv_last_fallback", "|".join(open(os.path.join(base, "prec-rec", "argv")).read().splitlines()))
+got, _ = judge({"learnings": []}, [cand("aa-bb-cc-dd")])
+P("bad_nopicks", got["aa-bb-cc-dd"])
+got, _ = judge({"picks": {"aa-bb-cc-dd": 1}}, [cand("aa-bb-cc-dd")], mode="fail")
+P("bad_fail", got["aa-bb-cc-dd"])
+
+write_hits(["memory/notes/p.md  , prose"])
+got, calls = judge({"picks": {"aa-bb-cc-dd": 1}}, [cand("aa-bb-cc-dd")])
+P("noncode_calls", calls)
+P("noncode_prec", got["aa-bb-cc-dd"])
+
+write_hits(["tools/one/bin/one  , first tool"])
+eleven = [cand("cand-%02d-xx-yy" % i) for i in range(11)]
+got, calls = judge({"picks": {c["pattern"]: 1 for c in eleven}}, eleven)
+P("batch_calls", calls)
+P("batch_all", all(v == "ENHANCE tools/one/bin/one" for v in got.values()))
+PY
+)
+t11b() { printf '%s\n' "$T11B_OUT" | sed -n "s/^$1=//p"; }
+
+assert_eq "J1: a long slug is its sliding three-word windows" "alpha beta gamma; beta gamma delta; gamma delta eps" "$(t11b win_long)"
+assert_eq "J1: a two-word slug is one window" "alpha beta" "$(t11b win_short)"
+assert_eq "J1: a three-word slug is one window" "alpha beta gamma" "$(t11b win_three)"
+assert_eq "J3: code hits go round-robin across sections, prose and repeat homes dropped" "skills/a|tools/t|skills/b|bin/u|skills/c" "$(t11b rr)"
+assert_eq "J3: the list stops at JUDGE_MAX_HITS" "skills/a|tools/t" "$(t11b rr_cap)"
+assert_eq "J4: a judged number picks that code hit" "ENHANCE tools/two/bin/two" "$(t11b pick_two)"
+assert_eq "J4: a judged 0 reports NEW (precedent: no hit fits)" "NEW (precedent: no hit fits)" "$(t11b pick_zero)"
+assert_eq "J7: two candidates cost one judge call" "1" "$(t11b calls_one)"
+assert_eq "J4: the prompt block carries the slug and the sanitized evidence" "True" "$(t11b prompt_block)"
+assert_eq "J3: the prompt numbers the code hits in order" "True" "$(t11b prompt_hits)"
+assert_eq "J3: a prose hit never reaches the judge" "False" "$(t11b prompt_no_prose)"
+assert_eq "J2: a judged candidate makes one precedent call, the windows with --clauses and --limit 10" "find|--surface|inventory|--json|--clauses|--limit|10|aa bb cc; bb cc dd" "$(t11b argv_last_judged)"
+assert_eq "J5: a number past the list keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_range)"
+assert_eq "J5: a negative number keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_neg)"
+assert_eq "J5: a bool keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_bool)"
+assert_eq "J5: a string keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_str)"
+assert_eq "J5: a float keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_float)"
+assert_eq "J5: an answer for another slug keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_other_slug)"
+assert_eq "J5: the fallback query is the whole slug, as before" "find|--surface|inventory|--json|aa bb cc dd" "$(t11b argv_last_fallback)"
+assert_eq "J5: a reply with no picks object keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_nopicks)"
+assert_eq "J5: a failed judge call keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_fail)"
+assert_eq "J6: no code hit means no judge call" "0" "$(t11b noncode_calls)"
+assert_eq "J6: an all-prose candidate still homes the prose hit" "ENHANCE memory/notes/p.md" "$(t11b noncode_prec)"
+assert_eq "J7: eleven candidates cost two judge calls" "2" "$(t11b batch_calls)"
+assert_eq "J7: every candidate of both batches gets its pick" "True" "$(t11b batch_all)"
+
+# ============================================================
+echo ""
 echo "=== T12 sweep_report lint flag ==="
 
 # AC10: a `## Harvest sweep:` report is its own report kind in report-lint.sh
