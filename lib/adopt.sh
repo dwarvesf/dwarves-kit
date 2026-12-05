@@ -488,102 +488,168 @@ _adopt_render_dev_sections() {
   done
 }
 
+# _ADOPT_AWK_MAP_HDR: awk map_hdr(line), a .kit.toml section header renamed under dev.
+_ADOPT_AWK_MAP_HDR='
+  function map_hdr(line,   pre, br, name, tail, raw, arr) {
+    sub(/\r$/, "", line)
+    raw = line
+    sub(/^[[:space:]]*/, "", raw)
+    pre = substr(line, 1, length(line) - length(raw))
+    arr = (substr(raw, 1, 2) == "[[")
+    if (!match(raw, arr ? "^\\[\\[[^]#]+\\]\\]" : "^\\[[^]#]+\\]")) return line
+    br = substr(raw, 1, RLENGTH)
+    tail = substr(raw, RLENGTH + 1)
+    name = br; gsub(/^\[+[[:space:]]*|[[:space:]]*\]+$/, "", name)
+    if (name !~ /^(dev(\.|$)|repo(\.|$))/) name = "dev." name
+    return pre (arr ? "[[" name "]]" : "[" name "]") tail
+  }'
+
+# _adopt_ere_ok <value>: 0 when <value> is empty or compiles as an ERE.
+_adopt_ere_ok() {
+  local rc=0
+  [ -n "$1" ] || return 0
+  printf '' | grep -Eq -- "$1" 2>/dev/null || rc=$?
+  [ "$rc" -le 1 ]
+}
+
 # _adopt_migrate_dotkit <dotkit> <kitfile> <dest-tmp> -- transform <dotkit> sections to [dev.*]
-# and merge cleanly with <kitfile> (preserving [repo] and any pre-existing [dev.*] sections).
+# and merge with <kitfile> KEY BY KEY: a key <kitfile> already sets wins, every other legacy key is
+# inserted into the matching [dev.*] section, and [repo] is left as it is. Three cases follow what
+# the readers did before the migration, so it cannot weaken a gate:
+#   - extra_hard_paths and hard_path_canaries are read from both files, so they are unioned;
+#   - a lane's `light` is not inserted when <kitfile> already sets that lane's `phases`;
+#   - a [[...]] table <kitfile> already declares hid the legacy ones, which are kept as comments.
 _adopt_migrate_dotkit() {
-  local src="$1" existing="$2" dest="$3" mig
-  mig="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 1
-  if [ -f "$existing" ]; then
-    awk '
-      function norm_hdr(s,   h) {
-        h = s; sub(/[[:space:]]*#.*$/, "", h); gsub(/[[:space:]\r]/, "", h); return h
-      }
-      function map_hdr(line,   pre, br, name, tail, raw) {
-        sub(/\r$/, "", line)
-        raw = line
-        sub(/^[[:space:]]*/, "", raw)
-        pre = substr(line, 1, length(line) - length(raw))
-        if (match(raw, /^\[\[[[:space:]]*[^]#]+[[:space:]]*\]\]/)) {
-          br = substr(raw, 1, RLENGTH)
-          tail = substr(raw, RLENGTH + 1)
-          name = br; sub(/^\[\[[[:space:]]*/, "", name); sub(/[[:space:]]*\]\]$/, "", name)
-          if (name !~ /^(dev(\.|$)|repo(\.|$))/) name = "dev." name
-          return pre "[[" name "]]" tail
-        }
-        if (match(raw, /^\[[[:space:]]*[^]#]+[[:space:]]*\]/)) {
-          br = substr(raw, 1, RLENGTH)
-          tail = substr(raw, RLENGTH + 1)
-          name = br; sub(/^\[[[:space:]]*/, "", name); sub(/[[:space:]]*\]$/, "", name)
-          if (name !~ /^(dev(\.|$)|repo(\.|$))/) name = "dev." name
-          return pre "[" name "]" tail
-        }
-        return line
-      }
-      NR == FNR {
-        if ($0 ~ /^[[:space:]]*\[/) { have[norm_hdr($0)] = 1 }
-        next
-      }
-      {
-        line = $0; sub(/\r$/, "", line)
-        if (line ~ /^[[:space:]]*\[/) {
-          seen_sec = 1
-          mapped = map_hdr(line)
-          nh = norm_hdr(mapped)
-          if (nh in have) { skip = 1; next }
-          skip = 0
-          print mapped
-          next
-        }
-        if (!seen_sec) {
-          # Drop auto-generated .kit.toml header boilerplate when appending to an existing kit.toml
-          if (line ~ /^# \.kit\.toml --/ || line ~ /^# Only the keys you set here/ \
-              || line ~ /^# default at / || line ~ /^# Re-run `bash .*adopt\.sh/ \
-              || line ~ /^# editing \[modules\]/ || line ~ /^# adopt reads \[modules\]/ \
-              || line ~ /^# true, commit, and that quality gate/ || line ~ /^[[:space:]]*$/) next
-        }
-        if (!skip) print line
-      }
-    ' "$existing" "$src" > "$mig" || { rm -f "$mig"; return 1; }
-    cat "$existing" > "$dest" || { rm -f "$mig"; return 1; }
-    if [ -s "$mig" ]; then
-      # Ensure a blank line between existing kit.toml content and appended [dev.*] sections.
-      if [ -s "$dest" ]; then
-        [ -z "$(tail -c 1 "$dest")" ] || printf '\n' >> "$dest"
-        printf '\n' >> "$dest"
-      fi
-      cat "$mig" >> "$dest" || { rm -f "$mig"; return 1; }
-    fi
-  else
-    awk '
-      function map_hdr(line,   pre, br, name, tail, raw) {
-        sub(/\r$/, "", line)
-        raw = line
-        sub(/^[[:space:]]*/, "", raw)
-        pre = substr(line, 1, length(line) - length(raw))
-        if (match(raw, /^\[\[[[:space:]]*[^]#]+[[:space:]]*\]\]/)) {
-          br = substr(raw, 1, RLENGTH)
-          tail = substr(raw, RLENGTH + 1)
-          name = br; sub(/^\[\[[[:space:]]*/, "", name); sub(/[[:space:]]*\]\]$/, "", name)
-          if (name !~ /^(dev(\.|$)|repo(\.|$))/) name = "dev." name
-          return pre "[[" name "]]" tail
-        }
-        if (match(raw, /^\[[[:space:]]*[^]#]+[[:space:]]*\]/)) {
-          br = substr(raw, 1, RLENGTH)
-          tail = substr(raw, RLENGTH + 1)
-          name = br; sub(/^\[[[:space:]]*/, "", name); sub(/[[:space:]]*\]$/, "", name)
-          if (name !~ /^(dev(\.|$)|repo(\.|$))/) name = "dev." name
-          return pre "[" name "]" tail
-        }
-        return line
-      }
+  local src="$1" existing="$2" dest="$3"
+  if [ ! -f "$existing" ]; then
+    awk "$_ADOPT_AWK_MAP_HDR"'
       {
         line = $0; sub(/\r$/, "", line)
         if (line ~ /^[[:space:]]*\[/) { print map_hdr(line); next }
         print line
       }
-    ' "$src" > "$dest" || { rm -f "$mig"; return 1; }
+    ' "$src" > "$dest"
+    return
   fi
-  rm -f "$mig"
+  if ! _adopt_ere_ok "$(_kit_toml_get "$existing" dev.lanes extra_hard_paths)" \
+    || ! _adopt_ere_ok "$(_kit_toml_get "$src" lanes extra_hard_paths)"; then
+    echo "adopt: extra_hard_paths in $src or $existing is not a valid ERE; fix it, then re-run" >&2
+    return 1
+  fi
+  awk "$_ADOPT_AWK_MAP_HDR"'
+    function norm_hdr(s,   h) { h = s; sub(/[[:space:]]*#.*$/, "", h); gsub(/[[:space:]\r]/, "", h); return h }
+    # scan <line>: updates depth (open brackets of a value) and tq (inside a multi-line string).
+    function scan(s,   i, c, q) {
+      q = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (tq != "") { if (substr(s, i, 3) == tq) { tq = ""; i += 2 }; continue }
+        if (q != "") { if (c == "\\" && q == "\"") i++; else if (c == q) q = ""; continue }
+        if (substr(s, i, 3) == "\"\"\"" || substr(s, i, 3) == "\047\047\047") { tq = substr(s, i, 3); i += 2; continue }
+        if (c == "\"" || c == "\047") q = c
+        else if (c == "#") return
+        else if (c == "[" || c == "{") depth++
+        else if (c == "]" || c == "}") depth--
+      }
+    }
+    function open_value() { return depth > 0 || tq != "" }
+    function key_of(s,   k) {
+      if (s !~ /^[[:space:]]*[^#=[:space:]][^=]*=/) return ""
+      k = s; sub(/=.*$/, "", k); gsub(/[[:space:]]/, "", k); return k
+    }
+    # strings <text>: adds each quoted element of an array value to U, once.
+    function strings(text,   n, ln, i, s) {
+      n = split(text, ln, "\n")
+      for (i = 1; i <= n; i++) {
+        s = ln[i]
+        if (i == 1) sub(/^[^=]*=/, "", s)
+        while (match(s, /^[[:space:],\[\]]*("[^"]*"|\047[^\047]*\047)/)) {
+          el = substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1)
+          sub(/^[[:space:],\[\]]*/, "", el); el = substr(el, 2, length(el) - 2)
+          if (!(el in U)) { U[el] = 1; UL = UL (UL == "" ? "" : ", ") "\"" el "\"" }
+        }
+      }
+    }
+    function scalar(text,   s) {
+      s = text; sub(/^[^=]*=[[:space:]]*/, "", s); sub(/[[:space:]]*#.*$/, "", s); gsub(/^["\047]|["\047]$/, "", s); return s
+    }
+    function commented(text,   s) { s = text; gsub(/\n/, "\n# ", s); return "# " s }
+    # emit <entry>: one complete legacy `key = value` of section cur, <entry> holding every line of it.
+    function emit(entry,   k, id, a, b, i, n, old) {
+      if (mode == "new") { app = app pend entry "\n"; pend = ""; return }
+      if (mode == "inert") { app = app commented(pend entry) "\n"; pend = ""; return }
+      k = key_of(entry); id = cur SUBSEP k
+      if (!(id in kstart)) {
+        if (cur ~ /^\[dev\.lane\./ && k == "light" && ((cur SUBSEP "phases") in kstart))
+          ins[cur] = ins[cur] "# not in effect before the migration, so left off:\n" commented(entry) "\n"
+        else ins[cur] = ins[cur] pend entry "\n"
+      } else if ((cur == "[dev.lanes]" && k == "extra_hard_paths") || (cur == "[dev.gate]" && k == "hard_path_canaries")) {
+        old = ""
+        for (i = kstart[id]; i <= kend[id]; i++) old = old (old == "" ? "" : "\n") E[i]
+        if (k == "extra_hard_paths") {
+          a = scalar(old); b = scalar(entry)
+          if (b != "" && a != b) { repl[kstart[id]] = k " = \"" a (a == "" ? "" : "|") b "\""; for (i = kstart[id] + 1; i <= kend[id]; i++) gone[i] = 1 }
+        } else {
+          split("", U); UL = ""; strings(old); strings(entry)
+          repl[kstart[id]] = k " = [" UL "]"; for (i = kstart[id] + 1; i <= kend[id]; i++) gone[i] = 1
+        }
+      }
+      pend = ""
+    }
+    fid == 1 {
+      E[++ne] = $0
+      line = $0; sub(/\r$/, "", line)
+      if (!open_value() && line ~ /^[[:space:]]*\[/) { esec = norm_hdr(line); have[esec] = 1; last[esec] = ne; next }
+      if (!open_value()) {
+        if (line ~ /^[[:space:]]*(#|$)/) next
+        ekey = key_of(line); if (ekey != "") kstart[esec, ekey] = ne
+      }
+      scan(line)
+      if (ekey != "") kend[esec, ekey] = ne
+      if (esec != "") last[esec] = ne
+      next
+    }
+    FNR == 1 { depth = 0; tq = ""; mode = "preamble" }
+    {
+      line = $0; sub(/\r$/, "", line)
+      if (open_value()) { buf = buf "\n" line; scan(line); if (!open_value()) emit(buf); next }
+      if (line ~ /^[[:space:]]*\[/) {
+        mapped = map_hdr(line); cur = norm_hdr(mapped)
+        # pend holds the comments right above this header: they travel with it.
+        if (!(cur in have)) { mode = "new"; app = app (app == "" ? "" : "\n") pend mapped "\n" }
+        else if (substr(cur, 1, 2) == "[[") {
+          mode = "inert"
+          app = app (app == "" ? "" : "\n") pend "# Not migrated as live config: kit.toml already declares " cur ", which replaced these.\n# " mapped "\n"
+          print "adopt: note: " cur " entries from .kit.toml were not in effect (kit.toml declares its own); kept as comments" > "/dev/stderr"
+        } else mode = "merge"
+        pend = ""
+        next
+      }
+      if (line ~ /^[[:space:]]*(#|$)/) {
+        # Drop the auto-generated .kit.toml header boilerplate.
+        if (mode == "preamble") {
+          if (line ~ /^# \.kit\.toml --/ || line ~ /^# Only the keys you set here/ \
+              || line ~ /^# default at / || line ~ /^# Re-run `bash .*adopt\.sh/ \
+              || line ~ /^# editing \[modules\]/ || line ~ /^# adopt reads \[modules\]/ \
+              || line ~ /^# true, commit, and that quality gate/ || line ~ /^[[:space:]]*$/) next
+          app = app line "\n"
+        } else if (line ~ /^[[:space:]]*#/) pend = pend line "\n"
+        else if (mode == "merge") pend = ""
+        next
+      }
+      if (key_of(line) == "") next
+      buf = line; scan(line); if (!open_value()) emit(buf)
+    }
+    END {
+      for (s in ins) at[last[s]] = at[last[s]] ins[s]
+      for (i = 1; i <= ne; i++) {
+        if (i in repl) print repl[i]; else if (!(i in gone)) print E[i]
+        if (i in at) printf "%s", at[i]
+      }
+      if (mode != "merge") app = app pend
+      if (app != "") { if (ne) print ""; printf "%s", app }
+    }
+  ' fid=1 "$existing" fid=2 "$src" > "$dest"
 }
 
 if [ -n "$kit_root_toml" ] && [ "$RESOLVER_OK" -eq 1 ]; then

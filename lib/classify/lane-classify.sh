@@ -116,7 +116,8 @@ _HP_auth='(^|/)(auth(entication|orization|orisation|n|z|[_-][a-z_-]*)?|oauth|rba
 _HP_secret='(^|/)\.env(\.(local|dev|development|prod|production|staging|test))?$|(^|/)secrets?/|\.(pem|key|p12|pfx)$|(^|/)[^/]*credentials?[^/]*$'
 _HP_ci='(^|/)\.github/'
 _HP_infra='(^|/)Dockerfile[^/]*$|(^|/)[^/]*(iam|role|polic)[^/]*\.tf$|(^|/)(iam|policies)/[^/]*\.tf$'
-_HP_kitconfig='(^|/)\.?kit\.toml$'
+# repokit.toml at the root feeds the door_paths floor, so one push cannot drop a door and edit behind it.
+_HP_kitconfig='(^|/)\.?kit\.toml$|^repokit[.]toml$'
 # Test paths never count as kind `auth` (every other kind still matches them). Fixed, case-sensitive,
 # not configurable: a config hook here would be a second, unreviewed exemption path.
 # The data-loss sqli carve-out keeps its own _HL_sqli_testpath below; neither list feeds the other.
@@ -565,7 +566,8 @@ _floor_git() {
 #   floor-exempt auth test-path - built-in test-path default - <path>
 # A kind with no records runs no entry grep, and no pattern is ever empty.
 _floor_blank() {
-  local tmp="$1" k="$2" short="$3" n ere re list="$tmp/paths"
+  local tmp="$1" k="$2" short="$3" n ere re
+  local list="$tmp/paths"
   re="$(_hp_re "$k")"
   : > "$tmp/m_$k"
   while IFS=$'\t' read -r n _ ere _; do
@@ -905,7 +907,8 @@ AWK
 # Returns 1 on any read error, more than 50 files, a file over 200000 bytes, a byte count that is not all
 # digits, or a file the base program cannot classify; the caller then keeps the floor.
 _floor_wf_read() {
-  local root="$1" rev="$2" out="$3" tmp="$4" f n=0 img="$tmp/wf.rd" list="$tmp/wf.ls" bytes cr=$'\r'
+  local root="$1" rev="$2" out="$3" tmp="$4" f n=0 bytes cr=$'\r'
+  local img="$tmp/wf.rd" list="$tmp/wf.ls"
   _floor_git "$root" ls-tree -r -z --name-only "$rev" -- .github/workflows > "$list" 2>/dev/null || return 1
   while IFS= read -r -d '' f; do
     n=$((n + 1)); [ "$n" -le 50 ] || return 1
@@ -928,7 +931,8 @@ _floor_wf_read() {
 # than the expected one returns 1 and the floor stands. No `git show` output is piped into a test here: each
 # image is read once into a file and its exit status is tested.
 _floor_workflow_additive() {
-  local root="$1" base="$2" head="$3" tmp="$4" n="$5" kind="$6" path st hm k extra rc rev def bytes img="$tmp/wf.img"
+  local root="$1" base="$2" head="$3" tmp="$4" n="$5" kind="$6" path st hm k extra rc rev def bytes
+  local img="$tmp/wf.img"
   [ "$kind" = ci ] || return 1
   path="$(sed -n "${n}p" "$tmp/paths")"; st="$(sed -n "${n}p" "$tmp/status")"; hm="$(sed -n "${n}p" "$tmp/hmode")"
   [ -n "$path" ] || return 1
@@ -1008,7 +1012,8 @@ _floor_sqli_note() { printf 'floor-note\tdata-loss\tsqli-fallback\t%s\n' "$1" >&
 # the file's head image reads cleanly with no multi-line string opener, pass B exits 0 and the line
 # count holds. Any doubt keeps the raw lines and prints one floor-note. Bounded to 20 files and 5 s.
 _floor_sqli() {
-  local root="$1" head="$2" tmp="$3" p n=0 t0=$SECONDS img="$tmp/sqli-img" unread=0 d=dr lit
+  local root="$1" head="$2" tmp="$3" p n=0 t0=$SECONDS unread=0 d=dr lit
+  local img="$tmp/sqli-img"
   local env=(LC_ALL=C KIT_SQLI_PAY="$_HL_sqli_payload" KIT_SQLI_TP="$_HL_sqli_testpath"
     KIT_SQLI_EXT="$_HL_sqli_ext" KIT_SQLI_JOIN="$_HL_sqli_join")
   # Self-test: the literal after `in` must be rewritten, the same literal after `=` must stay. The
@@ -1154,7 +1159,7 @@ main() {
     deescalate) deescalate "$@";;
     lanes)    printf '%s\n' $LANE_NAMES;;
     flags)    printf '%s\n' "${_hard_name[@]}" "${_soft_name[@]}";;
-    *) echo "usage: lane-classify.sh {classify [--files \"<paths>\"] \"<desc>\"|explain [--files ...] \"<desc>\"|check [--files ...] <chosen-lane> \"<desc>\"|risk [--files "<paths>"] [--rid <rid>] "<desc>"|escalate <current-lane> <spec-file>|floor <root> [<base>]|deescalate <chosen-lane> [--rid <rid>] [--root <path>] [--base <ref>] [--floor <N>]|lanes|flags}" >&2; return 64;;
+    *) echo "usage: lane-classify.sh {classify [--files \"<paths>\"] \"<desc>\"|explain [--files ...] \"<desc>\"|check [--files ...] <chosen-lane> \"<desc>\"|risk [--files \"<paths>\"] [--rid <rid>] \"<desc>\"|escalate <current-lane> <spec-file>|floor <root> [<base>]|deescalate <chosen-lane> [--rid <rid>] [--root <path>] [--base <ref>] [--floor <N>]|lanes|flags}" >&2; return 64;;
   esac
 }
 

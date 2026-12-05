@@ -125,7 +125,7 @@ case_suggest_records() {
   err="$(lcx classify --rid sr-1 "add a users table migration" 2>&1 >/dev/null)"
   led="$(cat "$LOGD/runs/sr-1.log" 2>/dev/null)"
   lcx classify "add a users table migration" >/dev/null 2>&1
-  extra="$(ls "$LOGD/runs" 2>/dev/null | grep -vc '^sr-1\.log$' || true)"
+  extra="$(find "$LOGD/runs" -mindepth 1 -maxdepth 1 ! -name '.*' ! -name sr-1.log 2>/dev/null | wc -l | tr -d ' ')"
   if [ "$out" = normal ] && printf '%s' "$err" | grep -qF 'LANE-SUGGEST: full (data-model)' \
      && printf '%s' "$led" | grep -qF '| ACTION | lane-suggest full flags=data-model' && [ "$extra" = 0 ]; then pass suggest-records
   else fail suggest-records "out=$out err=$err ledger=$led extra-ledgers=$extra"; fi
@@ -233,7 +233,6 @@ case_floor_invalid_extra_ere() {
 # ---------------------------------------------------------------------------
 # Lane data overrides (project layer), the base-pinned gate switch, and the ship-gate wiring.
 # ---------------------------------------------------------------------------
-NORMAL_PHASES='["think", "spec", "validate", "design-record", "test-plan", "build", "review", "docs", "ship"]'
 # commit_kit_toml <content>: write .kit.toml (always keeps the lane_gates switch on) and commit it.
 commit_kit_toml() { printf '[gate]\nlane_gates = true\n%s\n' "$1" > "$ROOT/.kit.toml"; _commit "chore: kit config"; }
 plan_phases() { KIT_PROJECT_ROOT="$ROOT" gl plan "$1" 2>/dev/null | awk '{print $2}' | tr '\n' ' '; }
@@ -1097,7 +1096,7 @@ exempt_repo() {
   printf '[gate]\nlane_gates = true\n%s\n' "$(ent "$1" "$2" "${3:-\"r\"}")" > "$ROOT/.kit.toml"; _commit "chore: exempt"
   _git checkout -q -B feat/x >/dev/null 2>&1
 }
-floor_err() { lcx floor "$ROOT" main 2>&1 >/dev/null; }
+floor_err() { { lcx floor "$ROOT" main >/dev/null; } 2>&1; }
 # floor_both: one floor run; prints stdout, leaves stderr in $FLOOR_ERRF.
 FLOOR_ERRF="$(_mk)/floor-err"   # made here, in the main shell: floor_both runs inside $(...)
 floor_both() { lcx floor "$ROOT" main 2>"$FLOOR_ERRF"; }
@@ -1413,7 +1412,7 @@ SQ_SAMPLE='for bad in "x'"'"'; DROP TABLE alerts;--" "Kit_Regression" ""; do'
 SQ_LINE='for b in "x'"'"'; DROP TABLE t;--"; do'
 sqx() { env KIT_FLOOR_SQLI_CARVEOUT=1 KIT_CONFIG_OPERATOR=/nonexistent DWARVES_KIT_LOG_DIR="${LOGD:-/nonexistent}" bash "$LC" "$@"; }
 sq_out() { sqx floor "$ROOT" main 2>/dev/null; }
-sq_err() { sqx floor "$ROOT" main 2>&1 >/dev/null; }
+sq_err() { { sqx floor "$ROOT" main >/dev/null; } 2>&1; }
 # sq_rows <case>: `path|content|want` rows on stdin, each in a fresh repo, floor run with the flag.
 sq_rows() {
   local name="$1" bad="" path content want out

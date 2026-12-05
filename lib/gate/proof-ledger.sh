@@ -102,7 +102,7 @@ _subjects() { git -C "$1" log "$2"..HEAD --format='%s' 2>/dev/null || true; }
 _nondoc_paths() {
   awk '{ lc = tolower($0) }
     lc ~ /(^|\/)[^\/]*credentials?[^\/]*$|(^|\/)secrets?\/|\.(pem|key|p12|pfx)$|(^|\/)\.env/ { print; next }
-    $0 ~ /\.(md|txt|markdown)$/ || $0 ~ /(^|\/)\.?kit\.toml$/ { next }
+    $0 ~ /\.(md|txt|markdown)$/ || $0 ~ /(^|\/)\.kit\.toml$/ { next }
     ($0 ~ /(^|\/)docs\// && $0 ~ /\.(rst|adoc|png|jpe?g|gif|webp|pdf|csv)$/) || ($0 ~ /^docs\// && $0 ~ /\.(html?|svg)$/) { next }
     { print }'
 }
@@ -195,14 +195,14 @@ delivery_ratio() {
   [ -n "$root" ] && [ -n "$base" ] || { echo "usage: delivery-ratio <root> <base>" >&2; return 64; }
   git -C "$root" rev-parse --verify -q "$base" >/dev/null 2>&1 \
     || { echo "real=0 proof=0 | SKIP: base '$base' is not a commit"; return 0; }
-  local real=0 proof=0 add del path
-  while IFS=$'\t' read -r add del path; do
+  local real=0 proof=0 add path
+  while IFS=$'\t' read -r add _ path; do
     [ -n "$path" ] || continue
     [ "$add" = "-" ] && continue                            # binary file: no line count
     case "$path" in
       */proof-of-done.md|docs/proof/*|*/docs/proof/*|docs/verification/*|*/docs/verification/*|docs/specs/*|*/docs/specs/*|docs/implementation-notes/*|*/docs/implementation-notes/*|docs/runs/*|*/docs/runs/*|docs/decisions/*|*/docs/decisions/*|tests/*|*/tests/*)
         proof=$((proof+add)) ;;
-      *.lock|*/uv.lock|*/package-lock.json|*/pnpm-lock.yaml|*/Cargo.lock|*/go.sum)
+      *.lock|*/package-lock.json|*/pnpm-lock.yaml|*/go.sum)
         : ;;                                                # generated lockfiles: ignore
       *)
         real=$((real+add)) ;;
@@ -503,10 +503,10 @@ _visual_proof() {
   # existing path; git ls-files decides tracked (a gitignored or untracked file, the
   # .kit/proof-assets/ cache, never counts), and membership in the branch's changed
   # files stops an old tracked public/logo.png from excusing a new UI diff forever.
-  local pf ilink ipath
+  local pf ipath
   while IFS= read -r pf; do
     [ -n "$pf" ] || continue
-    while IFS=$'\t' read -r ilink ipath; do
+    while IFS=$'\t' read -r _ ipath; do
       [ -n "$ipath" ] || continue
       git -C "$root" ls-files --error-unmatch "$ipath" >/dev/null 2>&1 \
         && grep -qxF "$ipath" < <(printf '%s\n' "$changed") && return 0

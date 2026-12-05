@@ -383,17 +383,20 @@ lane_extra_hard_paths() {
   done | sort -u
 }
 
-# lane_hard_path_exempt <root> <rev>: the hard-path exemption records from the .kit.toml committed at
-# <rev>, else nothing. Only that copy counts: no working tree, no operator overlay, no kit root.
+# lane_hard_path_exempt <root> <rev>: the hard-path exemption records from the project config committed
+# at <rev>, else nothing. Only those copies count: no working tree, no operator overlay, no kit root.
 # Callers pass the merge base, so a PR cannot exempt its own push. The config is the array of
-# tables [[gate.hard_path_exempt]] (keys paths, kinds, reason; kinds auth or migration only).
+# tables [[dev.gate.hard_path_exempt]] in kit.toml, or [[gate.hard_path_exempt]] in .kit.toml (keys
+# paths, kinds, reason; kinds auth or migration only). Entries come from ONE file: kit.toml when it
+# declares such a table, else .kit.toml. Canaries come from BOTH. In kit.toml only [dev.*] sections
+# are read, and a full-line comment never declares anything.
 # Everything is validated before anything prints: any invalid entry refuses the WHOLE config (stdout
 # empty, one stderr line per problem). Exit 0 always. Records, one per (entry, kind), TAB-separated:
 #   <entry number> <kind> <ere> <globs joined by ", "> <reason>
 # Not a TOML parser: it accepts exactly one-line arrays and double-quoted strings, and refuses the rest.
 # A glob uses A-Z a-z 0-9 . _ - / @ + ~ * ?; `*` and `?` stay in one segment, `**` is a whole segment
 # and crosses directories, and the match is anchored. An entry whose glob matches a canary is invalid:
-# the built-in list below plus [gate] hard_path_canaries (literal paths) from the same <rev>.
+# the built-in list below plus [dev.gate] / [gate] hard_path_canaries (literal paths) from the same <rev>.
 _LD_EXEMPT_CANARIES='src/auth/login.ts
 lib/session.ts
 app/auth.py
@@ -402,21 +405,27 @@ config/secrets/prod.txt
 db/migrations/0001_init.sql
 .github/workflows/ci.yml
 Dockerfile'
+# _ld_mentions_exempt <file>: 0 when a non-comment line mentions an exemption or canary key.
+_ld_mentions_exempt() {
+  [ -n "$(awk '!/^[[:space:]]*#/ && /hard_path_(exempt|canaries)/ { print; exit }' "$1" 2>/dev/null)" ]
+}
 lane_hard_path_exempt() {
-  local root="$1" rev="$2" tmp can sha pfx=""
+  local root="$1" rev="$2" kit leg can sha kit_ent=0 leg_ent=1
   [ -n "$root" ] && [ -n "$rev" ] || return 0
-  tmp="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 0
-  if kit_config_show_kit_at "$root" "$rev" > "$tmp" 2>/dev/null && grep -q 'hard_path_exempt\|hard_path_canaries' "$tmp"; then
-    pfx="dev."
-  elif kit_config_show_legacy_at "$root" "$rev" > "$tmp" 2>/dev/null && grep -q 'hard_path_exempt\|hard_path_canaries' "$tmp"; then
-    pfx=""
-  else
-    command rm -f "$tmp"; return 0
+  kit="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || return 0
+  leg="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$kit"; return 0; }
+  kit_config_show_kit_at "$root" "$rev" >| "$kit" 2>/dev/null || : >| "$kit"
+  kit_config_show_legacy_at "$root" "$rev" >| "$leg" 2>/dev/null || : >| "$leg"
+  if ! _ld_mentions_exempt "$kit" && ! _ld_mentions_exempt "$leg"; then
+    command rm -f "$kit" "$leg"; return 0
   fi
-  can="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$tmp"; return 0; }
+  if grep -Eq '^[[:space:]]*\[+[[:space:]]*dev[[:space:]]*\.[[:space:]]*gate[[:space:]]*\.[[:space:]]*hard_path_exempt' "$kit"; then
+    kit_ent=1; leg_ent=0
+  fi
+  can="$(mktemp "${TMPDIR:-/tmp}/kit.XXXXXX")" || { command rm -f "$kit" "$leg"; return 0; }
   printf '%s\n' "$_LD_EXEMPT_CANARIES" > "$can"
   sha="$(git -C "$root" rev-parse --short "$rev" 2>/dev/null || printf '%s' "$rev")"
-  awk -v sha="$sha" -v pfx="$pfx" -v BOM="$(printf '\357\273\277')" '
+  awk -v sha="$sha" -v BOM="$(printf '\357\273\277')" '
     function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
     function sw(v, i) { while (substr(v, i, 1) ~ /[ \t]/) i++; return i }
     function cfgerr(m) { cerr[++ncerr] = m }
@@ -489,21 +498,25 @@ lane_hard_path_exempt() {
       return out
     }
     NR == FNR { can[++nc] = $0; next }
+    # pfx, ent and fid are set per file on the command line. Section state never crosses a file.
+    FNR == 1 { sec = (pfx == "") ? "other" : "outside" }
     { line = $0; sub(/\r$/, "", line); if (FNR == 1 && index(line, BOM) == 1) line = substr(line, 1 + length(BOM)); t = trim(line) }
     t == "" || t ~ /^#/ { next }
-    index(t, "\"\"\"") || index(t, "\047\047\047") { tq = 1 }
+    index(t, "\"\"\"") || index(t, "\047\047\047") { tq[fid] = 1 }
     t ~ /^\[/ {
       h = t; sub(/[[:space:]]*#.*$/, "", h); hn = h; gsub(/[[:space:]]/, "", hn)
-      sec = "other"
+      sec = (pfx != "" && hn !~ /^\[+dev[.\]]/) ? "outside" : "other"
+      if (!ent && index(hn, pfx "gate.hard_path_exempt]")) next
       if (hn == "[[" pfx "gate.hard_path_exempt]]") {
-        hdr = 1
+        hdr[fid] = 1
         if (h != "[[" pfx "gate.hard_path_exempt]]") cfgerr("line " FNR ": the header must be exactly [[" pfx "gate.hard_path_exempt]]")
         else { cur = ++ne; sec = "ent" }
       } else if (hn == "[" pfx "gate.hard_path_exempt]") {
-        hdr = 1; cfgerr("line " FNR ": use the array-of-tables header [[" pfx "gate.hard_path_exempt]], not [" pfx "gate.hard_path_exempt]")
+        hdr[fid] = 1; cfgerr("line " FNR ": use the array-of-tables header [[" pfx "gate.hard_path_exempt]], not [" pfx "gate.hard_path_exempt]")
       } else if (hn == "[" pfx "gate]") sec = "gate"
       next
     }
+    sec == "outside" { next }   # kit.toml: only [dev.*] is project config
     sec == "ent" {
       if (t !~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=/) { eerr(cur, "line " FNR ": expected a key = value line"); next }
       key = t; sub(/[[:space:]]*=.*$/, "", key); val = t; sub(/^[^=]*=[[:space:]]*/, "", val)
@@ -528,7 +541,7 @@ lane_hard_path_exempt() {
     }
     index(t, "hard_path_canaries") { cfgerr("line " FNR ": hard_path_canaries is read only as a key under [gate]") }
     END {
-      if (tq && hdr) cfgerr("the file holds a multi-line string; a table inside one cannot be told from an entry")
+      if ((tq[1] && hdr[1]) || (tq[2] && hdr[2])) cfgerr("the file holds a multi-line string; a table inside one cannot be told from an entry")
       if (ne > 32) cfgerr(ne " entries; the limit is 32")
       for (e = 1; e <= ne; e++) {
         m = err[e]
@@ -558,7 +571,7 @@ lane_hard_path_exempt() {
         for (x = 1; x <= NK[e]; x++) { k = K[e, x]; if (done[k]++) continue; print e "\t" k "\t" ere "\t" globs "\t" R[e] }
       }
     }
-  ' "$can" "$tmp"
-  command rm -f "$tmp" "$can"
+  ' "$can" fid=1 pfx=dev. ent="$kit_ent" "$kit" fid=2 pfx= ent="$leg_ent" "$leg"
+  command rm -f "$kit" "$leg" "$can"
   return 0
 }

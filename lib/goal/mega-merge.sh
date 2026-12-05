@@ -211,6 +211,7 @@ _ship_rules_gate_head() {
 # order of spec_for_slug. Prints nothing when there is none.
 _spec_in_tree() {
   local root="$1" sha="$2" rid="$3" p rootpick="" colo="" n
+  # shellcheck source=lib/spec/spec-find.sh
   [ -r "$SPEC_FIND" ] && source "$SPEC_FIND" 2>/dev/null || return 0
   while IFS= read -r -d '' p; do
     case "$p" in *$'\n'*) continue ;; esac

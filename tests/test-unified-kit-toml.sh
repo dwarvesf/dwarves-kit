@@ -101,6 +101,127 @@ else
   no "adopt --refresh end-to-end failed"
 fi
 
+# 5. Migration merges per key into an existing [dev.X] section: kit.toml wins, no legacy key is lost.
+dget() { bash -c 'source "$1"; _kit_toml_get "$2" "$3" "$4"' _ "$KIT_DIR/lib/config/kit-config.sh" "$@"; }
+for order in repo-first gate-first; do
+  R5="$(newrepo)"
+  if [ "$order" = repo-first ]; then
+    printf '[repo]\nprofile = "public-app"\n\n[dev.gate]\ncommit_format = true\n' > "$R5/kit.toml"
+  else
+    printf '[dev.gate]\ncommit_format = true\n# lane_gates = false\n\n# repokit settings\n[repo]\nprofile = "public-app"\n' > "$R5/kit.toml"
+  fi
+  printf '[gate]\nlane_gates = true\nproof_of_done = true\ncommit_format = false\n' > "$R5/.kit.toml"
+  git -C "$R5" add -A && git -C "$R5" commit -qm "chore: split config"
+  bash "$KIT_DIR/lib/adopt.sh" --refresh "$R5" >/dev/null 2>&1
+  got="lane=$(dget "$R5/kit.toml" dev.gate lane_gates) proof=$(dget "$R5/kit.toml" dev.gate proof_of_done) commit=$(dget "$R5/kit.toml" dev.gate commit_format)"
+  hdrs="$(grep -c '^\[dev\.gate\]' "$R5/kit.toml")"
+  repo_block="$(awk '/^\[/{r=($0=="[repo]"); next} r && /^[a-z]/' "$R5/kit.toml")"
+  if [ ! -e "$R5/.kit.toml" ] && [ "$got" = "lane=true proof=true commit=true" ] && [ "$hdrs" = 1 ] \
+    && [ "$repo_block" = 'profile = "public-app"' ]; then
+    ok "migration ($order): per-key merge keeps lane_gates, proof_of_done, commit_format; [repo] untouched"
+  else
+    no "migration ($order): $got headers=$hdrs repo=[$repo_block]"
+  fi
+done
+
+# Keys the readers union across both files stay unioned; a legacy lane `light` that was not in
+# effect is not switched on; legacy exemption tables that were not in effect stay inert.
+R6="$(newrepo)"
+cat > "$R6/kit.toml" <<'TOML'
+[dev.gate]
+hard_path_canaries = ["src/a/login.ts"]
+
+[dev.lanes]
+extra_hard_paths = "^pay/"
+
+[dev.lane.normal]
+phases = ["spec", "build", "ship"]
+
+[[dev.gate.hard_path_exempt]]
+paths = ["tools/demo/*"]
+kinds = ["auth"]
+reason = "demo"
+TOML
+cat > "$R6/.kit.toml" <<'TOML'
+[gate]
+hard_path_canaries = [
+  "src/b/login.ts",
+]
+
+[lanes]
+extra_hard_paths = "^billing/"
+default = "full"
+
+[lane.normal]
+phases = ["spec"]
+light = ["spec"]
+
+[[gate.hard_path_exempt]]
+paths = ["lib/legacy/**"]
+kinds = ["auth"]
+reason = "legacy"
+TOML
+git -C "$R6" add -A && git -C "$R6" commit -qm "chore: both"
+bash "$KIT_DIR/lib/adopt.sh" --refresh "$R6" >/dev/null 2>&1
+can6="$(bash -c 'source "$1"; _kit_toml_get_array "$2" dev.gate hard_path_canaries' _ "$KIT_DIR/lib/config/kit-config.sh" "$R6/kit.toml" | tr '\n' ' ')"
+if [ "$can6" = "src/a/login.ts src/b/login.ts " ] \
+  && [ "$(dget "$R6/kit.toml" dev.lanes extra_hard_paths)" = '^pay/|^billing/' ] \
+  && [ "$(dget "$R6/kit.toml" dev.lanes default)" = full ] \
+  && [ -z "$(dget "$R6/kit.toml" dev.lane.normal light)" ] \
+  && [ "$(grep -c '^\[\[dev\.gate\.hard_path_exempt\]\]' "$R6/kit.toml")" = 1 ] \
+  && grep -q '^# .*lib/legacy' "$R6/kit.toml"; then
+  ok "migration: canaries and extra_hard_paths union; inert legacy light and exemption stay inert"
+else
+  no "migration union: canaries=[$can6]"; cat "$R6/kit.toml"
+fi
+
+# 6. Exemption and canary loading ignores comments and reads canaries from both files.
+exempt() { bash -c 'source "$1"; lane_hard_path_exempt "$2" HEAD' _ "$KIT_DIR/lib/gate/lane-data.sh" "$1" 2>/dev/null; }
+R7="$(newrepo)"
+# devkit own shape: unprefixed kit-root file that only mentions the keys in comments.
+printf '[gate]\n# hard_path_canaries = ["src/billing/login.ts"]\n# [[gate.hard_path_exempt]]\nlane_gates = false # hard_path_exempt\n' > "$R7/kit.toml"
+printf '[[gate.hard_path_exempt]]\npaths = ["lib/session/**"]\nkinds = ["auth"]\nreason = "tooling"\n' > "$R7/.kit.toml"
+git -C "$R7" add -A && git -C "$R7" commit -qm "chore: comment-only kit.toml"
+case "$(exempt "$R7")" in *"lib/session/**"*) ok "exempt: commented keys in kit.toml do not hide the .kit.toml exemption" ;; *) no "comment-only kit.toml hid the legacy exemption" ;; esac
+own="$(exempt "$KIT_DIR")"
+case "$own" in *"lib/session/**"*) ok "exempt: devkit own repo still exempts lib/session/**" ;; *) no "devkit own exemption: [$own]" ;; esac
+
+R8="$(newrepo)"
+printf '[[dev.gate.hard_path_exempt]]\npaths = ["src/billing/*"]\nkinds = ["auth"]\nreason = "demo"\n' > "$R8/kit.toml"
+printf '[gate]\nhard_path_canaries = ["src/billing/login.ts"]\n' > "$R8/.kit.toml"
+git -C "$R8" add -A && git -C "$R8" commit -qm "chore: mixed"
+mixed="$(exempt "$R8")"
+git -C "$R8" rm -q .kit.toml && git -C "$R8" commit -qm "chore: drop canary"
+nocan="$(exempt "$R8")"
+if [ -z "$mixed" ] && [ -n "$nocan" ]; then ok "exempt: mixed config still enforces the legacy canary"; else no "legacy canary dropped: mixed=[$mixed] nocan=[$nocan]"; fi
+
+# The other direction: legacy exemption, canary declared in kit.toml [dev.gate].
+R9="$(newrepo)"
+printf '[dev.gate]\nhard_path_canaries = ["src/billing/login.ts"]\n' > "$R9/kit.toml"
+printf '[[gate.hard_path_exempt]]\npaths = ["src/billing/*"]\nkinds = ["auth"]\nreason = "demo"\n' > "$R9/.kit.toml"
+git -C "$R9" add -A && git -C "$R9" commit -qm "chore: mixed reverse"
+rev9="$(exempt "$R9")"
+[ -z "$rev9" ] && ok "exempt: a kit.toml canary refuses a legacy exemption glob" || no "kit.toml canary ignored: [$rev9]"
+
+# 7. repokit.toml is a hard path: one commit cannot drop a door and edit the protected file.
+R10="$(newrepo)"
+printf 'door_paths = ["ops/net.sh", "ops/other.sh"]\n' > "$R10/repokit.toml"
+mkdir -p "$R10/ops"; echo a > "$R10/ops/net.sh"
+git -C "$R10" add -A && git -C "$R10" commit -qm "chore: doors"
+git -C "$R10" checkout -q -b feat/drop
+printf 'door_paths = ["ops/other.sh"]\n' > "$R10/repokit.toml"; echo b > "$R10/ops/net.sh"
+git -C "$R10" add -A && git -C "$R10" commit -qm "chore: drop door and edit"
+f10="$(bash "$KIT_DIR/lib/classify/lane-classify.sh" floor "$R10" main 2>/dev/null)"
+[ "$f10" = "full kit-config: repokit.toml" ] && ok "repokit.toml edit trips the full floor when a door is dropped with the edit" || no "repokit.toml floor: [$f10]"
+
+# 8. A kit.toml-only diff still owes proof; a .kit.toml-only diff stays inert.
+R11="$(newrepo)"
+git -C "$R11" checkout -q -b feat/cfg
+printf '[dev.gate]\nlane_gates = false\n' > "$R11/kit.toml"
+git -C "$R11" add -A && git -C "$R11" commit -qm "chore: config"
+p11="$(bash "$KIT_DIR/lib/gate/proof-ledger.sh" classify "$R11" main 2>/dev/null)"
+[ -n "$p11" ] && [ "$p11" != inert ] && ok "proof: a kit.toml-only diff is not inert" || no "kit.toml-only classed [$p11]"
+
 echo "---"
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -15,7 +15,7 @@ idempotently. The step numbers match the `# N.` comments in `lib/adopt.sh`.
 | 2 | `WORKFLOW.md` | Pointer to the installed kit's lane x phase gate matrix | Yes, on `--refresh` (written atomically) |
 | 3 | `CLAUDE.md` (managed block) | `@AGENTS.md` import + the classify/gate one-liners, inside `<!-- kit:adopt --> ... <!-- /kit:adopt -->` markers | Yes, on `--refresh` (block replaced; rest of the file untouched) |
 | 4 | `docs/verification/README.md` | The proof-of-done marker; its presence opts the repo into the ship-gate | Never |
-| 5 | `kit.toml` (`[dev.*]`) | Unified project config starter (`[dev.modules]` + `[dev.gate]`), seeded once or appended alongside `[repo]` (see below) | Legacy `.kit.toml` migrated into `kit.toml` on `--refresh`; existing `[dev.*]` / `[repo]` preserved |
+| 5 | `kit.toml` (`[dev.*]`) | Unified project config starter (`[dev.modules]` + `[dev.gate]`), seeded once or appended alongside `[repo]` (see below) | Legacy `.kit.toml` migrated into `kit.toml` on `--refresh`, key by key: a key `kit.toml` already sets wins, every other legacy key is added to its `[dev.*]` section, and `[repo]` is untouched |
 | 6 | `<repo>/.claude/settings.json` | Hook wiring for the enabled modules, a targeted `jq` merge | Every run, from the current `kit.toml` (or `.kit.toml`) |
 | 6b | `<repo>/.claude/settings.json`, `<repo>/.claude/output-styles/` | The `[output] style` pick, when set | Every run, when a style is set |
 

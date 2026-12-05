@@ -5,6 +5,8 @@
 # plain squash. mega-merge's cases live in tests/test-mega-merge.sh.
 # Shares the harness in tests/lib/wrap-stub.sh (gh stub, fixtures, chk).
 # modules under test: lib/config/merge-command.sh lib/config/kit-config.sh lib/wrap/wrap.sh lib/wrap/wrap-common.sh lib/wrap/wrap-merge.sh lib/wrap/wrap-land.sh lib/goal/stack-merge.sh
+# SC2319 is off for this file: `chk "name" "$([ cond ]; echo $?)"` passes the status of the condition on purpose.
+# shellcheck disable=SC2319
 KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KIT_DIR/tests/lib/wrap-stub.sh"
 
@@ -60,7 +62,7 @@ mc_repo_toml() {
 # mc_repo <name> <key yes|no> <script ok|refuse> -- a bare remote plus a clone on main. With key=yes the
 # .kit.toml sets [merge] command on the default branch; scripts/pr-merge.sh is committed either way.
 mc_repo() {
-  local name="$1" key="$2" mode="$3" work="$TMPD/mw-$1" bare="$TMPD/mbare-$1" clone="$TMPD/mclone-$1"
+  local key="$2" mode="$3" work="$TMPD/mw-$1" bare="$TMPD/mbare-$1" clone="$TMPD/mclone-$1"
   mkdir -p "$work/scripts"; git -C "$work" init -q; gitc "$work"
   git -C "$work" symbolic-ref HEAD refs/heads/main
   echo base > "$work/a.txt"
@@ -492,7 +494,7 @@ eo="$(PATH="$TMPD/gitshim:$PATH" TMPDIR="$TMPD/mc-tmp-a" kit_merge_exec "$R9" "b
 chk "exec, worktree add fails: exits 2" "$([ "$rc" -eq 2 ]; echo $?)"
 chk_has "exec, worktree add fails: says so" "$eo" "cannot check out"
 chk "exec, worktree add fails: the command never ran" "$([ ! -s "$MC_LOG" ]; echo $?)"
-chk "exec, worktree add fails: no temp directory left behind" "$([ -z "$(ls "$TMPD/mc-tmp-a" | grep kit-merge-run)" ]; echo $?)"
+chk "exec, worktree add fails: no temp directory left behind" "$([ -z "$(find "$TMPD/mc-tmp-a" -maxdepth 1 -name "*kit-merge-run*")" ]; echo $?)"
 
 # an interrupt removes the temporary checkout and its worktree entry
 R10="$(mc_repo r10 yes slow)"; mkdir -p "$TMPD/mc-tmp-b"; : > "$MC_LOG"
@@ -503,9 +505,9 @@ set +m
 for _ in $(seq 1 40); do grep -q '^ran pr=72' "$MC_LOG" && break; sleep 0.5; done
 chk "interrupt: the slow command started" "$(grep -q '^ran pr=72' "$MC_LOG"; echo $?)"
 kill -TERM -- "-$BGPID" 2>/dev/null
-for _ in $(seq 1 40); do [ -z "$(ls "$TMPD/mc-tmp-b" 2>/dev/null | grep kit-merge-run)" ] && break; sleep 0.5; done
+for _ in $(seq 1 40); do [ -z "$(find "$TMPD/mc-tmp-b" -maxdepth 1 -name "*kit-merge-run*" 2>/dev/null)" ] && break; sleep 0.5; done
 wait "$BGPID" 2>/dev/null
-chk "interrupt: the temporary checkout is removed" "$([ -z "$(ls "$TMPD/mc-tmp-b" | grep kit-merge-run)" ]; echo $?)"
+chk "interrupt: the temporary checkout is removed" "$([ -z "$(find "$TMPD/mc-tmp-b" -maxdepth 1 -name "*kit-merge-run*")" ]; echo $?)"
 chk "interrupt: the worktree entry is gone from the repo" "$([ -z "$(git -C "$R10" worktree list --porcelain | grep kit-merge-run)" ]; echo $?)"
 
 echo
