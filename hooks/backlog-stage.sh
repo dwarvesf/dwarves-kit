@@ -143,7 +143,7 @@ run_extractor() {
 # stage_from_text <text-file> <date> <backlog> <staging>: the slow half. The extractor call, dedup
 # against the board and the staging buffer, and the append. Returns 1 on a crash shape.
 stage_from_text() {
-  local textfile=$1 date=$2 bl=$3 st=$4 pf of arr res nblocks header out
+  local textfile=$1 date=$2 bl=$3 st=$4 pf of res nblocks header out
   pf="$W/prompt"; of="$W/out"
   { printf '%s' "$PROMPT_HEAD"; cat "$textfile"; } > "$pf"
   run_extractor "$pf" "$of" || return 1
