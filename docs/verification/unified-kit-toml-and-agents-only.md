@@ -44,16 +44,13 @@ Command: `bash tests/test-meta.sh && bash tests/run-all.sh --time`
 Exit: 0
 Output:
 ```
-test-meta.sh: Passed: 945 / 945, Failed: 0
-test-adopt.sh: PASS=98 FAIL=0
-test-config.sh: PASS kit-config selftest (33/33)
-test-anchor-module-gate.sh: Results: 41 passed, 0 failed
-test-config-registry.sh: 60/60 passed
-test-hooks: ok (137s)
-test-lanes-data: ok (212s)
-test-unified-kit-toml: ok (4s)
+test-meta.sh: Passed: 945 / 945
+run-all: --changed against 9fb8b075: 31 changed files -> 118 suites (110 named, the rest always-on)
+test-hooks                                     ok (130s)
+test-lanes-data                                ok (216s)
 run-all: all 118 suites passed, 0 skipped for missing tooling
 ```
+Run on f1edec97, the last commit that changes code or tests. `test-adopt.sh`, `test-config.sh`, `test-hooks.sh` and `test-unified-kit-toml.sh` also exit 0 when run alone.
 Verdict: PASS
 
 ## Negative controls
