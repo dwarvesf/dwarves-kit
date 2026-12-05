@@ -4,6 +4,15 @@ Sweep change (`fix/harvest-precedent-judge`, off `origin/master` at `5bac42eb`):
 
 **Verdict: mostly.** On the saved hold-out the sweep's pick is right for 5 of 8 rows (was 0 of 8), or 6 of 8 when the source copy of the right skill counts. The target was 6 of 8; strictly it is one short. Short-query recall and the wrap `--clauses` replay are byte-identical before and after; on the long tuning set one of 18 gold-free rows now gets a pick.
 
+## Re-run (an independent checker)
+
+These two commands are the proof a fresh checkout can re-run, in about two minutes. Everything else below was run by the author: the recall rows need the private labelled sets and real extractor calls, and `tests/run-all.sh --changed` takes several minutes.
+
+| Role | Command | Expected |
+|---|---|---|
+| proof | `bash tests/test-harvest-sweep.sh` | exit 0, `Passed: 663 / 663` |
+| negative control | in `hooks/harvest_sweep.py`, change the line `picks = obj.get("picks") if isinstance(obj, dict) else None` to `picks = None` (a judge that never answers), then `bash tests/test-harvest-sweep.sh`, then `git checkout -- hooks/harvest_sweep.py` | exit 1 (four J cases fail), then green after restore |
+
 ## Recall before and after
 
 The labelled sets live in the operator's private ops repo (`experiments/precedent-audit/`), with the logged queries; this file quotes aggregates only. `run.sh <kit-root>` re-runs every row below. "before" is `origin/master` (exported tree); "after" is this branch.
