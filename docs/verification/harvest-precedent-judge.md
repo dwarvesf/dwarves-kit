@@ -126,3 +126,9 @@ A design critique on a fresh context (Sonnet) said sound with concerns: the judg
 1. **Duplicate skill copies.** The inventory lists an installed skill and its source-repo copy as two homes; the judge can pick either. Collapsing copies by name in `_code_hits` or in precedent would count the hold-out row it costs.
 2. **Retrieval ceiling.** On the long set the gold reaches the judge for 11 of 13 harvest rows; two rows' homes share no slug words.
 3. Audit gaps 2 to 5 (precedent speed, section order, output weight, wrap queries without `;`) are unchanged.
+
+## Reflect
+
+- **Measure retrieval before the picker.** The first judge run showed the judge right every time it saw the gold; every later gain came from how hits were listed. Logging "gold shown at index k" per row from the start would have pointed there an hour sooner.
+- **A test whose two paths give one answer proves nothing.** The first J5 cases asked for hit 1, which the fallback also picks. The review's lenient-type mutant passed them; asserting the path taken (the last precedent argv) fixed that.
+- **The hold-out is small.** Eight rows cannot separate 5 from 6. A larger once-scored set, labelled before any variant, is the next lever for this question.
