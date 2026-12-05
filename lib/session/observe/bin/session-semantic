@@ -48,7 +48,7 @@ sys.path.insert(0, os.path.join(_repo_root(), "lib", "session"))
 from parse_transcript import iter_entries as _iter_transcript_entries  # noqa: E402
 
 DEFAULT_ROOT = os.path.expanduser("~/.claude/projects")
-DEFAULT_CMD = "claude -p"          # overridable via SESSION_SEMANTIC_CMD (tests inject)
+DEFAULT_CMD = "claude -p --model haiku"  # overridable via SESSION_SEMANTIC_CMD (tests inject)
 MAX_PROMPTS = 200                  # cap the window fed to the model (cost bound)
 MAX_PROMPT_CHARS = 300            # truncate each prompt (cost bound)
 

@@ -128,6 +128,12 @@ if grep -q 'no prompts' <<<"$out"; then ok "empty window handled"; else no "empt
 echo "[30] session-semantic --json: valid JSON with status ok"
 if SESSION_SEMANTIC_CMD="cat $SEMOUT" "$CS" --root "$DIR/tests/fixtures" --days 0 --json | python3 -m json.tool >/dev/null 2>&1; then ok "valid json"; else no "json invalid"; fi
 
+echo "[30b] session-semantic: the default command asks for Haiku (stub claude on PATH)"
+stub="$(mktemp -d)"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" > "%s/args"\ncat "%s"\n' "$stub" "$SEMOUT" > "$stub/claude"; chmod +x "$stub/claude"
+(unset SESSION_SEMANTIC_CMD; PATH="$stub:$PATH" "$CS" --root "$DIR/tests/fixtures" --days 0 >/dev/null 2>&1)
+if grep -q -- '--model haiku' "$stub/args" 2>/dev/null; then ok "default command pins --model haiku"; else no "default command has no model pin: $(cat "$stub/args" 2>/dev/null)"; fi
+
 echo "[31] skills --latency: tiny-frequent total 150ms over 3 fires (max 50)"
 out="$("$CC" skills --latency --file "$LFIX")"
 if grep -Eq 'tiny-frequent[[:space:]]+3[[:space:]]+150[[:space:]]+50[[:space:]]+50[[:space:]]+50' <<<"$out"; then ok "tiny-frequent fires 3 / total 150 / max 50"; else no "skill wall-time tiny-frequent wrong: $out"; fi

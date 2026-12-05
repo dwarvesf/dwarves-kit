@@ -36,11 +36,11 @@ session-observe report --days 7 --json   # machine-readable, for vps-mon ingest
 **`session-semantic`** (sibling script) , LLM-derived signals that a deterministic parser cannot produce, as **proposals only** (writes nothing durable):
 
 ```bash
-session-semantic --days 7                 # topic-drift + self-correction over recent prompts (uses claude -p)
+session-semantic --days 7                 # topic-drift + self-correction over recent prompts (uses claude -p --model haiku)
 SESSION_SEMANTIC_CMD="cat resp.json" session-semantic ...   # inject a fixed model response (tests)
 ```
 
-It feeds a windowed, capped sample of recent user prompts to Claude Haiku (`claude -p`, overridable via `SESSION_SEMANTIC_CMD`), which returns `{topics, self_corrections}`. Degrades to `_unavailable_` if the model is missing , it never fabricates. These are NLP estimates (noisier than the deterministic views); a human acts on them. NOT mini.ollama.
+It feeds a windowed, capped sample of recent user prompts to Claude Haiku (`claude -p --model haiku`, overridable via `SESSION_SEMANTIC_CMD`), which returns `{topics, self_corrections}`. Degrades to `_unavailable_` if the model is missing , it never fabricates. These are NLP estimates (noisier than the deterministic views); a human acts on them. NOT mini.ollama.
 
 Scope to one project (note the **equals form**, slugs start with `-`):
 
