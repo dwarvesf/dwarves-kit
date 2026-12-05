@@ -124,7 +124,7 @@ old path            judge_picks: one extractor call per <= 10 candidates
 ```
 bash tests/test-harvest-sweep.sh
 bash lib/gate/negctl.sh "$PWD" "bash tests/test-harvest-sweep.sh" "<judge_picks returns {}>"
-bash ~/workspace/tieubao/ops-toolkit/experiments/precedent-audit/run.sh "$PWD"
+bash <private-ops-repo>/experiments/precedent-audit/run.sh "$PWD"   # the labelled sets are private
 ```
 
 Proof of done: `docs/verification/harvest-precedent-judge.md`.

@@ -2625,27 +2625,29 @@ P("prompt_no_prose", "memory/notes/p.md" in prompt)
 got, _ = judge({"picks": {"aa-bb-cc-dd": 1}}, [cand("aa-bb-cc-dd")])
 P("argv_last_judged", "|".join(open(os.path.join(base, "prec-rec", "argv")).read().splitlines()))
 
-for name, picks in (("range", {"aa-bb-cc-dd": 3}), ("neg", {"aa-bb-cc-dd": -1}),
-                    ("bool", {"aa-bb-cc-dd": True}), ("str", {"aa-bb-cc-dd": "1"}),
-                    ("float", {"aa-bb-cc-dd": 1.0}), ("other_slug", {"ee-ff": 1})):
-    got, _ = judge({"picks": picks}, [cand("aa-bb-cc-dd")])
-    P("bad_" + name, got["aa-bb-cc-dd"])
-P("argv_last_fallback", "|".join(open(os.path.join(base, "prec-rec", "argv")).read().splitlines()))
-got, _ = judge({"learnings": []}, [cand("aa-bb-cc-dd")])
-P("bad_nopicks", got["aa-bb-cc-dd"])
-got, _ = judge({"picks": {"aa-bb-cc-dd": 1}}, [cand("aa-bb-cc-dd")], mode="fail")
-P("bad_fail", got["aa-bb-cc-dd"])
+# Hit 1 is the slug path's pick too, so each bad case also checks the last precedent
+# argv: a fallback ends on the whole-slug query, a judged pick on the window query.
+SLUG_ARGV = "find|--surface|inventory|--json|aa bb cc dd"
+def last_argv():
+    return "|".join(open(os.path.join(base, "prec-rec", "argv")).read().splitlines())
+for name, picks, mode in (("range", {"aa-bb-cc-dd": 3}, "ok"), ("neg", {"aa-bb-cc-dd": -1}, "ok"),
+                          ("bool", {"aa-bb-cc-dd": True}, "ok"), ("str", {"aa-bb-cc-dd": "1"}, "ok"),
+                          ("float", {"aa-bb-cc-dd": 1.0}, "ok"), ("other_slug", {"ee-ff": 1}, "ok"),
+                          ("nopicks", None, "ok"), ("fail", {"aa-bb-cc-dd": 1}, "fail")):
+    got, _ = judge({"picks": picks} if picks is not None else {"learnings": []},
+                   [cand("aa-bb-cc-dd")], mode=mode)
+    P("bad_" + name, "%s|%s" % (got["aa-bb-cc-dd"], last_argv() == SLUG_ARGV))
 
 write_hits(["memory/notes/p.md  , prose"])
 got, calls = judge({"picks": {"aa-bb-cc-dd": 1}}, [cand("aa-bb-cc-dd")])
 P("noncode_calls", calls)
 P("noncode_prec", got["aa-bb-cc-dd"])
 
-write_hits(["tools/one/bin/one  , first tool"])
+write_hits(["tools/one/bin/one  , first tool", "tools/two/bin/two  , second tool"])
 eleven = [cand("cand-%02d-xx-yy" % i) for i in range(11)]
-got, calls = judge({"picks": {c["pattern"]: 1 for c in eleven}}, eleven)
+got, calls = judge({"picks": {c["pattern"]: 2 for c in eleven}}, eleven)
 P("batch_calls", calls)
-P("batch_all", all(v == "ENHANCE tools/one/bin/one" for v in got.values()))
+P("batch_all", all(v == "ENHANCE tools/two/bin/two" for v in got.values()))
 PY
 )
 t11b() { printf '%s\n' "$T11B_OUT" | sed -n "s/^$1=//p"; }
@@ -2662,15 +2664,14 @@ assert_eq "J4: the prompt block carries the slug and the sanitized evidence" "Tr
 assert_eq "J3: the prompt numbers the code hits in order" "True" "$(t11b prompt_hits)"
 assert_eq "J3: a prose hit never reaches the judge" "False" "$(t11b prompt_no_prose)"
 assert_eq "J2: a judged candidate makes one precedent call, the windows with --clauses and --limit 10" "find|--surface|inventory|--json|--clauses|--limit|10|aa bb cc; bb cc dd" "$(t11b argv_last_judged)"
-assert_eq "J5: a number past the list keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_range)"
-assert_eq "J5: a negative number keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_neg)"
-assert_eq "J5: a bool keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_bool)"
-assert_eq "J5: a string keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_str)"
-assert_eq "J5: a float keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_float)"
-assert_eq "J5: an answer for another slug keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_other_slug)"
-assert_eq "J5: the fallback query is the whole slug, as before" "find|--surface|inventory|--json|aa bb cc dd" "$(t11b argv_last_fallback)"
-assert_eq "J5: a reply with no picks object keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_nopicks)"
-assert_eq "J5: a failed judge call keeps the slug path" "ENHANCE tools/one/bin/one" "$(t11b bad_fail)"
+assert_eq "J5: a number past the list keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_range)"
+assert_eq "J5: a negative number keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_neg)"
+assert_eq "J5: a bool keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_bool)"
+assert_eq "J5: a string keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_str)"
+assert_eq "J5: a float keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_float)"
+assert_eq "J5: an answer for another slug keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_other_slug)"
+assert_eq "J5: a reply with no picks object keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_nopicks)"
+assert_eq "J5: a failed judge call keeps the whole-slug path" "ENHANCE tools/one/bin/one|True" "$(t11b bad_fail)"
 assert_eq "J6: no code hit means no judge call" "0" "$(t11b noncode_calls)"
 assert_eq "J6: an all-prose candidate still homes the prose hit" "ENHANCE memory/notes/p.md" "$(t11b noncode_prec)"
 assert_eq "J7: eleven candidates cost two judge calls" "2" "$(t11b batch_calls)"
