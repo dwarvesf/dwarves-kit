@@ -60,13 +60,20 @@ Output:
   PASS J4: a judged number picks that code hit
   PASS J4: a judged 0 reports NEW (precedent: no hit fits)
   PASS J2: a judged candidate makes one precedent call, the windows with --clauses and --limit 10
-  PASS J5: a bool keeps the slug path
-  PASS J5: a failed judge call keeps the slug path
+  PASS J5: a bool keeps the whole-slug path
+  PASS J5: a failed judge call keeps the whole-slug path
   PASS J6: no code hit means no judge call
   PASS J7: eleven candidates cost two judge calls
   ...
   === Results ===
-  Passed: 662 / 662
+  Passed: 661 / 661
+```
+
+```text
+Command: RUN_ALL_TIMEOUT_SECS=600 bash tests/run-all.sh --changed
+Exit: 0
+Output:
+  run-all: all 23 suites passed, 0 skipped for missing tooling
 ```
 
 ## Negative control
@@ -74,12 +81,27 @@ Output:
 ```text
 Command: bash lib/gate/negctl.sh "$PWD" "bash tests/test-harvest-sweep.sh" "sed -i '' 's/^    picks = obj.get(\"picks\") if isinstance(obj, dict) else None$/    picks = None/' hooks/harvest_sweep.py"
 Exit: 0 (green before mutation)
-    Passed: 662 / 662
+    Passed: 661 / 661
 Exit: 1 (under mutation, RED expected)
-    Passed: 659 / 662
+    Passed: 657 / 661
 Exit: 0 (green after restore)
 Verdict: RED under a judge that never answers, green again after restore
 ```
+
+The review's mutant (a lenient judge that takes `True`, `"1"` and `1.0` as picks) passed the first version of J5, because hit 1 was also the slug path's pick. Each J5 case now also checks that the last precedent call is the whole-slug query:
+
+```text
+Command: bash lib/gate/negctl.sh "$PWD" "bash tests/test-harvest-sweep.sh" "python3 <scratch>/mutant_int.py"   # int(n) in place of the type check
+Exit: 0 (green before mutation)
+    Passed: 661 / 661
+Exit: 1 (under mutation, RED expected)
+    Passed: 658 / 661
+Exit: 0 (green after restore)
+```
+
+## Review
+
+One blockers-only review on a fresh context (Opus): no blockers in `hooks/harvest_sweep.py` (prompt injection can only steer the pick among listed hits; every failure falls back; the judge runs through `_spawn` with `HARVEST_SWEEP_CHILD=1`, the extractor flags and the state-dir cwd; `NEW (precedent: no hit fits)` passes `report-lint.sh`). One blocker in the tests, fixed above. One advisory, not taken: the judge still runs when the run already stopped on an auth or usage limit; that call fails fast and falls back.
 
 ## Test plan coverage
 
@@ -89,11 +111,11 @@ Verdict: RED under a judge that never answers, green again after restore
 | J2 | "a judged candidate makes one precedent call, the windows with --clauses and --limit 10": PASS |
 | J3 | round-robin, cap, numbered prompt, no prose in the prompt: PASS |
 | J4 | number picks the hit; 0 reports NEW (precedent: no hit fits): PASS |
-| J5 | out of range, negative, bool, string, float, another slug, no `picks`, failed call: PASS; the fallback query is the whole slug |
+| J5 | out of range, negative, bool, string, float, another slug, no `picks`, failed call: PASS, each ending on the whole-slug query |
 | J6 | no code hit, no judge call: PASS |
 | J7 | 2 candidates 1 call, 11 candidates 2 calls: PASS |
 | J8 | the recall table above |
-| J9 | the full suite, 662/662 |
+| J9 | the full suite, 661/661 |
 
 ## Remaining gaps
 
