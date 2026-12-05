@@ -101,7 +101,7 @@ Exit: 0 (green after restore)
 
 ## Review
 
-One blockers-only review on a fresh context (Opus): no blockers in `hooks/harvest_sweep.py` (prompt injection can only steer the pick among listed hits; every failure falls back; the judge runs through `_spawn` with `HARVEST_SWEEP_CHILD=1`, the extractor flags and the state-dir cwd; `NEW (precedent: no hit fits)` passes `report-lint.sh`). One blocker in the tests, fixed above. One advisory, not taken: the judge still runs when the run already stopped on an auth or usage limit; that call fails fast and falls back.
+One blockers-only review on a fresh context (Opus): no blockers in `hooks/harvest_sweep.py` (prompt injection can only steer the pick among listed hits; every failure falls back; the judge runs through `_spawn` with `HARVEST_SWEEP_CHILD=1`, the extractor flags and the state-dir cwd; `NEW (precedent: no hit fits)` passes `report-lint.sh`). One blocker in the tests, fixed above. One advisory, not taken: the judge still runs when the run already stopped on an auth or usage limit; it costs at most one more extractor call per 10 candidates (120s cap each) and then falls back.
 
 ## Test plan coverage
 
