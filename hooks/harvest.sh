@@ -11,8 +11,10 @@
 # The LLM call sits behind HARVEST_EXTRACTOR (a command that reads the prompt on stdin and writes a
 # JSON array on stdout; split like Python's shlex, never through a shell), so the dedup, append, and
 # guard logic is testable without a model. Default: `claude -p --model haiku --setting-sources
-# project`. The `--setting-sources project` is load-bearing: it stops the spawned extractor from
-# loading the USER settings.json, where this hook lives, so it cannot re-fire the hook and recurse.
+# project --tools ""`. The `--tools ""` turns every built-in tool off, so a hostile transcript
+# cannot make the extractor act. The `--setting-sources project` is load-bearing: it stops the
+# spawned extractor from loading the USER settings.json, where this hook lives, so it cannot
+# re-fire the hook and recurse.
 #
 # Modes (a flag on argv; the first match in this order wins):
 #   --cleanup [LEDGER]        human-run: archive every `flushed:*` row of a ledger to a sibling archive
@@ -242,7 +244,7 @@ transcript_text() {
 # stdout kept whatever the exit status. Returns 1 on a command string shlex refuses. A failed,
 # timed-out, or empty call stays fail-open but leaves one line in the egress-failures ledger.
 run_extractor() {
-  local cmd="${HARVEST_EXTRACTOR:-claude -p --model haiku --setting-sources project}" rc=0
+  local cmd="${HARVEST_EXTRACTOR:-claude -p --model haiku --setting-sources project --tools ''}" rc=0
   shlex_split "$cmd" || return 1
   : > "$2"
   [ "${#SHLEX_ARGV[@]}" -gt 0 ] || return 1

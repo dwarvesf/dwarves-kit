@@ -52,4 +52,20 @@ for mode in inline detached; do
   fi
 done
 mv -f "$T" "$T.discard" 2>/dev/null
+
+# The default command (no *_EXTRACTOR set) runs claude with every built-in tool off.
+D="$(mktemp -d "${TMPDIR:-/tmp}/kit.XXXXXX")" || exit 1
+mkdir -p "$D/bin" "$D/home" "$D/cwd/_meta"
+printf '#!/bin/sh\ncat >/dev/null\nprintf "%%s\\n" "$@" > "$HOME/argv"\nprintf "[]"\n' > "$D/bin/claude"; chmod +x "$D/bin/claude"
+printf '# Backlog\n' > "$D/cwd/_meta/BACKLOG.md"
+jq -n -c '{type: "user", message: {content: [{type: "text", text: "we should add a retry to the uploader later"}]}}' > "$D/cwd/t.jsonl"
+printf '{"transcript_path":"%s/cwd/t.jsonl","session_id":"s1"}' "$D" > "$D/payload"
+env -i PATH="$D/bin:$PATH" HOME="$D/home" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 REPO_ROOT="$D/cwd" KIT_LEDGER_DIR="$D/led" \
+  BACKLOG_STAGE_STATE_DIR="$D/home/bs" BACKLOG_STAGE_AUTO=1 BACKLOG_STAGE_SYNC=1 BACKLOG_STAGE_MIN_INTERVAL=0 perl -e 'alarm shift; exec @ARGV' 60 bash "$HOOK" < "$D/payload" >/dev/null 2>&1
+if [ "$(grep -A1 -x -e '--tools' "$D/home/argv" 2>/dev/null | tail -1 | wc -c | tr -d ' ')" = 1 ] && grep -qx -e '--tools' "$D/home/argv"; then
+  echo "  PASS default extractor passes --tools ''"
+else
+  fail=1; echo "  FAIL default extractor lacks --tools ''"
+fi
+mv -f "$D" "$D.discard" 2>/dev/null
 [ "$fail" -eq 0 ]
