@@ -1,7 +1,7 @@
 # Spec: the harvest sweep retrieves with short slug windows and a batched judge picks the home
 
 Generated: 2026-12-05
-Status: DRAFT
+Status: SHIPPED on merge (branch `fix/harvest-precedent-judge`)
 Lane: normal (the classifier suggested full on kit-machinery; the diff touches `hooks/`, so the ship-gate floor and the independent second review apply anyway)
 Depth: standard (the code it changes is one annotator function and its helpers; every option was measured on the audit's labelled sets, below)
 Type: spec-feature
@@ -10,7 +10,7 @@ References: `hooks/harvest_sweep.py` (`annotate_candidates`, `_precedent_hits`, 
 
 ## Problem
 
-The harvest sweep annotates each candidate with `precedent find --surface inventory --json "<slug words>"` and takes the first code hit as its ENHANCE home. Slugs are five to nine words that describe a friction event (`wrap-apply-option-discovery-trial-and-error`); the inventory describes what each tool does. Precedent keeps a row only when it matches all terms but one, so a long slug matches nothing and reports `NEW (precedent: nothing matched)`. The audit measured it: long tuning set pick@1 1/16, the 8-row hold-out 0/8.
+The harvest sweep annotates each candidate with `precedent find --surface inventory --json "<slug words>"` and takes the first code hit as its ENHANCE home. Slugs are five to nine words that describe a friction event (for example `docker-compose-up-retried-after-port-clash`); the inventory describes what each tool does. Precedent keeps a row only when it matches all terms but one, so a long slug matches nothing and reports `NEW (precedent: nothing matched)`. The audit measured it: long tuning set pick@1 1/16, the 8-row hold-out 0/8.
 
 A short query finds the home but cannot pick it: the first three slug words put the gold among the top ten code homes for 12 of 16 long rows, yet the first code hit is right for only 9, and 8 of 18 gold-free rows then report a wrong ENHANCE.
 
@@ -28,7 +28,7 @@ All measured on the long tuning set (16 with a home, 18 without; never the hold-
 | first three words, hit name must share a query word | 8/16 | 12/18 | still 6 wrong ENHANCE |
 | stopwords stripped, first four words | 5/16 | 13/18 | low recall |
 | sliding word pairs, `--clauses` | 5/16 | 0/18 | floods |
-| model key phrases (one batched call names the tool; query those words) | 5/16 | 6/18 | the model cannot see the inventory, so it names the immediate tool (`ffmpeg`, `git commit`), not the owning skill |
+| model key phrases (one batched call names the tool; query those words) | 5/16 | 6/18 | the model cannot see the inventory, so it names the immediate tool (an encoder CLI, `git commit`), not the owning skill |
 | model key phrases as `tool; area` clauses | 4/16 | 2/18 | worse on both |
 | key phrases plus the name gate | 4/16 | 14/18 | low recall |
 | local embeddings (prose-rag's model2vec engine over the inventory index) | 3 to 4/16 | 15 to 17/18 at a 0.45 to 0.50 floor | retrieval covers only 8/16 at k=10; a new runtime dependency for less than lexical retrieval |
@@ -50,7 +50,7 @@ Cost: one extra `claude -p` call per sweep run per 10 candidates (mean 8.5 candi
 
 ### Design record
 
-- **Windows, not leading words.** The tool is usually at the start of a slug, not always (`deferred-mini-restic-...`); windows cover the rest in the same single call.
+- **Windows, not leading words.** The tool is usually at the start of a slug, not always (a `deferred-<host>-<tool>-...` slug puts it third); windows cover the rest in the same single call.
 - **Round-robin across sections.** Hits arrive per section; a flat list let a long `skills` section crowd out `ops-toolkit tools`. Interleaving section ranks lifted coverage from 8 to 11 of 13 harvest rows at 20 shown.
 - **Index answer, not a path.** The reply is a number into the shown list, range-checked, so a hallucinated or injected path never reaches the report.
 - **Fallback is the old behavior.** Any judge failure degrades to today's output, never to a stop.
