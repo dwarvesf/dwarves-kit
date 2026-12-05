@@ -23,8 +23,18 @@ ok - negative control: removing door_paths drops floor to normal
 ok - fallback: legacy repokit.toml door_paths raises lane floor to full
 ok - precedence: kit.toml [repo].door_paths wins over repokit.toml and unions with extra_hard_paths
 ok - adopt --refresh migrates .kit.toml into kit.toml preserving [repo], removes 1-line @AGENTS.md shim, --check passes
+ok - migration (repo-first): per-key merge keeps lane_gates, proof_of_done, commit_format; [repo] untouched
+ok - migration (gate-first): per-key merge keeps lane_gates, proof_of_done, commit_format; [repo] untouched
+ok - migration: canaries and extra_hard_paths union; inert legacy light and exemption stay inert
+ok - exempt: commented keys in kit.toml do not hide the .kit.toml exemption
+ok - exempt: devkit own repo still exempts lib/session/**
+ok - exempt: mixed config still enforces the legacy canary
+ok - exempt: a kit.toml canary refuses a legacy exemption glob
+ok - exempt: a dotted dev.gate canary outside a section refuses the exemption
+ok - repokit.toml edit trips the full floor when a door is dropped with the edit
+ok - proof: a kit.toml-only diff is not inert
 ---
-PASS=11 FAIL=0
+PASS=21 FAIL=0
 ```
 Verdict: PASS
 
@@ -69,3 +79,31 @@ Output:
   dotkit=yes claude=yes
 ```
 Verdict: PASS
+
+### Negative control 3 (negctl): review fixes (per-key migration, exemption and canary loading, repokit.toml floor, kit.toml proof class)
+
+The mutation puts the four fixed files back to the pre-review head 7bcbadef. The new cases go RED, then green after restore.
+
+```text
+Command: bash tests/test-unified-kit-toml.sh 2>/dev/null
+Exit: 1
+Output:
+phases = ["spec", "build", "ship"]
+
+[[dev.gate.hard_path_exempt]]
+paths = ["tools/demo/*"]
+kinds = ["auth"]
+reason = "demo"
+NOT ok - comment-only kit.toml hid the legacy exemption
+NOT ok - devkit own exemption: []
+NOT ok - legacy canary dropped: mixed=[1	auth	^(src/billing/[^/]*)$	src/billing/*	demo] nocan=[1	auth	^(src/billing/[^/]*)$	src/billing/*	demo]
+ok - exempt: a kit.toml canary refuses a legacy exemption glob
+ok - exempt: a dotted dev.gate canary outside a section refuses the exemption
+NOT ok - repokit.toml floor: []
+NOT ok - kit.toml-only classed [inert]
+---
+PASS=13 FAIL=8
+Verdict: RED, as expected
+
+Broke: for f in lib/adopt.sh lib/gate/lane-data.sh lib/classify/lane-classify.sh lib/gate/proof-ledger.sh; do git show 7bcbadef:$f > $f; done (changed: lib/adopt.sh, lib/classify/lane-classify.sh, lib/gate/lane-data.sh, lib/gate/proof-ledger.sh). Restored with git checkout; the tree is clean and the test is green again (exit 0).
+```
