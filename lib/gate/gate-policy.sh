@@ -38,7 +38,7 @@ KEYS="proof_of_done lane_gates understanding_gate commit_format board_row_gate f
 DEFAULT_ON="board_row_gate fixture_identities review_verdict"   # the code default when no config file names the key
 
 enabled() {
-  local key="${1:-}" root="${2:-$PWD}" at="" v
+  local key="${1:-}" root="${2:-$PWD}" at=""
   if [ "${3:-}" = "--at" ]; then at="${4:-}"; fi
   case " $KEYS " in *" $key "*) ;; *) return 0 ;; esac
   # shellcheck source=lib/config/kit-config.sh
