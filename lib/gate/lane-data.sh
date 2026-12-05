@@ -516,7 +516,7 @@ lane_hard_path_exempt() {
       } else if (hn == "[" pfx "gate]") sec = "gate"
       next
     }
-    sec == "outside" { next }   # kit.toml: only [dev.*] is project config
+    sec == "outside" && t !~ /^dev[ \t]*\./ { next }   # kit.toml: only [dev.*] and dotted dev. keys are project config
     sec == "ent" {
       if (t !~ /^[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=/) { eerr(cur, "line " FNR ": expected a key = value line"); next }
       key = t; sub(/[[:space:]]*=.*$/, "", key); val = t; sub(/^[^=]*=[[:space:]]*/, "", val)

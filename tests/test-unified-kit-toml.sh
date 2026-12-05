@@ -203,6 +203,12 @@ git -C "$R9" add -A && git -C "$R9" commit -qm "chore: mixed reverse"
 rev9="$(exempt "$R9")"
 [ -z "$rev9" ] && ok "exempt: a kit.toml canary refuses a legacy exemption glob" || no "kit.toml canary ignored: [$rev9]"
 
+# A dotted top-level canary in kit.toml is not a readable declaration: refuse, never ignore it.
+printf 'dev.gate.hard_path_canaries = ["src/billing/login.ts"]\n' > "$R9/kit.toml"
+git -C "$R9" add -A && git -C "$R9" commit -qm "chore: dotted canary"
+dot9="$(exempt "$R9")"
+[ -z "$dot9" ] && ok "exempt: a dotted dev.gate canary outside a section refuses the exemption" || no "dotted canary ignored: [$dot9]"
+
 # 7. repokit.toml is a hard path: one commit cannot drop a door and edit the protected file.
 R10="$(newrepo)"
 printf 'door_paths = ["ops/net.sh", "ops/other.sh"]\n' > "$R10/repokit.toml"
