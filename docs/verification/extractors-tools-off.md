@@ -14,34 +14,28 @@ Verdict: PASS
 Command: bash tests/test-backlog-stage-parity.sh
 Exit: 0
 Output:
+backlog-stage parity: 204 passed, 0 failed
   PASS 2 MB transcript, detached: prompt of 2097962 bytes, candidate staged
   PASS default extractor passes --tools ''
 Verdict: PASS
-
-Command: bash tests/run-all.sh --changed --time
-Exit: 0
-Output:
-run-all: all 29 suites passed, 0 skipped for missing tooling
-Verdict: PASS
 ```
+
+`bash tests/run-all.sh --changed --time` also passed on the fix commit (all 29 suites). CI job `test (fast)` runs the same suites on this PR.
 
 A live probe of the default command (`printf 'Reply with the single word ok' | claude -p --model haiku --setting-sources project --tools ''`) exited 0 and printed `ok`, so the CLI accepts the empty tool list.
 
 ## Negative control
 ```
-Command: bash lib/gate/negctl.sh "$PWD" "bash tests/test-harvest-parity.sh && bash tests/test-backlog-stage-parity.sh" "git show HEAD~1:hooks/harvest.sh >| hooks/harvest.sh && git show HEAD~1:hooks/backlog-stage.sh >| hooks/backlog-stage.sh"
-Exit: 0
+Command: bash tests/test-harvest-parity.sh; a=$?; bash tests/test-backlog-stage-parity.sh; b=$?; [ "$a" -eq 0 ] && [ "$b" -eq 0 ]
+Exit: 1
 Output:
-Exit: 0 (green before mutation)
-    PASS default extractor passes --tools ''
-    PASS default extractor passes --tools ''
-Exit: 1 (under mutation, RED expected)
-    FAIL default extractor lacks --tools ''
-Restore: git checkout HEAD -- hooks/backlog-stage.sh hooks/harvest.sh
-Exit: 0 (green after restore)
-Verdict: PASS
+harvest parity: 171 passed, 0 failed
+  FAIL default extractor lacks --tools ''
+backlog-stage parity: 204 passed, 0 failed
+  FAIL default extractor lacks --tools ''
+Verdict: RED, as expected
 ```
-The mutation put both hooks back to the commit before the fix. The new pin went red, and both suites were green again after the restore.
+Broke: `perl -pi -e "s/ --tools ''//" hooks/harvest.sh hooks/backlog-stage.sh` (changed: hooks/backlog-stage.sh, hooks/harvest.sh). Run with `bash lib/gate/negctl.sh "$PWD" "<test>" "<mutation>"`: green before, red under the mutation, restored with `git checkout HEAD --`, green again (exit 0). Both pins went red. Two unrelated PASS lines are cut from the output.
 
 ## Rollback
 Revert the commit. The hooks hold no state: the next session end runs the old default. `HARVEST_EXTRACTOR` and `BACKLOG_STAGE_EXTRACTOR` still override the default without a revert.
